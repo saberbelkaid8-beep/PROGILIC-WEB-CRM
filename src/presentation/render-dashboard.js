@@ -11,6 +11,7 @@ import { t } from '../utils/i18n.js';
 import { DEPARTMENTS } from '../business/employeeService.js';
 import { computeFleetDeviceMetrics, filterRecentDashboardActivities } from '../business/programMetrics.js';
 import { computeProgramVersionMetrics } from '../business/programVersionSync.js';
+import { buildWeeklyClientReport } from '../business/weeklyReportService.js';
 
 // SVG Icons Dictionary
 const I = {
@@ -763,6 +764,62 @@ export function renderDashboard() {
   const dateOptions = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
   const formattedDate = new Intl.DateTimeFormat(S.lang === 'fr' ? 'fr-FR' : (S.lang === 'en' ? 'en-US' : 'ar-DZ'), dateOptions).format(todayObj);
 
+  // 11. Weekly Client Activity Summary Report (Realtime CRM + Firestore Auto-Sync)
+  const weeklyOffset = Number(S.weeklyReportOffset) || 0;
+  const cachedWeeklyReport = S.weeklyReportData;
+  const isSnapshotWeekly = Boolean(
+    S.weeklyReportMode === 'snapshot' &&
+    cachedWeeklyReport &&
+    Number(cachedWeeklyReport.weekOffset) === weeklyOffset &&
+    (cachedWeeklyReport.wilayaScope || 'all') === selectedWilaya
+  );
+  const weeklyReport = isSnapshotWeekly
+    ? cachedWeeklyReport
+    : buildWeeklyClientReport({
+        clients: safeClients,
+        activities: S.globalActivities || [],
+        tasks: S.tasks || [],
+        weekOffset: weeklyOffset,
+        referenceDate: todayObj,
+        wilaya: selectedWilaya,
+        source: 'live-sync'
+      });
+  const ws = weeklyReport.summary || {};
+  const weeklyHistory = Array.isArray(S.weeklyReportHistory) ? S.weeklyReportHistory : [];
+  const matchingCloudReport = weeklyHistory.find(item => item && item.id === weeklyReport.id);
+  const weeklySyncIso = S.weeklyReportLastAutoSyncAt || matchingCloudReport?.generatedAt || (isSnapshotWeekly ? weeklyReport.generatedAt : '');
+  const weeklySyncTimeLabel = weeklySyncIso
+    ? (() => {
+        const dt = new Date(weeklySyncIso);
+        if (Number.isNaN(dt.getTime())) return '';
+        return dt.toLocaleTimeString(S.lang === 'fr' ? 'fr-FR' : (S.lang === 'en' ? 'en-US' : 'ar-DZ'), {
+          hour: '2-digit',
+          minute: '2-digit'
+        });
+      })()
+    : '';
+  const weeklySyncStatusLabel = isSnapshotWeekly
+    ? t('تقرير محفوظ من Firestore')
+    : (S.connectionState === 'offline' || S.isOnline === false)
+      ? t('تزامن محلي (بانتظار الإنترنت)')
+      : S.quotaExceeded
+        ? t('وضع القراءة المؤقت')
+        : S.weeklyReportAutoSyncing
+          ? t('جاري التزامن التلقائي مع Firestore...')
+          : t('تزامن تلقائي مباشر مع CRM و Firestore');
+  const weeklyMaxDay = Math.max(1, ...(weeklyReport.dailyBreakdown || []).map(d => Number(d.total) || 0));
+  const formatDeltaBadge = (currVal, prevVal) => {
+    const c = Number(currVal) || 0;
+    const p = Number(prevVal) || 0;
+    const diff = c - p;
+    if (p === 0 && c === 0) return `<span class="wr-delta neutral num">0 ${t('عن الأسبوع السابق')}</span>`;
+    if (p === 0) return `<span class="wr-delta up num">+${c} ${t('جديد هذا الأسبوع')}</span>`;
+    const pct = Math.round((diff / p) * 100);
+    if (diff > 0) return `<span class="wr-delta up num">+${pct}% (${p} ← ${c})</span>`;
+    if (diff < 0) return `<span class="wr-delta down num">${pct}% (${p} ← ${c})</span>`;
+    return `<span class="wr-delta neutral num">0% (${t('مستقر')})</span>`;
+  };
+
   return `
     <div class="dashboard-root">
       <!-- Page Header -->
@@ -1227,6 +1284,211 @@ export function renderDashboard() {
             <div style="padding:2rem 1rem;text-align:center;color:var(--muted)">
               <div style="font-size:24px;margin-bottom:6px">⏱️</div>
               <div>${t('سيظهر نشاط فريق العمل هنا لحظياً')}</div>
+            </div>
+          `}
+        </div>
+
+        <!-- Weekly Client Activity Summary Report (Realtime Auto-Sync + Firestore) -->
+        <div class="card c12 wr-card" id="weekly-client-report" data-sync-mode="${isSnapshotWeekly ? 'snapshot' : 'live'}">
+          <div class="wr-head">
+            <div>
+              <h3 class="wr-title">${t('تقرير النشاط الأسبوعي للعملاء')}</h3>
+              <p class="wr-sub">
+                <span class="num" dir="ltr">${esc(weeklyReport.weekStart)} → ${esc(weeklyReport.weekEnd)}</span>
+                <span aria-hidden="true"> · </span>
+                <span>${selectedWilaya === 'all' ? t('كل الولايات') : esc(selectedWilaya)}</span>
+                <span aria-hidden="true"> · </span>
+                <span class="wr-sync-dot${isSnapshotWeekly ? ' snapshot' : (S.connectionState === 'offline' || S.isOnline === false) ? ' offline' : ' live'}" aria-hidden="true"></span>
+                <span>${weeklySyncStatusLabel}</span>
+                ${weeklySyncTimeLabel ? `<span class="num" style="opacity:0.8"> (${esc(weeklySyncTimeLabel)})</span>` : ''}
+                ${isSnapshotWeekly ? `
+                  <button type="button" class="wr-live-switch" onclick="returnToLiveWeeklyReport()">
+                    ${t('العودة للتزامن المباشر')}
+                  </button>
+                ` : ''}
+              </p>
+            </div>
+            <div class="wr-controls">
+              <select
+                class="wr-select"
+                aria-label="${t('اختيار الأسبوع')}"
+                onchange="setWeeklyReportRange(this.value)"
+              >
+                <option value="0"${weeklyOffset === 0 ? ' selected' : ''}>${t('هذا الأسبوع')}</option>
+                <option value="-1"${weeklyOffset === -1 ? ' selected' : ''}>${t('الأسبوع الماضي')}</option>
+                <option value="-2"${weeklyOffset === -2 ? ' selected' : ''}>${t('قبل أسبوعين')}</option>
+                <option value="-3"${weeklyOffset === -3 ? ' selected' : ''}>${t('قبل 3 أسابيع')}</option>
+              </select>
+              ${weeklyHistory.length > 0 ? `
+                <select
+                  class="wr-select"
+                  aria-label="${t('التقارير المحفوظة في Firestore')}"
+                  onchange="selectSavedWeeklyReport(this.value)"
+                >
+                  <option value=""${!isSnapshotWeekly ? ' selected' : ''}>${t('التزامن المباشر')} · ${t('التقارير المحفوظة في Firestore')} (${weeklyHistory.length})</option>
+                  ${weeklyHistory.map(item => `
+                    <option value="${esc(item.id)}"${isSnapshotWeekly && weeklyReport.id === item.id ? ' selected' : ''}>
+                      ${esc(item.weekStart)} → ${esc(item.weekEnd)} (${item.wilayaScope === 'all' ? t('كل الولايات') : esc(item.wilayaScope)})
+                    </option>
+                  `).join('')}
+                </select>
+              ` : ''}
+              <button
+                type="button"
+                class="db-btn wr-btn-primary"
+                onclick="generateWeeklyReport()"
+                ${S.weeklyReportLoading ? 'disabled' : ''}
+              >
+                ${ic('file', 15)}
+                <span>${S.weeklyReportLoading ? t('جاري التوليد من Firestore...') : t('توليد من Firestore')}</span>
+              </button>
+              <button type="button" class="btn btn-outline btn-xs wr-btn-util" onclick="copyWeeklyReportSummary()">
+                <span>${t('نسخ الملخص')}</span>
+              </button>
+              <button type="button" class="btn btn-outline btn-xs wr-btn-util" onclick="exportWeeklyReportMarkdown()">
+                <span>MD</span>
+              </button>
+              <button type="button" class="btn btn-outline btn-xs wr-btn-util" onclick="exportWeeklyReportCSV()">
+                <span>CSV</span>
+              </button>
+            </div>
+          </div>
+
+          ${S.weeklyReportError ? `
+            <div class="wr-error" role="alert">
+              <span>${esc(S.weeklyReportError)}</span>
+              <button type="button" class="btn btn-outline btn-xs" onclick="generateWeeklyReport()">${t('إعادة المحاولة')}</button>
+            </div>
+          ` : ''}
+
+          ${S.weeklyReportLoading ? `
+            <div class="wr-skeleton-grid" aria-busy="true">
+              <div class="skeleton" style="height:72px"></div>
+              <div class="skeleton" style="height:180px"></div>
+            </div>
+          ` : `
+            <div class="wr-metrics">
+              <div class="wr-metric">
+                <div class="wr-metric-lbl">${t('العملاء النشطون')}</div>
+                <div class="wr-metric-val num">${ws.activeClientsCount || 0}</div>
+                <div class="wr-metric-meta">
+                  <span class="num">${ws.newClientsCount || 0}</span> ${t('جديد')} · <span class="num">${ws.confirmedClientsCount || 0}</span> ${t('مؤكد')}
+                </div>
+              </div>
+              <div class="wr-metric">
+                <div class="wr-metric-lbl">${t('إجمالي الأنشطة')}</div>
+                <div class="wr-metric-val num">${ws.totalEvents || 0}</div>
+                <div class="wr-metric-meta">${formatDeltaBadge(ws.totalEvents, ws.previousTotalEvents)}</div>
+              </div>
+              <div class="wr-metric">
+                <div class="wr-metric-lbl">${t('المكالمات والمتابعة')}</div>
+                <div class="wr-metric-val num">${ws.contactsCount || 0}</div>
+                <div class="wr-metric-meta">${formatDeltaBadge(ws.contactsCount, ws.previousContactsCount)}</div>
+              </div>
+              <div class="wr-metric">
+                <div class="wr-metric-lbl">${t('البرامج والأجهزة')}</div>
+                <div class="wr-metric-val num">${ws.programsAddedCount || 0}</div>
+                <div class="wr-metric-meta">
+                  <span class="num">${ws.devicesAddedCount || 0}</span> ${t('جهاز')} · <span class="num">${ws.versionUpdatesCount || 0}</span> ${t('ترقية')}
+                </div>
+              </div>
+              <div class="wr-metric">
+                <div class="wr-metric-lbl">${t('التذاكر والميزات')}</div>
+                <div class="wr-metric-val num">${ws.issuesOpenedCount || 0} / ${ws.issuesResolvedCount || 0}</div>
+                <div class="wr-metric-meta">
+                  ${t('مفتوحة / محلولة')} · <span class="num">${ws.requirementsCount || 0}</span> ${t('ميزة')}
+                </div>
+              </div>
+            </div>
+
+            <div class="wr-body">
+              <div class="wr-col-summary">
+                <div class="wr-sec-hdr">
+                  <span>${t('التوزيع اليومي للنشاط (الأحد – السبت)')}</span>
+                  <span class="num" style="color:var(--muted)">${ws.totalEvents || 0} ${t('نشاطًا')}</span>
+                </div>
+                <div class="wr-bars" aria-label="${t('التوزيع اليومي للنشاط')}">
+                  ${(weeklyReport.dailyBreakdown || []).map(d => {
+                    const pct = Math.round(((Number(d.total) || 0) / weeklyMaxDay) * 100);
+                    return `
+                      <div class="wr-bar-col" title="${esc(d.dayNameAr)} (${esc(d.dateYmd)}): ${d.total}">
+                        <span class="wr-bar-val num">${d.total || 0}</span>
+                        <div class="wr-bar-track">
+                          <div class="wr-bar-fill${d.total > 0 ? ' active' : ''}" style="height:${d.total > 0 ? Math.max(12, pct) : 4}%"></div>
+                        </div>
+                        <span class="wr-bar-day">${t(d.dayNameAr)}</span>
+                        <span class="wr-bar-date num">${esc((d.dateYmd || '').slice(5))}</span>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+
+                <div class="wr-highlights">
+                  <div class="wr-sec-hdr">${t('أبرز خلاصات الأسبوع')}</div>
+                  <ul class="wr-highlight-list">
+                    ${(weeklyReport.highlights || []).map(h => `<li>${esc(h)}</li>`).join('')}
+                  </ul>
+                </div>
+
+                ${(weeklyReport.staffBreakdown || []).length > 0 ? `
+                  <div class="wr-staff-row">
+                    <div class="wr-sec-hdr">${t('مساهمة فريق العمل')}</div>
+                    <div class="wr-staff-items">
+                      ${weeklyReport.staffBreakdown.slice(0, 5).map(st => `
+                        <div class="wr-staff-item">
+                          <span class="wr-staff-name">${esc(st.actorName)}</span>
+                          <span class="wr-staff-cnt num">${st.count}</span>
+                        </div>
+                      `).join('')}
+                    </div>
+                  </div>
+                ` : ''}
+              </div>
+
+              <div class="wr-col-clients">
+                <div class="wr-sec-hdr">
+                  <span>${t('أكثر العملاء نشاطاً خلال الأسبوع')}</span>
+                  <span class="num" style="color:var(--muted)">${(weeklyReport.topClients || []).length} ${t('عميل')}</span>
+                </div>
+                ${(weeklyReport.topClients || []).length > 0 ? `
+                  <div class="wr-client-list">
+                    ${weeklyReport.topClients.slice(0, 6).map(item => `
+                      <div class="wr-client-row" onclick="selClient(${Number(item.clientId)})" title="${t('فتح ملف')} ${esc(item.fullName)}">
+                        <div class="wr-client-main">
+                          <div class="wr-client-name">${esc(item.fullName)}</div>
+                          <div class="wr-client-meta">
+                            <span>${esc(item.wilaya || '—')}</span>
+                            <span aria-hidden="true">·</span>
+                            <span><span class="num">${item.contacts || 0}</span> ${t('تواصل')}</span>
+                            <span aria-hidden="true">·</span>
+                            <span><span class="num">${item.programs || 0}</span> ${t('برامج')} (<span class="num">${item.devicesAdded || 0}</span> ${t('جهاز')})</span>
+                            <span aria-hidden="true">·</span>
+                            <span><span class="num">${item.issuesOpened || 0}/${item.issuesResolved || 0}</span> ${t('تذاكر')}</span>
+                          </div>
+                        </div>
+                        <div class="wr-client-total">
+                          <strong class="num">${item.totalEvents}</strong>
+                          <span>${t('نشاط')}</span>
+                        </div>
+                      </div>
+                    `).join('')}
+                  </div>
+                ` : `
+                  <div class="wr-empty">
+                    <p>${t('لا توجد أنشطة مسجلة للعملاء خلال هذا الأسبوع.')}</p>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+                      ${weeklyOffset === 0 ? `
+                        <button type="button" class="btn btn-outline btn-xs" onclick="setWeeklyReportRange(-1)">
+                          ${t('عرض الأسبوع الماضي')}
+                        </button>
+                      ` : ''}
+                      <button type="button" class="btn btn-outline btn-xs" onclick="generateWeeklyReport()">
+                        ${t('تحديث من Firestore')}
+                      </button>
+                    </div>
+                  </div>
+                `}
+              </div>
             </div>
           `}
         </div>

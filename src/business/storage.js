@@ -36,6 +36,8 @@ import {
   subscribeClientSubcollections,
   subscribeEmployeesForTenant,
   subscribeTenantActivities,
+  subscribeTasksForTenant,
+  subscribeTenantWeeklyReports,
   addClientTransaction,
   updateClientTransaction,
   deleteClientTransaction,
@@ -991,13 +993,17 @@ function normalizeClientSummary(docSnap, existingClient = null, preserveSubcolle
 
   if (preserveSubcollections && existingClient && existingClient._subcollectionsLoaded) {
     const existingOpenIssuesCount = (existingClient.issues || []).filter(i => i && (i.status === 'مفتوح' || i.status === 'قيد المعالجة' || i.status === 'جديد')).length;
+    const existingSolvedIssuesCount = (existingClient.issues || []).filter(i => i && (i.status === 'محلول' || i.status === 'مغلق')).length;
     const existingReqCount = (existingClient.requirements || []).length;
     const existingProgCount = (existingClient.programs || []).length;
+    const existingContactsCount = (existingClient.contactHistory || []).length;
     const isDetailSubscribed = activeDetailClientId === String(base.id);
     const remoteChangedCounts =
       (base.programsCount !== undefined && Number(base.programsCount) !== existingProgCount) ||
       (base.openIssuesCount !== undefined && Number(base.openIssuesCount) !== existingOpenIssuesCount) ||
-      (base.requirementsCount !== undefined && Number(base.requirementsCount) !== existingReqCount);
+      (base.solvedIssuesCount !== undefined && Number(base.solvedIssuesCount) !== existingSolvedIssuesCount) ||
+      (base.requirementsCount !== undefined && Number(base.requirementsCount) !== existingReqCount) ||
+      (base.contactsCount !== undefined && Number(base.contactsCount) !== existingContactsCount);
 
     if (isDetailSubscribed || !remoteChangedCounts) {
       return {
@@ -1196,7 +1202,7 @@ export function startRealtimeSync(userId) {
       setSaveError(false);
     });
 
-    // Never run eager 4xN fleet hydration! Only repair genuinely legacy unbackfilled inline programs after server confirmation.
+    // Never run eager 4xN fleet hydration on huge accounts; keep dashboard subcollections hydrated for small/active changes.
     if (!fromCache && !_quotaBlocked && !globalThis?.__progilicFirestoreQuotaExceeded) {
       const hasLegacyInlineUnbackfilled = nextClients.some(c => {
         const inlineProgs = Array.isArray(c?.programs) ? c.programs.filter(Boolean) : [];
@@ -1204,6 +1210,13 @@ export function startRealtimeSync(userId) {
       });
       if (hasLegacyInlineUnbackfilled) {
         recoverMissingClientPrograms(userId, hasActivitiesSnapshot ? S.globalActivities : null).catch(console.warn);
+      } else if (
+        S.view === 'dashboard' &&
+        nextClients.length > 0 &&
+        nextClients.length <= 50 &&
+        nextClients.some(c => c && !c._subcollectionsLoaded)
+      ) {
+        hydrateAllClientSubcollections(userId).catch(console.warn);
       }
     }
   }, (error) => {
@@ -1292,7 +1305,71 @@ export function startRealtimeSync(userId) {
     }
   );
 
-  activeUnsubscribers.push(unsubUser, unsubClients, unsubEmployees, unsubActivities);
+  // 5. Listen to tenant tasks subcollection in real time
+  const unsubTasks = subscribeTasksForTenant(
+    userId,
+    (remoteTasks, meta = {}) => {
+      const fromCache = Boolean(meta.fromCache);
+      const prevTasks = Array.isArray(S.tasks) ? S.tasks : [];
+      const tasksChanged = prevTasks.length !== remoteTasks.length ||
+        JSON.stringify(prevTasks) !== JSON.stringify(remoteTasks);
+
+      if (!tasksChanged && fromCache) return;
+      batch(() => {
+        if (tasksChanged) {
+          updateState({ tasks: remoteTasks });
+        }
+        if (!fromCache && tasksChanged) {
+          setLastSyncedTime(new Date());
+        }
+      });
+    },
+    (error) => {
+      if (isQuotaError(error)) {
+        handleFirestoreQuotaExceeded('Tasks collection snapshot listener', error);
+        return;
+      }
+      console.warn("Tasks collection snapshot listener notice:", error);
+    }
+  );
+
+  // 6. Listen to weeklyReports subcollection in real time for instant cross-device report sync
+  const unsubWeeklyReports = subscribeTenantWeeklyReports(
+    userId,
+    12,
+    (remoteReports, meta = {}) => {
+      const fromCache = Boolean(meta.fromCache);
+      const prevReports = Array.isArray(S.weeklyReportHistory) ? S.weeklyReportHistory : [];
+      const reportsChanged = prevReports.length !== remoteReports.length ||
+        JSON.stringify(prevReports) !== JSON.stringify(remoteReports);
+
+      if (!reportsChanged && fromCache) return;
+      batch(() => {
+        if (reportsChanged) {
+          const nextState = { weeklyReportHistory: remoteReports };
+          if (S.weeklyReportMode === 'snapshot' && S.weeklyReportData?.id) {
+            const updatedSnapshot = remoteReports.find(r => r && r.id === S.weeklyReportData.id);
+            if (updatedSnapshot) {
+              nextState.weeklyReportData = updatedSnapshot;
+            }
+          }
+          updateState(nextState);
+        }
+        if (!fromCache && reportsChanged) {
+          setLastSyncedTime(new Date());
+        }
+      });
+    },
+    (error) => {
+      if (isQuotaError(error)) {
+        handleFirestoreQuotaExceeded('Weekly reports collection snapshot listener', error);
+        return;
+      }
+      console.warn("Weekly reports collection snapshot listener notice:", error);
+    }
+  );
+
+  activeUnsubscribers.push(unsubUser, unsubClients, unsubEmployees, unsubActivities, unsubTasks, unsubWeeklyReports);
 }
 
 export function stopRealtimeSync() {

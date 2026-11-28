@@ -1,14 +1,14 @@
 {
   "appName": "crm",
-  "timestamp": "2026-11-25T18:35:16.958Z",
+  "timestamp": "2026-11-28T17:53:06.233Z",
   "nodeVersion": "v22.23.5",
   "platform": "linux",
   "build": {
-    "durationMs": 7720,
-    "durationSeconds": 7.72,
-    "totalFiles": 28,
-    "totalSizeBytes": 9010724,
-    "totalSizeFormatted": "8.59 MB"
+    "durationMs": 6199,
+    "durationSeconds": 6.2,
+    "totalFiles": 30,
+    "totalSizeBytes": 9236022,
+    "totalSizeFormatted": "8.81 MB"
   },
   "dependencies": {
     "productionCount": 3,
@@ -35,6 +35,16 @@
       "file": "assets/aistudio/Paste_November_18__2026_-_12_34PM_998b7e69",
       "sizeBytes": 117015,
       "sizeFormatted": "114.27 KB"
+    },
+    {
+      "file": "assets/aistudio/photo_2026-11-28_18-22-45_8ff7868a.jpg",
+      "sizeBytes": 23592,
+      "sizeFormatted": "23.04 KB"
+    },
+    {
+      "file": "assets/aistudio/progilic-logo-p.png",
+      "sizeBytes": 103372,
+      "sizeFormatted": "100.95 KB"
     },
     {
       "file": "assets/aistudio/progilic_crm_clients_since_2025-11-15_99a66b12.md",
@@ -67,14 +77,14 @@
       "sizeFormatted": "1.12 MB"
     },
     {
-      "file": "assets/index-DHYMC5O_.js",
-      "sizeBytes": 1467456,
-      "sizeFormatted": "1.4 MB"
+      "file": "assets/index-Ba-8x39h.css",
+      "sizeBytes": 130075,
+      "sizeFormatted": "127.03 KB"
     },
     {
-      "file": "assets/index-DhJDcAD5.css",
-      "sizeBytes": 113695,
-      "sizeFormatted": "111.03 KB"
+      "file": "assets/index-DMVkim9k.js",
+      "sizeBytes": 1549383,
+      "sizeFormatted": "1.48 MB"
     },
     {
       "file": "assets/search-engine-408GSLV4.js",
@@ -118,8 +128,8 @@
     },
     {
       "file": "index.html",
-      "sizeBytes": 1713,
-      "sizeFormatted": "1.67 KB"
+      "sizeBytes": 1740,
+      "sizeFormatted": "1.7 KB"
     },
     {
       "file": "pixel_perfect_1920.png",

@@ -298,6 +298,28 @@
       },
       "required": ["id", "uid", "timestamp", "clientCount", "clients"]
     },
+    "WeeklyReport": {
+      "title": "Weekly Client Activity Summary Report",
+      "description": "Persisted weekly client activity summary snapshot generated from Firestore tenant data",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "weekStart": { "type": "string", "maxLength": 20 },
+        "weekEnd": { "type": "string", "maxLength": 20 },
+        "weekOffset": { "type": "number" },
+        "wilayaScope": { "type": "string", "maxLength": 60 },
+        "source": { "type": "string", "maxLength": 30 },
+        "generatedAt": { "type": "string", "maxLength": 40 },
+        "generatedBy": { "type": "string", "maxLength": 100 },
+        "summary": { "type": "object" },
+        "dailyBreakdown": { "type": "array" },
+        "topClients": { "type": "array" },
+        "staffBreakdown": { "type": "array" },
+        "highlights": { "type": "array" }
+      },
+      "required": ["id", "uid", "weekStart", "weekEnd", "wilayaScope", "generatedAt", "summary"]
+    },
     "TestConnection": {
       "title": "Test Connection Document",
       "description": "Ping document to test connection status to Firestore backend",
@@ -340,10 +362,15 @@
       "schema": "Backup",
       "description": "Cloud tenant backups for safe recovery and restore"
     },
+    "users/{userId}/weeklyReports/{reportId}": {
+      "schema": "WeeklyReport",
+      "description": "Generated weekly client activity summary reports stored in Firestore"
+    },
     "test/{docId}": {
       "schema": "TestConnection",
       "description": "Public health check endpoint for testing Firestore connectivity"
     }
   }
 }
+
 

@@ -220,4 +220,68 @@ describe('Presentation Layer - Views', () => {
     expect(giHtml).toContain('نسبة حل المشاكل');
     expect(giHtml).toContain('أبرز العملاء وتراخيصهم');
   });
+
+  it('renders an official CRM always-left navigation sidebar shell and supports collapse/mobile drawer states', async () => {
+    const { R } = await import('../../src/presentation/render-core.js');
+    const { toggleSidebar, toggleSidebarCollapse } = await import('../../src/business/actions/uiActions.js');
+
+    const app = document.createElement('div');
+    app.id = 'app';
+    document.body.appendChild(app);
+
+    setCurrentUser({ uid: 'owner-shell-1', email: 'gerant@progilic.dz', emailVerified: true, role: 'gerant' });
+    setCurrentStaffUser({ id: 'g_1', name: 'المدير العام', role: 'gerant', position: 'المدير العام' });
+    setClients([{ id: 10, fullName: 'شركة النجاح', status: 'مؤكد', programs: [], issues: [], requirements: [] }]);
+    updateState({ showStaffPortal: false, view: 'dashboard', sidebarCollapsed: false, sidebarMobileOpen: false });
+
+    window.__isProcessingMicrotasks = true;
+    R();
+    window.__isProcessingMicrotasks = false;
+
+    const shell = app.querySelector('.crm-shell');
+    expect(shell).not.toBeNull();
+    const sidebar = shell.querySelector('aside.crm-sidebar');
+    const main = shell.querySelector('.crm-main');
+    expect(sidebar).not.toBeNull();
+    expect(main).not.toBeNull();
+    // Sidebar precedes main in DOM; paired with [dir="rtl"] row-reverse CSS so it stays anchored on the left side always
+    expect(shell.firstElementChild).toBe(sidebar);
+    expect(document.documentElement.dir).toBe('rtl');
+    expect(sidebar.querySelector('.crm-sb-collapse-btn')?.innerHTML).toContain('M9 3v18');
+    expect(sidebar.querySelector('.hdr-brand-mark img')?.getAttribute('src')).toBe('/assets/aistudio/progilic-logo-p.png');
+
+    const { renderLogin } = await import('../../src/presentation/render-login.js');
+    const loginHtml = renderLogin();
+    expect(loginHtml).toContain('/assets/aistudio/progilic-logo-p.png');
+    expect(loginHtml).toContain('PROGILIC CRM');
+    expect(loginHtml).toContain('PROGILIC • PROFESSIONAL CRM');
+
+    const sidebarText = sidebar.textContent;
+    expect(sidebarText).toContain('لوحة القيادة');
+    expect(sidebarText).toContain('العملاء');
+    expect(sidebarText).toContain('المخطط الزمني العام');
+    expect(sidebarText).not.toContain('الموظفون والأقسام');
+    expect(sidebarText).toContain('التقرير الأسبوعي');
+    expect(sidebarText).toContain('إدارة الصلاحيات');
+    expect(sidebarText).toContain('تبديل المستخدم');
+    expect(sidebarText).toContain('تسجيل الخروج');
+
+    // Top utility header sits inside .crm-main with contextual breadcrumb and no duplicate nav bar
+    const hdr = main.querySelector('header.hdr');
+    expect(hdr).not.toBeNull();
+    expect(hdr.querySelector('.hdr-breadcrumb')?.textContent).toContain('لوحة القيادة');
+    expect(hdr.querySelector('.hdr-nav')).toBeNull();
+
+    // Test collapse and mobile drawer toggles
+    window.__isProcessingMicrotasks = true;
+    toggleSidebarCollapse();
+    expect(app.querySelector('.crm-shell').classList.contains('is-collapsed')).toBe(true);
+    toggleSidebar(true);
+    expect(app.querySelector('.crm-shell').classList.contains('is-mobile-open')).toBe(true);
+    toggleSidebar(false);
+    toggleSidebarCollapse();
+    window.__isProcessingMicrotasks = false;
+
+    app.remove();
+  });
 });

@@ -127,6 +127,7 @@ window.mergeDatabase = actions.mergeWithSessionAndUser;
     }
 
     initAiAssistantWidget();
+    actions.initWeeklyReportRealtimeAutoSync();
     const app = document.getElementById('app');
 
   // Detect password reset flow from URL on load

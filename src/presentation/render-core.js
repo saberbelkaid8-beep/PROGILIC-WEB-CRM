@@ -301,19 +301,28 @@ function performRender() { try {
     </div>
   ` : '';
 
-  const nextHTML = 
-    offlineWarningBanner +
-    quotaWarningBanner +
-    pendingSyncBanner +
-    staleWarningBanner +
-    renderHdr(alerts.length, isDark) +
-    (S.view === 'list' ? renderAlertBanner(alerts) : '') +
-    pageContent +
-    (S.view === 'list' ? renderStorageBar() : '') +
-    modalHTML +
-    renderStaffManagerModal() +
-    (S.gi ? renderGlobalIntelligence() : '') +
-    renderAiAssistantWidget();
+  const nextHTML = `
+    <div class="crm-shell ${S.sidebarCollapsed ? 'is-collapsed' : ''} ${S.sidebarMobileOpen ? 'is-mobile-open' : ''}">
+      ${renderSidebar(safeClientsCount())}
+      <div class="crm-sb-backdrop" onclick="toggleSidebar(false)" aria-hidden="true"></div>
+      <div class="crm-main">
+        ${offlineWarningBanner}
+        ${quotaWarningBanner}
+        ${pendingSyncBanner}
+        ${staleWarningBanner}
+        ${renderHdr(alerts.length, isDark)}
+        <main class="crm-content">
+          ${S.view === 'list' ? renderAlertBanner(alerts) : ''}
+          ${pageContent}
+          ${S.view === 'list' ? renderStorageBar() : ''}
+        </main>
+      </div>
+    </div>
+    ${modalHTML}
+    ${renderStaffManagerModal()}
+    ${S.gi ? renderGlobalIntelligence() : ''}
+    ${renderAiAssistantWidget()}
+  `;
 
   // Parse HTML safely without triggering image loads or inline scripts
   const doc = new DOMParser().parseFromString(nextHTML, 'text/html');
@@ -368,63 +377,226 @@ export function R() {
 import { t, toggleLanguage, setLanguage, localizeRenderedDom } from '../utils/i18n.js';
 
 const HDR_SVG = {
-  dash: '<rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/>',
+  brandLayers: '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
+  dash: '<rect width="7" height="9" x="3" y="3" rx="1.5"/><rect width="7" height="5" x="14" y="3" rx="1.5"/><rect width="7" height="9" x="14" y="12" rx="1.5"/><rect width="7" height="5" x="3" y="16" rx="1.5"/>',
   users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
-  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
-  shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
-  user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
-  switchUser: '<path d="M16 3h5v5"/><path d="M8 21H3v-5"/><path d="M21 3 14 10"/><path d="M3 21l7-7"/>',
+  timeline: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>',
+  departments: '<path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z"/><path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/><path d="M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2"/><path d="M10 6h4"/><path d="M10 10h4"/><path d="M10 14h4"/><path d="M10 18h4"/>',
+  weeklyReport: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M8 18v-2"/><path d="M12 18v-4"/><path d="M16 18v-6"/>',
+  sparkles: '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/><path d="M4 17v2"/><path d="M5 18H3"/>',
+  shieldCheck: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+  db: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/>',
+  panelLeftClose: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/>',
+  panelLeftOpen: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m14 9 3 3-3 3"/>',
+  userPlus: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" x2="19" y1="8" y2="14"/><line x1="22" x2="16" y1="11" y2="11"/>',
+  switchUser: '<path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/>',
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
   moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
-  brain: '<path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/>',
   bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
-  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
   warn: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
   cloud: '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',
-  db: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/>',
   trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
-  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>'
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
+  menu: '<line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'
 };
 
-const hIc = (name, size = 15, sw = 2) =>
+const hIc = (name, size = 16, sw = 1.85) =>
   `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${HDR_SVG[name] || ''}</svg>`;
 
-// Helper to render Header Panel
+function safeClientsCount() {
+  return (clients || []).filter(Boolean).length;
+}
+
+function getActiveViewTitle() {
+  if (S.view === 'dashboard') return t('لوحة القيادة');
+  if (S.view === 'list') return t('العملاء');
+  if (S.view === 'global-timeline' || S.view === 'timeline') return t('المخطط الزمني العام');
+  if (S.view === 'employees') return t('الموظفون والأقسام');
+  return t('ملف العميل');
+}
+
+const PROGILIC_LOGO_SRC = '/assets/aistudio/progilic-logo-p.png';
+
+// Helper to render Official Always-Left CRM Navigation Sidebar
+function renderSidebar(totalClientsCount = 0) {
+  const activeUserLabel = currentStaffUser ? esc(currentStaffUser.name) : (currentUser ? esc(currentUser.email) : '');
+  const activeRoleLabel = currentStaffUser
+    ? esc(currentStaffUser.position || currentStaffUser.role || t('موظف'))
+    : t('المدير العام');
+  const userInitials = (activeUserLabel || 'P').trim().slice(0, 2).toUpperCase();
+  const collapseIcon = S.sidebarCollapsed
+    ? hIc('panelLeftOpen', 16, 1.9)
+    : hIc('panelLeftClose', 16, 1.9);
+
+  return `<aside class="crm-sidebar" aria-label="${t('القائمة الرئيسية')}">
+    <div class="crm-sb-head">
+      <div class="hdr-brand" onclick="setView('dashboard')" title="${t('الرئيسية')}">
+        <div class="hdr-brand-mark"><img src="${PROGILIC_LOGO_SRC}" alt="PROGILIC" class="crm-brand-logo-img" /></div>
+        <div class="logo crm-sb-brand-text">PROGI<em>LIC</em></div>
+      </div>
+      <button
+        type="button"
+        class="crm-sb-collapse-btn"
+        onclick="toggleSidebarCollapse()"
+        title="${S.sidebarCollapsed ? t('توسيع القائمة') : t('طي القائمة')}"
+        aria-label="${S.sidebarCollapsed ? t('توسيع القائمة') : t('طي القائمة')}"
+      >
+        ${collapseIcon}
+      </button>
+      <button
+        type="button"
+        class="crm-sb-close-btn"
+        onclick="toggleSidebar(false)"
+        title="${t('إغلاق القائمة')}"
+        aria-label="${t('إغلاق القائمة')}"
+      >
+        ${hIc('x', 16, 2)}
+      </button>
+    </div>
+
+    <div class="crm-sb-scroll">
+      <div class="crm-sb-section">
+        <div class="crm-sb-label">${t('القائمة الرئيسية')}</div>
+        <nav class="crm-sb-nav" aria-label="${t('التنقل')}">
+          <button
+            type="button"
+            class="crm-sb-btn ${S.view === 'dashboard' ? 'on' : ''}"
+            onclick="setView('dashboard')"
+            title="${t('لوحة القيادة')}"
+          >
+            <span class="crm-sb-ico">${hIc('dash', 17, 1.9)}</span>
+            <span class="crm-sb-txt">${t('لوحة القيادة')}</span>
+          </button>
+
+          <button
+            type="button"
+            class="crm-sb-btn ${S.view === 'list' || S.view === 'detail' ? 'on' : ''}"
+            onclick="setView('list')"
+            title="${t('العملاء')}"
+          >
+            <span class="crm-sb-ico">${hIc('users', 17, 1.9)}</span>
+            <span class="crm-sb-txt">${t('العملاء')}</span>
+            <span class="crm-sb-count num">${totalClientsCount}</span>
+          </button>
+
+          ${hasPermission('timeline.view') ? `
+            <button
+              type="button"
+              class="crm-sb-btn ${S.view === 'global-timeline' || S.view === 'timeline' ? 'on' : ''}"
+              onclick="setView('global-timeline')"
+              title="${t('المخطط الزمني العام')}"
+            >
+              <span class="crm-sb-ico">${hIc('timeline', 17, 1.9)}</span>
+              <span class="crm-sb-txt">${t('المخطط الزمني العام')}</span>
+            </button>
+          ` : ''}
+        </nav>
+      </div>
+
+      <div class="crm-sb-section">
+        <div class="crm-sb-label">${t('التقارير والأدوات')}</div>
+        <nav class="crm-sb-nav" aria-label="${t('التقارير والأدوات')}">
+          <button
+            type="button"
+            class="crm-sb-btn"
+            onclick="openWeeklyReportFromSidebar()"
+            title="${t('التقرير الأسبوعي')}"
+          >
+            <span class="crm-sb-ico">${hIc('weeklyReport', 17, 1.9)}</span>
+            <span class="crm-sb-txt">${t('التقرير الأسبوعي')}</span>
+          </button>
+
+          ${hasPermission('analytics.view') ? `
+            <button
+              type="button"
+              class="crm-sb-btn ${S.gi ? 'on' : ''}"
+              onclick="S.gi=!S.gi; S.sidebarMobileOpen=false; R()"
+              title="${t('لوحة الذكاء العالمي')}"
+            >
+              <span class="crm-sb-ico">${hIc('sparkles', 17, 1.9)}</span>
+              <span class="crm-sb-txt">${t('لوحة الذكاء العالمي')}</span>
+            </button>
+          ` : ''}
+
+          ${isGerant() || hasPermission('permissions.assign') ? `
+            <button
+              type="button"
+              class="crm-sb-btn"
+              onclick="toggleStaffManagerModal(true); toggleSidebar(false)"
+              title="${t('إدارة الصلاحيات')}"
+            >
+              <span class="crm-sb-ico">${hIc('shieldCheck', 17, 1.9)}</span>
+              <span class="crm-sb-txt">${t('إدارة الصلاحيات')}</span>
+            </button>
+          ` : ''}
+
+          ${hasPermission('backup.view') ? `
+            <button
+              type="button"
+              class="crm-sb-btn"
+              onclick="openModal('backupManager'); toggleSidebar(false)"
+              title="${t('النسخ الاحتياطية')}"
+            >
+              <span class="crm-sb-ico">${hIc('db', 17, 1.9)}</span>
+              <span class="crm-sb-txt">${t('النسخ الاحتياطية')}</span>
+            </button>
+          ` : ''}
+        </nav>
+      </div>
+    </div>
+
+    <div class="crm-sb-footer">
+      <div class="crm-sb-user" title="${activeUserLabel}">
+        <div class="crm-sb-avatar">${userInitials}</div>
+        <div class="crm-sb-user-info">
+          <div class="crm-sb-user-name">${activeUserLabel}</div>
+          <div class="crm-sb-user-role">${activeRoleLabel}</div>
+        </div>
+      </div>
+      <div class="crm-sb-footer-acts">
+        <button type="button" class="crm-sb-foot-btn" onclick="logoutStaff()" title="${t('تبديل المستخدم')}">
+          ${hIc('switchUser', 14, 1.9)}
+          <span>${t('تبديل المستخدم')}</span>
+        </button>
+        <button type="button" class="crm-sb-foot-btn danger" onclick="logout()" title="${t('تسجيل الخروج')}">
+          ${hIc('logout', 14, 1.9)}
+          <span>${t('تسجيل الخروج')}</span>
+        </button>
+      </div>
+    </div>
+  </aside>`;
+}
+
+// Helper to render Top Utility Bar (Breadcrumbs + Actions)
 function renderHdr(alertCount, isDark) {
   const safeClients = (clients || []).filter(Boolean);
   const confirmedCount = safeClients.filter(c => isConfirmedClientStatus(c.status)).length;
   const unconfirmedCount = safeClients.filter(c => isUnconfirmedClientStatus(c.status)).length;
-  const activeUserLabel = currentStaffUser ? esc(currentStaffUser.name) : (currentUser ? esc(currentUser.email) : '');
+  const viewTitle = getActiveViewTitle();
 
   return `<header class="hdr">
-    <div class="hdr-brand" onclick="setView('dashboard')" title="${t('الرئيسية')}">
-      <div class="hdr-brand-mark">${hIc('dash', 17, 2.2)}</div>
-      <div class="logo">PROGI<em>LIC</em></div>
+    <div class="hdr-start">
+      <button
+        type="button"
+        class="crm-sb-mobile-btn"
+        onclick="toggleSidebar(true)"
+        title="${t('فتح القائمة')}"
+        aria-label="${t('فتح القائمة')}"
+      >
+        ${hIc('menu', 18, 2)}
+      </button>
+
+      <div class="hdr-breadcrumb">
+        <span class="hdr-crumb-root" onclick="setView('dashboard')">PROGILIC</span>
+        <span class="hdr-crumb-sep" aria-hidden="true">/</span>
+        <span class="hdr-crumb-cur">${esc(viewTitle)}</span>
+      </div>
+
+      <span class="hdr-count-meta num">${confirmedCount} ${t('مؤكد')} · ${unconfirmedCount} ${t('غير مؤكد')} · ${safeClients.length}</span>
     </div>
-
-    <!-- View Switcher Tabs -->
-    <nav class="hdr-nav" aria-label="${t('التنقل')}">
-      <button class="hdr-nav-btn ${S.view === 'dashboard' ? 'on' : ''}" onclick="setView('dashboard')">
-        ${hIc('dash', 14)} <span>${t('لوحة القيادة')}</span>
-      </button>
-      <button class="hdr-nav-btn ${S.view === 'list' ? 'on' : ''}" onclick="setView('list')">
-        ${hIc('users', 14)} <span>${t('العملاء')}</span>
-      </button>
-      ${hasPermission('timeline.view') ? `
-        <button class="hdr-nav-btn ${S.view === 'global-timeline' || S.view === 'timeline' ? 'on' : ''}" onclick="setView('global-timeline')">
-          ${hIc('clock', 14)} <span>${t('المخطط الزمني العام')}</span>
-        </button>
-      ` : ''}
-      ${isGerant() || hasPermission('staff.view') ? `
-        <button class="hdr-nav-btn ${S.view === 'employees' ? 'on' : ''}" onclick="setView('employees')">
-          ${hIc('shield', 14)} <span>${t('الموظفون والأقسام')}</span>
-        </button>
-      ` : ''}
-    </nav>
-
-    <span class="hdr-count-meta num">${confirmedCount} ${t('مؤكد')} · ${unconfirmedCount} ${t('غير مؤكد')} · ${safeClients.length}</span>
 
     <div class="hdr-right">
       <!-- 3-Way Language Selector -->
@@ -434,40 +606,17 @@ function renderHdr(alertCount, isDark) {
         <button class="hdr-lang-btn ${S.lang === 'en' ? 'on' : ''}" onclick="setLanguage('en')" title="English">EN</button>
       </div>
 
-      <!-- Management Controls in Main Interface for President (Gérant) -->
-      ${isGerant() || hasPermission('permissions.assign') ? `
-        <button class="hdr-admin-btn" onclick="toggleStaffManagerModal(true)" title="${t('إدارة الصلاحيات (الرئيس)')}">
-          ${hIc('shield', 14)} <span>${t('إدارة الصلاحيات (الرئيس)')}</span>
-        </button>
-      ` : ''}
-
-      <span class="hdr-user-label" title="${activeUserLabel}">
-        ${hIc('user', 14)} <span>${activeUserLabel}</span>
-      </span>
-
-      <button class="btn btn-ghost btn-xs" onclick="logoutStaff()" title="${t('تبديل المستخدم')}">
-        ${hIc('switchUser', 13)} <span>${t('تبديل المستخدم')}</span>
-      </button>
-      <button class="btn btn-ghost btn-xs" onclick="logout()" title="${t('تسجيل الخروج')}" style="color:var(--rt)">
-        ${hIc('logout', 13)} <span>${t('تسجيل الخروج')}</span>
-      </button>
-
       <button class="dm-btn" title="${t('الوضع الليلي')}" onclick="toggleDark()" id="dmBtn">
-        ${isDark ? hIc('sun', 16) : hIc('moon', 16)}
+        ${isDark ? hIc('sun', 16, 1.9) : hIc('moon', 16, 1.9)}
       </button>
-      ${hasPermission('analytics.view') ? `
-        <button class="bell-btn" title="${t('لوحة الذكاء العالمي')}" onclick="S.gi=!S.gi;R()">
-          ${hIc('brain', 16)}
-        </button>
-      ` : ''}
       ${alertCount > 0 ? `
         <button class="bell-btn" title="${alertCount} ${t('تنبيه نشط')}" onclick="S.gi=!S.gi;R()">
-          ${hIc('bell', 16)}<span class="bell-dot"></span>
+          ${hIc('bell', 16, 1.9)}<span class="bell-dot"></span>
         </button>
       ` : ''}
       ${hasPermission('clients.create') ? `
         <button class="btn btn-primary btn-sm hdr-add-btn" onclick="openModal('addClient')">
-          ${hIc('plus', 14)} <span>${t('إضافة عميل')}</span>
+          ${hIc('userPlus', 15, 2)} <span>${t('إضافة عميل')}</span>
         </button>
       ` : ''}
     </div>

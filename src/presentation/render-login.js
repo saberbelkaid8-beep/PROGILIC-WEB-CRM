@@ -113,61 +113,21 @@ window.togglePasswordVisibility = function(inputId, iconId) {
   }
 };
 
+const PROGILIC_LOGO_IMG = '/assets/aistudio/progilic-logo-p.png';
+
 /**
- * Returns the exact 3D Folded Ribbon "P" Emblem from the reference design.
+ * Returns the official PROGILIC Brand "P" Emblem directly on the background.
  */
 function renderProgilicLogoSVG(size = 145) {
   return `
-    <svg class="progilic-p-logo" width="${size}" height="${size * 0.95}" viewBox="0 0 180 170" fill="none" xmlns="http://www.w3.org/2000/svg">
-      <defs>
-        <!-- Top Cyan/Sky Blue Loop Gradient -->
-        <linearGradient id="pTopGrad" x1="40" y1="26" x2="160" y2="36" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#0066ff"/>
-          <stop offset="60%" stop-color="#0095ff"/>
-          <stop offset="100%" stop-color="#38bdf8"/>
-        </linearGradient>
-
-        <!-- Right Loop Return Curve Gradient -->
-        <linearGradient id="pLoopGrad" x1="165" y1="35" x2="80" y2="105" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#0090ff"/>
-          <stop offset="45%" stop-color="#0058ff"/>
-          <stop offset="100%" stop-color="#0040e0"/>
-        </linearGradient>
-
-        <!-- Stem & Lower Ribbon Fold Gradient -->
-        <linearGradient id="pStemGrad" x1="48" y1="50" x2="88" y2="160" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#0058ff"/>
-          <stop offset="50%" stop-color="#0048e0"/>
-          <stop offset="100%" stop-color="#0035b8"/>
-        </linearGradient>
-
-        <!-- Inner Ribbon Fold Crease Gradient -->
-        <linearGradient id="pFoldGrad" x1="68" y1="70" x2="108" y2="115" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#002b9e"/>
-          <stop offset="60%" stop-color="#0042d0"/>
-          <stop offset="100%" stop-color="#0060ff"/>
-        </linearGradient>
-
-        <!-- 3D Soft Drop Shadow -->
-        <filter id="pLogoShadow" x="-15%" y="-15%" width="130%" height="130%">
-          <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#0044cc" flood-opacity="0.22"/>
-        </filter>
-      </defs>
-
-      <g filter="url(#pLogoShadow)">
-        <!-- 1. Horizontal Loop returning under (back layer) -->
-        <path d="M48 26 L124 26 C152 26 168 44 168 68 C168 92 150 106 122 106 L74 106 L88 82 L118 82 C134 82 144 76 144 68 C144 60 134 52 118 52 L62 52 Z" fill="url(#pLoopGrad)"/>
-        
-        <!-- 2. Top bar highlight (front layer) -->
-        <path d="M48 26 L124 26 C148 26 165 40 168 58 L144 58 C139 48 130 44 118 44 L58 44 L48 26 Z" fill="url(#pTopGrad)"/>
-
-        <!-- 3. Vertical Stem ribbon with bottom angled notch -->
-        <path d="M54 52 L88 52 L88 120 L62 158 L62 86 L54 74 Z" fill="url(#pStemGrad)"/>
-
-        <!-- 4. Inner Origami Fold Shadow -->
-        <path d="M62 86 L88 82 L88 120 L62 158 Z" fill="url(#pFoldGrad)"/>
-      </g>
-    </svg>
+    <img
+      class="progilic-p-logo"
+      src="${PROGILIC_LOGO_IMG}"
+      alt="PROGILIC"
+      width="${size}"
+      height="${Math.round(size * 1.15)}"
+      style="width:${size}px;height:auto;max-height:${Math.round(size * 1.15)}px;object-fit:contain;display:block;filter:drop-shadow(0 12px 26px rgba(0, 72, 210, 0.24));user-select:none;"
+    />
   `;
 }
 
@@ -183,13 +143,13 @@ export function renderLogin() {
 
   const STRINGS = {
     fr: {
-      brandTagline: 'Solutions de gestion commerciale\net institutionnelle',
+      brandTagline: 'Solution de Gestion\nProfessionnelle',
       brandSubtitle: 'Plus qu’un logiciel ... un partenaire pour votre croissance',
-      featureSales: 'Gestion\ncommerciale',
-      featureStock: 'Stocks &\nInventaire',
-      featureClients: 'Clients &\nFournisseurs',
-      featureEnterprise: 'Entreprises &\nEmployés',
-      brandKickerLeft: 'P R O G I L I C   •   E R P   •   P O S',
+      featureSales: 'Gestion des\nClients',
+      featureStock: 'Logiciels &\nLicences',
+      featureClients: 'Support &\nTickets',
+      featureEnterprise: 'Analyses &\nRapports',
+      brandKickerLeft: 'PROGILIC • PROFESSIONAL CRM',
       welcomeTitle: 'Bienvenue',
       welcomeSubtitle: 'Connectez-vous à votre compte pour accéder\nà votre espace PROGILIC.',
       userPlaceholder: "Nom d'utilisateur ou Email",
@@ -218,13 +178,13 @@ export function renderLogin() {
       savePassBtn: 'Enregistrer le nouveau mot de passe'
     },
     en: {
-      brandTagline: 'Commercial & Institutional\nManagement Solutions',
+      brandTagline: 'Professional Management\nSolution',
       brandSubtitle: 'More than software ... a partner for your growth',
-      featureSales: 'Commercial\nManagement',
-      featureStock: 'Stocks &\nInventory',
-      featureClients: 'Clients &\nSuppliers',
-      featureEnterprise: 'Enterprises &\nEmployees',
-      brandKickerLeft: 'P R O G I L I C   •   E R P   •   P O S',
+      featureSales: 'Client\nManagement',
+      featureStock: 'Software &\nLicenses',
+      featureClients: 'Support &\nTickets',
+      featureEnterprise: 'Analytics &\nReports',
+      brandKickerLeft: 'PROGILIC • PROFESSIONAL CRM',
       welcomeTitle: 'Welcome',
       welcomeSubtitle: 'Sign in to your account to access\nyour PROGILIC workspace.',
       userPlaceholder: 'Username or Email',
@@ -253,13 +213,13 @@ export function renderLogin() {
       savePassBtn: 'Save New Password'
     },
     ar: {
-      brandTagline: 'حلول الإدارة التجارية\nوالمؤسساتية المتكاملة',
+      brandTagline: 'حلول إدارة\nاحترافية متكاملة',
       brandSubtitle: 'أكثر من مجرد برنامج ... شريك حقيقي لنمو أعمالك',
-      featureSales: 'الإدارة\nالتجارية',
-      featureStock: 'المخزون\nوالسلع',
-      featureClients: 'العملاء\nوالموردون',
-      featureEnterprise: 'المؤسسات\nوالموظفون',
-      brandKickerLeft: 'P R O G I L I C   •   E R P   •   P O S',
+      featureSales: 'إدارة\nالعملاء',
+      featureStock: 'البرامج\nوالتراخيص',
+      featureClients: 'الدعم الفني\nوالتذاكر',
+      featureEnterprise: 'التحليلات\nوالتقارير',
+      brandKickerLeft: 'PROGILIC • PROFESSIONAL CRM',
       welcomeTitle: 'مرحباً بك',
       welcomeSubtitle: 'سجل الدخول إلى حسابك للوصول\nإلى مساحة عمل PROGILIC الخاصة بك.',
       userPlaceholder: 'اسم المستخدم أو البريد الإلكتروني',
@@ -1039,60 +999,54 @@ export function renderLogin() {
       <!-- 3D Progilic Ribbon P Emblem -->
       ${renderProgilicLogoSVG(145)}
 
-      <div class="prog-brand-title">Progilic</div>
+      <div class="prog-brand-title">PROGILIC CRM</div>
 
       <h2 class="prog-hero-tagline">${L.brandTagline}</h2>
       <p class="prog-hero-sub">${L.brandSubtitle}</p>
 
-      <!-- 4 Squircle Feature Cards -->
+      <!-- 4 Squircle CRM Feature Cards -->
       <div class="prog-features-row">
-        <!-- 1. Gestion commerciale -->
+        <!-- 1. Client Management -->
         <div class="prog-feature-card">
           <div class="prog-feature-icon-box">
-            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="18" y1="20" x2="18" y2="10"/>
-              <line x1="12" y1="20" x2="12" y2="4"/>
-              <line x1="6" y1="20" x2="6" y2="14"/>
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+              <circle cx="9" cy="7" r="4"/>
+              <path d="M22 21v-2a4 4 0 0 0-3-3.87"/>
+              <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
             </svg>
           </div>
           <span class="prog-feature-text">${L.featureSales}</span>
         </div>
 
-        <!-- 2. Stocks & Inventaire -->
+        <!-- 2. Software & Licenses -->
         <div class="prog-feature-card">
           <div class="prog-feature-icon-box">
-            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
-              <polyline points="3.27 6.96 12 12.01 20.73 6.96"/>
-              <line x1="12" y1="22.08" x2="12" y2="12"/>
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2 2 7l10 5 10-5-10-5Z"/>
+              <path d="m2 17 10 5 10-5"/>
+              <path d="m2 12 10 5 10-5"/>
             </svg>
           </div>
           <span class="prog-feature-text">${L.featureStock}</span>
         </div>
 
-        <!-- 3. Clients & Fournisseurs -->
+        <!-- 3. Support & Tickets -->
         <div class="prog-feature-card">
           <div class="prog-feature-icon-box">
-            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
-              <circle cx="9" cy="7" r="4"/>
-              <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
-              <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 11h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-5Zm0 0a9 9 0 1 1 18 0m0 0v5a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3Z"/>
             </svg>
           </div>
           <span class="prog-feature-text">${L.featureClients}</span>
         </div>
 
-        <!-- 4. Entreprises & Employés -->
+        <!-- 4. Analytics & Reports -->
         <div class="prog-feature-card">
           <div class="prog-feature-icon-box">
-            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="4" y="2" width="16" height="20" rx="2" ry="2"/>
-              <path d="M9 22v-4h6v4"/>
-              <line x1="8" y1="6" x2="8.01" y2="6"/><line x1="16" y1="6" x2="16.01" y2="6"/>
-              <line x1="12" y1="6" x2="12.01" y2="6"/><line x1="8" y1="10" x2="8.01" y2="10"/>
-              <line x1="16" y1="10" x2="16.01" y2="10"/><line x1="12" y1="10" x2="12.01" y2="10"/>
-              <line x1="8" y1="14" x2="8.01" y2="14"/><line x1="16" y1="14" x2="16.01" y2="14"/>
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 3v18h18"/>
+              <path d="m19 9-5 5-4-4-3 3"/>
             </svg>
           </div>
           <span class="prog-feature-text">${L.featureEnterprise}</span>

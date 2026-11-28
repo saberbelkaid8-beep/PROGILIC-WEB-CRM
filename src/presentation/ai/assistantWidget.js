@@ -141,7 +141,7 @@ export function renderAiAssistantWidget() {
       .ai-fab-btn {
         position: fixed;
         bottom: 24px;
-        left: 24px;
+        right: 24px;
         z-index: 9990;
         width: 54px;
         height: 54px;
@@ -165,7 +165,7 @@ export function renderAiAssistantWidget() {
       .ai-panel {
         position: fixed;
         bottom: 90px;
-        left: 24px;
+        right: 24px;
         z-index: 9991;
         width: 390px;
         max-width: calc(100vw - 48px);

@@ -29,14 +29,19 @@ export function renderStaffLogin() {
     <div class="dashboard-root" style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;direction:${dir}">
       <div class="card" style="max-width:1120px;width:100%;padding:28px">
         <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:16px;margin-bottom:20px;border-bottom:1px solid var(--border-soft);padding-bottom:18px">
-          <div>
-            <div style="font-size:11px;font-weight:700;color:var(--info-t);letter-spacing:0.08em;margin-bottom:6px">PROGILIC CRM · USER ACCESS PORTAL</div>
-            <h1 style="font-size:22px;font-weight:800;color:var(--t1);margin:0 0 4px 0;display:flex;align-items:center;gap:8px">
-              ${sIc('users', 20)} <span>بوابة تسجيل دخول المستخدمين</span>
-            </h1>
-            <p style="font-size:13px;color:var(--t2);margin:0">
-              ${S.lang === 'fr' ? 'Compte connecté :' : S.lang === 'en' ? 'Signed-in account:' : 'الحساب المسجل:'} <strong data-user-content="true" style="color:var(--info-t)">${esc(currentUserEmail || (S.lang === 'fr' ? 'Administrateur' : S.lang === 'en' ? 'Administrator' : 'المسؤول'))}</strong>
-            </p>
+          <div style="display:flex;align-items:center;gap:14px">
+            <div style="width:42px;height:48px;flex-shrink:0;display:grid;place-items:center">
+              <img src="/assets/aistudio/progilic-logo-p.png" alt="PROGILIC" style="width:100%;height:100%;object-fit:contain;display:block;filter:drop-shadow(0 4px 12px rgba(10,132,255,0.28))" />
+            </div>
+            <div>
+              <div style="font-size:11px;font-weight:700;color:var(--info-t);letter-spacing:0.08em;margin-bottom:6px">PROGILIC CRM · USER ACCESS PORTAL</div>
+              <h1 style="font-size:22px;font-weight:800;color:var(--t1);margin:0 0 4px 0;display:flex;align-items:center;gap:8px">
+                ${sIc('users', 20)} <span>بوابة تسجيل دخول المستخدمين</span>
+              </h1>
+              <p style="font-size:13px;color:var(--t2);margin:0">
+                ${S.lang === 'fr' ? 'Compte connecté :' : S.lang === 'en' ? 'Signed-in account:' : 'الحساب المسجل:'} <strong data-user-content="true" style="color:var(--info-t)">${esc(currentUserEmail || (S.lang === 'fr' ? 'Administrateur' : S.lang === 'en' ? 'Administrator' : 'المسؤول'))}</strong>
+              </p>
+            </div>
           </div>
 
           <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">

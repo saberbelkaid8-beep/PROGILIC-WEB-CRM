@@ -1375,3 +1375,171 @@ export async function batchClassifyClientsStatus(userId, updates = [], nextGloba
     handleFirestoreError(error, OperationType.WRITE, `users/${safeUid}/clients`, { rethrow: true });
   }
 }
+
+export async function getTenantActivitiesInRange(tenantId, startIso, endIso, limitCount = 500) {
+  const safeTenantId = sanitizeUserId(tenantId);
+  if (!safeTenantId) return [];
+  const path = `users/${safeTenantId}/activities`;
+  try {
+    const activitiesRef = collection(db, path);
+    const constraints = [];
+    if (startIso) constraints.push(where('timestamp', '>=', String(startIso)));
+    if (endIso) constraints.push(where('timestamp', '<=', String(endIso)));
+    constraints.push(orderBy('timestamp', 'desc'));
+    constraints.push(limit(Math.max(1, Math.min(1000, Number(limitCount) || 500))));
+    const q = query(activitiesRef, ...constraints);
+    const snapshot = await getDocs(q);
+    return snapshot.docs.map(activityDoc => ({
+      ...activityDoc.data(),
+      id: activityDoc.data().id || activityDoc.id
+    }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path, { rethrow: true });
+  }
+}
+
+function sanitizeWeeklyReportForFirestore(report, uid) {
+  const safeId = String(report?.id || `week_${Date.now()}`)
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 128);
+  const rawSummary = report?.summary || {};
+  const cleanSummary = {
+    totalEvents: Number(rawSummary.totalEvents) || 0,
+    activeClientsCount: Number(rawSummary.activeClientsCount) || 0,
+    newClientsCount: Number(rawSummary.newClientsCount) || 0,
+    confirmedClientsCount: Number(rawSummary.confirmedClientsCount) || 0,
+    contactsCount: Number(rawSummary.contactsCount) || 0,
+    programsAddedCount: Number(rawSummary.programsAddedCount) || 0,
+    devicesAddedCount: Number(rawSummary.devicesAddedCount) || 0,
+    versionUpdatesCount: Number(rawSummary.versionUpdatesCount) || 0,
+    issuesOpenedCount: Number(rawSummary.issuesOpenedCount) || 0,
+    issuesResolvedCount: Number(rawSummary.issuesResolvedCount) || 0,
+    requirementsCount: Number(rawSummary.requirementsCount) || 0,
+    previousTotalEvents: Number(rawSummary.previousTotalEvents) || 0,
+    previousActiveClientsCount: Number(rawSummary.previousActiveClientsCount) || 0,
+    previousContactsCount: Number(rawSummary.previousContactsCount) || 0,
+    previousIssuesResolvedCount: Number(rawSummary.previousIssuesResolvedCount) || 0
+  };
+
+  return {
+    id: safeId,
+    uid,
+    weekStart: String(report?.weekStart || '').slice(0, 20),
+    weekEnd: String(report?.weekEnd || '').slice(0, 20),
+    weekOffset: Number(report?.weekOffset) || 0,
+    wilayaScope: String(report?.wilayaScope || 'all').slice(0, 60) || 'all',
+    source: String(report?.source || 'firestore').slice(0, 30),
+    generatedAt: String(report?.generatedAt || new Date().toISOString()).slice(0, 40),
+    generatedBy: String(report?.generatedBy || '').slice(0, 100),
+    summary: cleanSummary,
+    dailyBreakdown: (Array.isArray(report?.dailyBreakdown) ? report.dailyBreakdown : []).slice(0, 7).map(d => ({
+      dayIndex: Number(d?.dayIndex) || 0,
+      dateYmd: String(d?.dateYmd || '').slice(0, 20),
+      dayNameAr: String(d?.dayNameAr || '').slice(0, 30),
+      total: Number(d?.total) || 0,
+      contacts: Number(d?.contacts) || 0,
+      programs: Number(d?.programs) || 0,
+      issuesOpened: Number(d?.issuesOpened) || 0,
+      issuesResolved: Number(d?.issuesResolved) || 0,
+      requirements: Number(d?.requirements) || 0,
+      clients: Number(d?.clients) || 0
+    })),
+    topClients: (Array.isArray(report?.topClients) ? report.topClients : []).slice(0, 15).map(c => ({
+      clientId: Number(c?.clientId) || 0,
+      fullName: String(c?.fullName || '').slice(0, 100),
+      company: String(c?.company || '').slice(0, 100),
+      wilaya: String(c?.wilaya || '').slice(0, 50),
+      status: String(c?.status || '').slice(0, 30),
+      totalEvents: Number(c?.totalEvents) || 0,
+      contacts: Number(c?.contacts) || 0,
+      programs: Number(c?.programs) || 0,
+      devicesAdded: Number(c?.devicesAdded) || 0,
+      issuesOpened: Number(c?.issuesOpened) || 0,
+      issuesResolved: Number(c?.issuesResolved) || 0,
+      requirements: Number(c?.requirements) || 0,
+      lastActivityAt: String(c?.lastActivityAt || '').slice(0, 40)
+    })),
+    staffBreakdown: (Array.isArray(report?.staffBreakdown) ? report.staffBreakdown : []).slice(0, 15).map(s => ({
+      actorName: String(s?.actorName || '').slice(0, 100),
+      role: String(s?.role || '').slice(0, 60),
+      count: Number(s?.count) || 0
+    })),
+    highlights: (Array.isArray(report?.highlights) ? report.highlights : [])
+      .slice(0, 10)
+      .map(h => String(h || '').slice(0, 300))
+      .filter(Boolean)
+  };
+}
+
+export async function saveTenantWeeklyReport(userId, report) {
+  assertOnlineForWrite();
+  const safeUid = sanitizeUserId(userId);
+  if (!safeUid || !report?.id) {
+    throw new Error('معرف المستخدم ومعرف التقرير مطلوبان للحفظ في Firestore.');
+  }
+  const payload = sanitizeWeeklyReportForFirestore(report, safeUid);
+  const path = `users/${safeUid}/weeklyReports/${payload.id}`;
+  try {
+    await setDoc(doc(db, path), payload);
+    return payload;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path, { rethrow: true });
+  }
+}
+
+export async function getTenantWeeklyReports(userId, limitCount = 12) {
+  const safeUid = sanitizeUserId(userId);
+  if (!safeUid) return [];
+  const path = `users/${safeUid}/weeklyReports`;
+  try {
+    const collRef = collection(db, path);
+    const q = query(collRef, orderBy('generatedAt', 'desc'), limit(Math.max(1, Math.min(50, Number(limitCount) || 12))));
+    const snap = await getDocs(q);
+    return snap.docs.map(d => ({ ...d.data(), id: d.data().id || d.id }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path, { rethrow: true });
+  }
+}
+
+export function subscribeTenantWeeklyReports(userId, limitCount = 12, onUpdate, onError) {
+  const safeUid = sanitizeUserId(userId);
+  if (!safeUid) return () => {};
+  const path = `users/${safeUid}/weeklyReports`;
+  try {
+    const collRef = collection(db, path);
+    const q = query(collRef, orderBy('generatedAt', 'desc'), limit(Math.max(1, Math.min(50, Number(limitCount) || 12))));
+    return onSnapshot(q, { includeMetadataChanges: true }, (snapshot) => {
+      const list = snapshot.docs.map(d => ({ ...d.data(), id: d.data().id || d.id }));
+      if (typeof onUpdate === 'function') {
+        onUpdate(list, {
+          fromCache: Boolean(snapshot.metadata?.fromCache),
+          hasPendingWrites: Boolean(snapshot.metadata?.hasPendingWrites),
+          empty: snapshot.empty,
+          docChanges: typeof snapshot.docChanges === 'function' ? snapshot.docChanges() : []
+        });
+      }
+    }, (error) => {
+      if (typeof onError === 'function') onError(error);
+    });
+  } catch (err) {
+    if (typeof onError === 'function') onError(err);
+    return () => {};
+  }
+}
+
+export async function deleteTenantWeeklyReport(userId, reportId) {
+  assertOnlineForWrite();
+  const safeUid = sanitizeUserId(userId);
+  if (!safeUid || !reportId) {
+    throw new Error('معرف التقرير مطلوب للحذف.');
+  }
+  const safeId = String(reportId).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const path = `users/${safeUid}/weeklyReports/${safeId}`;
+  try {
+    await deleteDoc(doc(db, path));
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path, { rethrow: true });
+  }
+}
+

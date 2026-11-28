@@ -3,6 +3,7 @@ import { persist, loadClientSubcollectionsIfNeeded, hydrateAllClientSubcollectio
 import { R } from '../../presentation/render-core.js';
 import { logActivity, ActivityType, getTimeline, loadGlobalActivities } from '../timelineService.js';
 import { loadClientTimeline } from './ticketActions.js';
+import { loadSavedWeeklyReports } from './weeklyReportActions.js';
 import { getBackups, deleteBackup } from '../idbStorage.js';
 import { createSnapshotBackup, restoreFromBackup, downloadBackupJSON } from '../backupService.js';
 import { auth, googleProvider, facebookProvider, appleProvider } from '../../firebase/config.js';
@@ -32,8 +33,36 @@ export function goBack() {
   R();
 }
 
+export function toggleSidebar(force) {
+  S.sidebarMobileOpen = typeof force === 'boolean' ? force : !S.sidebarMobileOpen;
+  R();
+}
+
+export function toggleSidebarCollapse() {
+  S.sidebarCollapsed = !S.sidebarCollapsed;
+  try {
+    localStorage.setItem('crm_sb_collapsed', S.sidebarCollapsed ? '1' : '0');
+  } catch (e) {
+    console.warn("localStorage.setItem failed for crm_sb_collapsed", e);
+  }
+  R();
+}
+
+export async function openWeeklyReportFromSidebar() {
+  await setView('dashboard');
+  if (typeof document !== 'undefined') {
+    setTimeout(() => {
+      const el = document.getElementById('weekly-client-report');
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 80);
+  }
+}
+
 export async function setView(v) {
   stopClientDetailSync();
+  S.sidebarMobileOpen = false;
   if (v === 'dashboard') {
     S.view = 'dashboard';
     S.selId = null;
@@ -49,6 +78,10 @@ export async function setView(v) {
       loadGlobalActivities().then(() => {
         if (S.view === 'dashboard') R();
       }).catch(console.warn);
+      loadSavedWeeklyReports().catch(console.warn);
+    } else if ((!Array.isArray(S.weeklyReportHistory) || S.weeklyReportHistory.length === 0) &&
+      !(typeof globalThis !== 'undefined' && globalThis.__progilicFirestoreQuotaExceeded)) {
+      loadSavedWeeklyReports().catch(console.warn);
     }
     return;
   }
@@ -216,6 +249,10 @@ export function setDbPeriod(period) {
 
 export function setDbWilaya(wilaya) {
   S.dbWilaya = wilaya || 'all';
+  if (S.weeklyReportMode === 'snapshot') {
+    S.weeklyReportMode = 'live';
+    S.weeklyReportData = null;
+  }
   R();
 }
 

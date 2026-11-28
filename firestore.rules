@@ -205,6 +205,28 @@ service cloud.firestore {
           && (!data.keys().contains('meta') || data.meta is map);
     }
 
+    function isValidWeeklyReport(data, userId) {
+      return data.keys().hasAll(['id', 'uid', 'weekStart', 'weekEnd', 'wilayaScope', 'generatedAt', 'summary'])
+          && data.keys().hasOnly([
+            'id', 'uid', 'weekStart', 'weekEnd', 'weekOffset', 'wilayaScope', 'source',
+            'generatedAt', 'generatedBy', 'summary', 'dailyBreakdown', 'topClients', 'staffBreakdown', 'highlights'
+          ])
+          && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+          && data.uid == userId
+          && data.weekStart is string && data.weekStart.size() >= 8 && data.weekStart.size() <= 20
+          && data.weekEnd is string && data.weekEnd.size() >= 8 && data.weekEnd.size() <= 20
+          && data.wilayaScope is string && data.wilayaScope.size() >= 1 && data.wilayaScope.size() <= 60
+          && data.generatedAt is string && data.generatedAt.size() >= 8 && data.generatedAt.size() <= 40
+          && data.summary is map
+          && (!data.keys().contains('weekOffset') || data.weekOffset is number)
+          && (!data.keys().contains('source') || (data.source is string && data.source.size() <= 30))
+          && (!data.keys().contains('generatedBy') || (data.generatedBy is string && data.generatedBy.size() <= 100))
+          && (!data.keys().contains('dailyBreakdown') || (data.dailyBreakdown is list && data.dailyBreakdown.size() <= 7))
+          && (!data.keys().contains('topClients') || (data.topClients is list && data.topClients.size() <= 15))
+          && (!data.keys().contains('staffBreakdown') || (data.staffBreakdown is list && data.staffBreakdown.size() <= 15))
+          && (!data.keys().contains('highlights') || (data.highlights is list && data.highlights.size() <= 10));
+    }
+
     // --- COLLECTION ROUTES ---
 
     // 1. Users profile metadata & global pre-aggregated stats
@@ -251,7 +273,16 @@ service cloud.firestore {
       allow read, write: if isOwner(userId);
     }
 
-    // 8. Connectivity verification test doc (Ping endpoint)
+    // 8. Weekly Client Activity Summary Reports
+    match /users/{userId}/weeklyReports/{reportId} {
+      allow get: if isOwner(userId) && isValidId(reportId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidId(reportId) && isValidWeeklyReport(incoming(), userId) && incoming().id == reportId;
+      allow update: if isOwner(userId) && isValidId(reportId) && isValidWeeklyReport(incoming(), userId) && incoming().id == reportId && incoming().uid == existing().uid;
+      allow delete: if isOwner(userId) && isValidId(reportId);
+    }
+
+    // 9. Connectivity verification test doc (Ping endpoint)
     match /test/{docId} {
       allow get: if isSignedIn();
     }
