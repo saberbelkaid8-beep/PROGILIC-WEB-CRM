@@ -7,7 +7,7 @@ const BUILTINS = new Set([
   'constants', 'crypto', 'dgram', 'dns', 'domain', 'events', 'fs', 'http',
   'http2', 'https', 'inspector', 'module', 'net', 'os', 'path', 'perf_hooks',
   'process', 'punycode', 'querystring', 'readline', 'repl', 'stream',
-  'string_decoder', 'sys', 'timers', 'tls', 'trace_events', 'tty', 'url',
+  'string_decoder', 'sys', 'test', 'timers', 'tls', 'trace_events', 'tty', 'url',
   'util', 'v8', 'vm', 'worker_threads', 'zlib'
 ]);
 
@@ -50,6 +50,9 @@ function extractImports(filePath) {
 }
 
 function getPackageName(importPath) {
+  if (importPath.startsWith('node:')) {
+    return importPath.slice(5).split('/')[0];
+  }
   if (importPath.startsWith('.') || importPath.startsWith('/')) {
     return null; // Local import
   }
