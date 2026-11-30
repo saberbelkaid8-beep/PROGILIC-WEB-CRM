@@ -1,14 +1,14 @@
 {
   "appName": "crm",
-  "timestamp": "2026-11-29T22:08:30.233Z",
+  "timestamp": "2026-11-30T17:30:59.773Z",
   "nodeVersion": "v22.23.5",
   "platform": "linux",
   "build": {
-    "durationMs": 1910,
-    "durationSeconds": 1.91,
+    "durationMs": 1141,
+    "durationSeconds": 1.14,
     "totalFiles": 33,
-    "totalSizeBytes": 9526761,
-    "totalSizeFormatted": "9.09 MB"
+    "totalSizeBytes": 8179469,
+    "totalSizeFormatted": "7.8 MB"
   },
   "dependencies": {
     "productionCount": 3,
@@ -72,39 +72,39 @@
       "sizeFormatted": "132.01 KB"
     },
     {
-      "file": "assets/clientStatus-DAuRhqiw.js",
-      "sizeBytes": 185059,
-      "sizeFormatted": "180.72 KB"
+      "file": "assets/clientStatus-CYyHX35v.js",
+      "sizeBytes": 156844,
+      "sizeFormatted": "153.17 KB"
     },
     {
-      "file": "assets/firebase-auth-Bu2Q97TD.js",
-      "sizeBytes": 362696,
-      "sizeFormatted": "354.2 KB"
+      "file": "assets/firebase-auth-BbJZ40Bi.js",
+      "sizeBytes": 111640,
+      "sizeFormatted": "109.02 KB"
     },
     {
-      "file": "assets/firebase-core-NUZ187dd.js",
-      "sizeBytes": 755,
-      "sizeFormatted": "755 B"
+      "file": "assets/firebase-core-BGGcjbEq.js",
+      "sizeBytes": 77,
+      "sizeFormatted": "77 B"
     },
     {
-      "file": "assets/firebase-firestore-DFFCwIwI.js",
-      "sizeBytes": 1203068,
-      "sizeFormatted": "1.15 MB"
+      "file": "assets/firebase-firestore-BxAbkDsx.js",
+      "sizeBytes": 553888,
+      "sizeFormatted": "540.91 KB"
     },
     {
-      "file": "assets/index-BuMDD-Xh.css",
-      "sizeBytes": 132104,
-      "sizeFormatted": "129.01 KB"
+      "file": "assets/index-C5nWA8jq.css",
+      "sizeBytes": 97042,
+      "sizeFormatted": "94.77 KB"
     },
     {
-      "file": "assets/index-C_mHork0.js",
-      "sizeBytes": 1421318,
-      "sizeFormatted": "1.36 MB"
+      "file": "assets/index-DPZ3iq0J.js",
+      "sizeBytes": 1082221,
+      "sizeFormatted": "1.03 MB"
     },
     {
-      "file": "assets/search-engine-kIVgGAHY.js",
-      "sizeBytes": 61492,
-      "sizeFormatted": "60.05 KB"
+      "file": "assets/search-engine-Cypk3f61.js",
+      "sizeBytes": 17488,
+      "sizeFormatted": "17.08 KB"
     },
     {
       "file": "css/components.css",
