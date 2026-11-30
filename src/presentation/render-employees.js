@@ -1,8 +1,8 @@
 // Employees & Departments Management Presentation Module for PROGILIC CRM
 // Renders the 4 PROGILIC Departments, Staff Directory, Role-Based Access Control Matrix, and Gérant Controls
 
-import { S, currentUser, currentStaffUser } from '../state/store.js';
-import { auth } from '../firebase/config.js';
+import { S, currentUser, currentStaffUser, hasPermission } from '../state/store.js';
+import { ALL_PERMISSIONS, PERMISSION_GROUPS } from '../constants/index.js';
 import {
   DEPARTMENTS,
   PERMISSION_DEFINITIONS,
@@ -13,6 +13,7 @@ import {
   updateEmployeePermissions,
   updateEmployeePassword,
   loginAsEmployeeSession,
+  exitEmployeeSession,
   isUserGerant
 } from '../business/employeeService.js';
 import { esc } from '../utils/index.js';
@@ -68,6 +69,11 @@ const employeeCountLabel = count => `<span class="num">${count}</span> ${t(count
  */
 export function renderEmployeesView() {
   const isGerant = isUserGerant(currentUser);
+  const canCreateEmp = isGerant || hasPermission('users.create');
+  const canEditEmp = isGerant || hasPermission('users.edit');
+  const canDeleteEmp = isGerant || hasPermission('users.delete');
+  const canManagePerms = isGerant || hasPermission('permissions.view') || hasPermission('permissions.assign') || hasPermission('permissions.revoke');
+  const canImpersonate = isGerant || hasPermission('account.manage_sessions');
   const direction = S.lang === 'ar' ? 'rtl' : 'ltr';
   const allEmployees = getEmployees();
 
@@ -104,10 +110,6 @@ export function renderEmployeesView() {
               ${eIc('crown', 15)}
               <span>${t('المسؤول العام (Gérant):')} <span class="staff-name" style="color:var(--t1)">${esc(currentUser?.displayName || currentUser?.email || t('حساب المدير'))}</span></span>
             </span>
-            <button class="btn btn-primary btn-sm" onclick="window.openAddEmployeeModal()">
-              ${eIc('plus', 14)}
-              <span>${t('إضافة موظف جديد')}</span>
-            </button>
           ` : `
             <span style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;color:var(--wt)">
               ${eIc('user', 15)}
@@ -118,6 +120,18 @@ export function renderEmployeesView() {
               <span>${t('عودة لحساب المدير')}</span>
             </button>
           `}
+          ${canManagePerms ? `
+            <button class="btn btn-outline btn-sm" onclick="toggleStaffManagerModal(true)">
+              ${eIc('sliders', 14)}
+              <span>${t('مصفوفة الصلاحيات الشاملة')}</span>
+            </button>
+          ` : ''}
+          ${canCreateEmp ? `
+            <button class="btn btn-primary btn-sm" onclick="window.openAddEmployeeModal()">
+              ${eIc('plus', 14)}
+              <span>${t('إضافة موظف جديد')}</span>
+            </button>
+          ` : ''}
         </div>
       </div>
 
@@ -245,7 +259,7 @@ export function renderEmployeesView() {
                 const initials = empName && typeof empName.slice === 'function' && empName.length > 0 ? empName.slice(0, 2) : t('موظف').slice(0, 1);
                 const dept = getDepartment(empSafe.department) || DEPARTMENTS[0];
                 const perms = empSafe.permissions || {};
-                const activePermsCount = empSafe.role === 'GERANT' ? PERMISSION_DEFINITIONS.length : Object.values(perms).filter(Boolean).length;
+                const activePermsCount = empSafe.role === 'GERANT' ? ALL_PERMISSIONS.length : ALL_PERMISSIONS.filter(k => Boolean(perms[k])).length;
                 const activeStaffId = S?.currentStaffUser?.id || (typeof currentStaffUser !== 'undefined' && currentStaffUser ? currentStaffUser.id : null);
                 const isCurrentSession = Boolean((currentUser?.isEmployee && currentUser?.employeeId === empSafe.id) || (activeStaffId && activeStaffId === empSafe.id));
 
@@ -299,19 +313,20 @@ export function renderEmployeesView() {
                     <td>
                       <div style="display:flex;align-items:center;gap:8px">
                         <span class="num" style="color:${activePermsCount >= 8 ? 'var(--gt)' : 'var(--bt)'};font-weight:700;font-size:12.5px">
-                          ${activePermsCount} / ${PERMISSION_DEFINITIONS.length} ${t('صلاحية')}
+                          ${activePermsCount} / ${ALL_PERMISSIONS.length} ${t('صلاحية')}
                         </span>
-                        ${isGerant ? `
+                        ${canManagePerms && empSafe.role !== 'GERANT' ? `
                           <button class="btn btn-ghost btn-xs" onclick="window.openEditPermissionsModal('${empSafe.id || ''}')" title="${t('تعديل الصلاحيات الممنوحة')}" style="color:var(--bt);font-weight:700">
                             ${eIc('sliders', 12)} <span>${t('ضبط')}</span>
                           </button>
                         ` : ''}
                       </div>
                       <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:3px;max-width:220px;font-size:10.5px;color:var(--t3)">
-                        ${perms.canAddClients ? `<span>${t('إضافة عملاء')}</span>` : ''}
-                        ${perms.canManageIssues ? `<span style="color:var(--wt)">${t('مشاكل تقنية')}</span>` : ''}
-                        ${perms.canManagePrograms ? `<span style="color:var(--gt)">${t('رخص وبرامج')}</span>` : ''}
-                        ${perms.canDeleteClients ? `<span style="color:var(--rt);font-weight:700">${t('حذف')}</span>` : ''}
+                        ${(perms['clients.create'] ?? perms.canAddClients) ? `<span>${t('إضافة عملاء')}</span>` : ''}
+                        ${(perms['issues.view'] ?? perms.canManageIssues) ? `<span style="color:var(--wt)">${t('مشاكل تقنية')}</span>` : ''}
+                        ${(perms['programs.view'] ?? perms.canManagePrograms) ? `<span style="color:var(--gt)">${t('رخص وبرامج')}</span>` : ''}
+                        ${(perms['reports.weekly'] || perms['reports.view']) ? `<span style="color:var(--info-t)">${t('تقارير')}</span>` : ''}
+                        ${(perms['clients.delete'] ?? perms.canDeleteClients) ? `<span style="color:var(--rt);font-weight:700">${t('حذف')}</span>` : ''}
                       </div>
                     </td>
 
@@ -324,24 +339,29 @@ export function renderEmployeesView() {
 
                     <td style="text-align:center">
                       <div style="display:inline-flex;align-items:center;gap:4px">
-                        ${isGerant ? `
+                        ${canImpersonate ? `
                           <button class="btn btn-ghost btn-xs" onclick="window.quickImpersonateEmployee('${empSafe.id || ''}')" title="${t('تجربة واستعراض الواجهة بصلاحيات هذا الموظف')}" style="color:var(--info-t)">
                             ${eIc('zap', 13)} <span>${t('تجربة')}</span>
                           </button>
+                        ` : ''}
+                        ${canEditEmp ? `
                           <button class="btn btn-ghost btn-xs" onclick="window.openEditEmployeeModal('${empSafe.id || ''}')" title="${t('تعديل بيانات الموظف والمنصب')}" style="color:var(--bt)">
                             ${eIc('edit', 13)}
                           </button>
                           <button class="btn btn-ghost btn-xs" onclick="window.openChangePasswordModal('${empSafe.id || ''}')" title="${t('تغيير كلمة المرور')}" style="color:var(--wt)">
                             ${eIc('key', 13)}
                           </button>
+                        ` : ''}
+                        ${canDeleteEmp && empSafe.role !== 'GERANT' ? `
                           <button class="btn btn-ghost btn-xs" onclick="window.confirmDeleteEmployee('${empSafe.id || ''}')" title="${t('حذف حساب الموظف')}" style="color:var(--rt)">
                             ${eIc('trash', 13)}
                           </button>
-                        ` : `
+                        ` : ''}
+                        ${(!canImpersonate && !canEditEmp && !canDeleteEmp) ? `
                           <button class="btn btn-ghost btn-xs" onclick="window.viewEmployeeTasks('${empSafe.id || ''}')" style="color:var(--bt)">
                             ${t('تفاصيل')}
                           </button>
-                        `}
+                        ` : ''}
                       </div>
                     </td>
                   </tr>
@@ -397,24 +417,40 @@ window.resetEmpFilters = function() {
  * Modal Openers
  */
 window.openAddEmployeeModal = function() {
+  if (!isUserGerant(currentUser) && !hasPermission('users.create')) {
+    showToast(t('⚠️ لا تملك صلاحية إضافة موظفين.'), 'error');
+    return;
+  }
   window.__editingEmpId = null;
   S.modal = 'addEmployee';
   R();
 };
 
 window.openEditEmployeeModal = function(empId) {
+  if (!isUserGerant(currentUser) && !hasPermission('users.edit')) {
+    showToast(t('⚠️ لا تملك صلاحية تعديل بيانات الموظفين.'), 'error');
+    return;
+  }
   window.__editingEmpId = empId;
   S.modal = 'editEmployee';
   R();
 };
 
 window.openEditPermissionsModal = function(empId) {
+  if (!isUserGerant(currentUser) && !hasPermission('permissions.view') && !hasPermission('permissions.assign') && !hasPermission('permissions.revoke')) {
+    showToast(t('⚠️ لا تملك صلاحية عرض أو تعديل الصلاحيات.'), 'error');
+    return;
+  }
   window.__permTargetEmpId = empId;
   S.modal = 'editEmployeePermissions';
   R();
 };
 
 window.openChangePasswordModal = function(empId) {
+  if (!isUserGerant(currentUser) && !hasPermission('users.edit')) {
+    showToast(t('⚠️ لا تملك صلاحية تغيير كلمة مرور الموظفين.'), 'error');
+    return;
+  }
   window.__passwordTargetEmpId = empId;
   S.modal = 'changeEmployeePassword';
   R();
@@ -427,6 +463,10 @@ window.viewEmployeeTasks = function(empId) {
 };
 
 window.confirmDeleteEmployee = function(empId) {
+  if (!isUserGerant(currentUser) && !hasPermission('users.delete')) {
+    showToast(t('⚠️ لا تملك صلاحية حذف حسابات الموظفين.'), 'error');
+    return;
+  }
   const emp = getEmployeeById(empId);
   if (!emp) return;
   if (emp.id === 'gerant' || emp.role === 'GERANT') {
@@ -444,6 +484,10 @@ window.openEmployeeLoginPortal = function() {
 };
 
 window.quickImpersonateEmployee = function(empId) {
+  if (!isUserGerant(currentUser) && !hasPermission('account.manage_sessions')) {
+    showToast(t('⚠️ لا تملك صلاحية التبديل بين الحسابات وتجربة الجلسات.'), 'error');
+    return;
+  }
   const emp = getEmployeeById(empId);
   if (!emp) return;
   loginAsEmployeeSession(emp);
@@ -453,29 +497,9 @@ window.quickImpersonateEmployee = function(empId) {
 };
 
 window.returnToGerantMode = function() {
-  localStorage.removeItem('crm_active_employee_session');
-  localStorage.removeItem('crm_logged_out');
-
-  let savedGerant = null;
-  try {
-    const raw = localStorage.getItem('crm_active_gerant_user');
-    if (raw) savedGerant = JSON.parse(raw);
-  } catch (e) {}
-
-  const restoredUser = savedGerant || {
-    uid: (auth && auth.currentUser && auth.currentUser.uid) || 'z1FY0kWqOOSe78cFv8rqak0mjV03',
-    email: 'admin@progilic.dz',
-    displayName: t('المسؤول العام (Gérant)'),
-    emailVerified: true,
-    isEmployee: false,
-    role: 'gerant'
-  };
-
-  import('../state/store.js').then(m => {
-    m.setCurrentUser(restoredUser);
-    showToast(`${t('تمت العودة بنجاح إلى حساب المسؤول العام (Gérant): ')}${restoredUser.displayName || restoredUser.email}${t('. كامل الصلاحيات مفعلة.')}`, 'success');
-    R();
-  });
+  exitEmployeeSession();
+  showToast(t('تمت العودة بنجاح إلى حساب المسؤول العام (Gérant). كامل الصلاحيات مفعلة.'), 'success');
+  R();
 };
 
 /**
@@ -593,6 +617,16 @@ window.loadDeptPresetTasks = function() {
 window.handleSaveEmployee = function(e) {
   e.preventDefault();
   const isEdit = S.modal === 'editEmployee';
+  if (!isUserGerant(currentUser)) {
+    if (!isEdit && !hasPermission('users.create')) {
+      showToast(t('⚠️ لا تملك صلاحية إنشاء حسابات الموظفين.'), 'error');
+      return;
+    }
+    if (isEdit && !hasPermission('users.edit')) {
+      showToast(t('⚠️ لا تملك صلاحية تعديل بيانات الموظفين.'), 'error');
+      return;
+    }
+  }
   const existing = isEdit ? getEmployeeById(window.__editingEmpId) : null;
 
   const fullName = document.getElementById('emp_fullName')?.value.trim();
@@ -604,7 +638,10 @@ window.handleSaveEmployee = function(e) {
   const phone = document.getElementById('emp_phone')?.value.trim();
   const email = document.getElementById('emp_email')?.value.trim();
   const tasks = document.getElementById('emp_tasks')?.value.trim();
-  const status = document.getElementById('emp_status')?.value;
+  let status = document.getElementById('emp_status')?.value;
+  if (!isUserGerant(currentUser) && !hasPermission('users.disable')) {
+    status = existing?.status || 'نشط';
+  }
 
   if (!fullName || !username) {
     showToast(t('يرجى إدخال اسم الموظف واسم المستخدم.'), 'error');
@@ -652,53 +689,75 @@ export function renderEditPermissionsModal() {
 
   const dept = getDepartment(emp.department);
   const currentPerms = emp.permissions || {};
-
-  const groups = {};
-  PERMISSION_DEFINITIONS.forEach(def => {
-    if (!groups[def.group]) groups[def.group] = [];
-    groups[def.group].push(def);
-  });
+  const canAssign = isUserGerant(currentUser) || hasPermission('permissions.assign');
+  const canRevoke = isUserGerant(currentUser) || hasPermission('permissions.revoke');
+  const activeCount = ALL_PERMISSIONS.filter(k => Boolean(currentPerms[k])).length;
 
   return `
     <div class="mhdr">
       <div>
         <div class="mtitle">${t('تحديد وضبط الصلاحيات')} — <span class="staff-name">${esc(emp.fullName || emp.name || '')}</span></div>
         <div style="font-size:12px;color:var(--t3);margin-top:3px">
-          ${t('القسم:')} <strong style="color:${dept.color}">${t(dept.titleAr)}</strong> · ${t('المنصب:')} <strong class="staff-position">${esc(emp.position)}</strong>
+          ${t('القسم:')} <strong style="color:${dept.color}">${t(dept.titleAr)}</strong> · ${t('المنصب:')} <strong class="staff-position">${esc(emp.position)}</strong> · <span class="num" id="emp-perm-selected-count" style="color:var(--info-t);font-weight:700">${activeCount} / ${ALL_PERMISSIONS.length}</span>
         </div>
       </div>
       <button class="mclose" onclick="closeModal()">×</button>
     </div>
 
     <div style="background:rgba(10,132,255,0.08);border:1px solid rgba(10,132,255,0.24);border-radius:var(--r-sm);padding:10px 14px;margin-bottom:14px;font-size:12px;color:var(--t2);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-      <span style="display:inline-flex;align-items:center;gap:6px">${eIc('crown', 14)} <span>${t('هذه الصلاحيات يتحكم بها المسؤول العام (Gérant) حصرياً.')}</span></span>
-      <div style="display:flex;gap:6px">
-        <button type="button" class="btn btn-ghost btn-xs" onclick="window.applyDeptDefaultPerms('${emp.department}')" style="color:var(--bt);font-weight:700">
-          ${t('استعادة صلاحيات القسم الافتراضية')}
-        </button>
-        <button type="button" class="btn btn-ghost btn-xs" onclick="window.selectAllPerms(true)" style="color:var(--gt);font-weight:700">
-          ${t('تحديد الكل')}
-        </button>
+      <input
+        type="text"
+        class="fctl"
+        placeholder="${t('ابحث عن صلاحية بالاسم أو الوصف...')}"
+        oninput="window.filterEmployeePermModal(this.value)"
+        style="min-width:220px;flex:1;min-height:32px;font-size:12px"
+      />
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        ${(canAssign && canRevoke) ? `
+          <button type="button" class="btn btn-ghost btn-xs" onclick="window.applyDeptDefaultPerms('${emp.department}')" style="color:var(--bt);font-weight:700">
+            ${t('استعادة صلاحيات القسم الافتراضية')}
+          </button>
+        ` : ''}
+        ${canAssign ? `
+          <button type="button" class="btn btn-ghost btn-xs" onclick="window.selectAllPerms(true)" style="color:var(--gt);font-weight:700">
+            ${t('تحديد الكل')}
+          </button>
+        ` : ''}
+        ${canRevoke ? `
+          <button type="button" class="btn btn-ghost btn-xs" onclick="window.selectAllPerms(false)" style="color:var(--rt);font-weight:700">
+            ${t('إلغاء الكل')}
+          </button>
+        ` : ''}
       </div>
     </div>
 
     <form onsubmit="window.handleSavePermissions(event)">
       <div style="display:flex;flex-direction:column;gap:12px;max-height:420px;overflow-y:auto;padding-inline-end:4px">
-        ${Object.keys(groups).map(grpName => `
-          <div style="border:1px solid var(--border);border-radius:var(--r-md);padding:12px 14px;background:rgba(255,255,255,0.03)">
-            <div style="font-size:12.5px;font-weight:800;color:var(--t1);margin-bottom:10px;border-bottom:1px solid var(--border-soft);padding-bottom:6px;display:flex;align-items:center;gap:7px">
-              ${eIc('folder', 14)} <span>${t(grpName)}</span>
+        ${PERMISSION_GROUPS.map(group => `
+          <div data-perm-group="${esc(group.id)}" data-group-title="${esc((group.title || '').toLowerCase())}" style="border:1px solid var(--border);border-radius:var(--r-md);padding:12px 14px;background:rgba(255,255,255,0.03)">
+            <div style="font-size:12.5px;font-weight:800;color:var(--t1);margin-bottom:10px;border-bottom:1px solid var(--border-soft);padding-bottom:6px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <div style="display:flex;align-items:center;gap:7px">
+                ${eIc('folder', 14)} <span>${t(group.title)}</span>
+              </div>
+              <div style="display:flex;gap:6px">
+                ${canAssign ? `<button type="button" class="btn btn-ghost btn-xs" onclick="window.selectGroupPerms('${group.id}', true)" style="color:var(--gt);font-size:11px;font-weight:700">${t('منح القسم')}</button>` : ''}
+                ${canRevoke ? `<button type="button" class="btn btn-ghost btn-xs" onclick="window.selectGroupPerms('${group.id}', false)" style="color:var(--rt);font-size:11px;font-weight:700">${t('إلغاء القسم')}</button>` : ''}
+              </div>
             </div>
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:8px">
-              ${groups[grpName].map(def => {
+              ${(group.permissions || []).map(def => {
                 const isChecked = Boolean(currentPerms[def.key]);
+                const isLocked = isChecked ? !canRevoke : !canAssign;
                 return `
-                  <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;font-size:12px;padding:6px 8px;border-radius:8px;background:rgba(255,255,255,0.02);border:1px solid var(--border-soft)">
+                  <label data-perm-item="${esc(def.key)}" data-perm-text="${esc(`${def.label} ${def.desc} ${def.key}`.toLowerCase())}" style="display:flex;align-items:flex-start;gap:8px;cursor:${isLocked ? 'default' : 'pointer'};font-size:12px;padding:6px 8px;border-radius:8px;background:rgba(255,255,255,0.02);border:1px solid var(--border-soft)">
                     <input
                       type="checkbox"
                       id="perm_${def.key}"
+                      data-group-id="${esc(group.id)}"
                       ${isChecked ? 'checked' : ''}
-                      style="margin-top:3px;cursor:pointer;accent-color:var(--sys-blue)"
+                      ${isLocked ? 'disabled' : ''}
+                      onchange="window.updateEmpPermCounter()"
+                      style="margin-top:3px;cursor:${isLocked ? 'default' : 'pointer'};accent-color:var(--sys-blue)"
                     />
                     <div>
                       <div style="font-weight:700;color:var(--t1)">${t(def.label)}</div>
@@ -714,35 +773,86 @@ export function renderEditPermissionsModal() {
 
       <div class="facts">
         <button type="button" class="btn btn-ghost" onclick="closeModal()">${t('إلغاء')}</button>
-        <button type="submit" class="btn btn-primary">${t('حفظ وتطبيق الصلاحيات')}</button>
+        ${(canAssign || canRevoke) ? `<button type="submit" class="btn btn-primary">${t('حفظ وتطبيق الصلاحيات')}</button>` : ''}
       </div>
     </form>
   `;
 }
 
+window.updateEmpPermCounter = function() {
+  const elCount = document.getElementById('emp-perm-selected-count');
+  if (!elCount) return;
+  let count = 0;
+  PERMISSION_DEFINITIONS.forEach(def => {
+    const el = document.getElementById(`perm_${def.key}`);
+    if (el && el.checked) count++;
+  });
+  elCount.textContent = `${count} / ${ALL_PERMISSIONS.length}`;
+};
+
+window.filterEmployeePermModal = function(rawQuery) {
+  const q = String(rawQuery || '').trim().toLowerCase();
+  document.querySelectorAll('[data-perm-group]').forEach(groupEl => {
+    const grpTitle = groupEl.getAttribute('data-group-title') || '';
+    const groupMatches = q && grpTitle.includes(q);
+    let visibleCount = 0;
+    groupEl.querySelectorAll('[data-perm-item]').forEach(itemEl => {
+      const txt = itemEl.getAttribute('data-perm-text') || '';
+      const show = !q || groupMatches || txt.includes(q);
+      itemEl.style.display = show ? 'flex' : 'none';
+      if (show) visibleCount++;
+    });
+    groupEl.style.display = visibleCount > 0 ? 'block' : 'none';
+  });
+};
+
+window.selectGroupPerms = function(groupId, enable = true) {
+  const grp = PERMISSION_GROUPS.find(g => g.id === groupId);
+  if (!grp) return;
+  grp.permissions.forEach(p => {
+    const el = document.getElementById(`perm_${p.key}`);
+    if (el && !el.disabled) el.checked = Boolean(enable);
+  });
+  window.updateEmpPermCounter();
+};
+
 window.applyDeptDefaultPerms = function(deptId) {
   const d = getDepartment(deptId);
   PERMISSION_DEFINITIONS.forEach(def => {
     const el = document.getElementById(`perm_${def.key}`);
-    if (el) el.checked = Boolean(d.defaultPermissions[def.key]);
+    if (el && !el.disabled) el.checked = Boolean(d.defaultPermissions[def.key]);
   });
+  window.updateEmpPermCounter();
   showToast(`${t('تم تطبيق الصلاحيات الافتراضية لقسم')} ${t(d.titleAr)}`, 'info');
 };
 
 window.selectAllPerms = function(enableAll = true) {
   PERMISSION_DEFINITIONS.forEach(def => {
     const el = document.getElementById(`perm_${def.key}`);
-    if (el) el.checked = enableAll;
+    if (el && !el.disabled) el.checked = Boolean(enableAll);
   });
+  window.updateEmpPermCounter();
 };
 
 window.handleSavePermissions = function(e) {
   e.preventDefault();
+  const canAssign = isUserGerant(currentUser) || hasPermission('permissions.assign');
+  const canRevoke = isUserGerant(currentUser) || hasPermission('permissions.revoke');
+  if (!canAssign && !canRevoke) {
+    showToast(t('عذراً، لا تملك صلاحية تعديل صلاحيات الموظفين.'), 'error');
+    return;
+  }
   const empId = window.__permTargetEmpId;
-  const newPerms = {};
+  const existingEmp = getEmployeeById(empId);
+  const prevPerms = existingEmp?.permissions || {};
+  const newPerms = { ...prevPerms };
   PERMISSION_DEFINITIONS.forEach(def => {
     const el = document.getElementById(`perm_${def.key}`);
-    newPerms[def.key] = el ? el.checked : false;
+    if (el && !el.disabled) {
+      newPerms[def.key] = el.checked;
+    } else if (!(def.key in newPerms)) {
+      newPerms[def.key] = Boolean(prevPerms[def.key]);
+    }
   });
 
   updateEmployeePermissions(empId, newPerms);
@@ -784,6 +894,10 @@ export function renderChangePasswordModal() {
 
 window.handleSavePassword = function(e) {
   e.preventDefault();
+  if (!isUserGerant(currentUser) && !hasPermission('users.edit')) {
+    showToast(t('⚠️ لا تملك صلاحية تعديل كلمات مرور الموظفين.'), 'error');
+    return;
+  }
   const newPwd = document.getElementById('new_emp_pwd')?.value.trim();
   if (!newPwd || newPwd.length < 4) {
     showToast(t('يرجى إدخال كلمة مرور من 4 أحرف على الأقل.'), 'error');

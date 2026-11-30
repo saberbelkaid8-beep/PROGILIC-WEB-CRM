@@ -179,22 +179,32 @@ async function clearClientSubcollectionsInFirestore(userId, targetClients = [], 
         if (collectionsToClear.issues) {
           nextClient.issues = [];
           nextClient.openIssuesCount = 0;
+          nextClient.urgentIssuesCount = 0;
+          nextClient.solvedIssuesCount = 0;
+          nextClient.issuesByPriority = { عاجل: 0, عالية: 0, متوسطة: 0, منخفضة: 0 };
           clientPatch.issues = [];
           clientPatch.openIssuesCount = 0;
+          clientPatch.urgentIssuesCount = 0;
+          clientPatch.solvedIssuesCount = 0;
+          clientPatch.issuesByPriority = { عاجل: 0, عالية: 0, متوسطة: 0, منخفضة: 0 };
         }
 
         if (collectionsToClear.requirements) {
           nextClient.requirements = [];
           nextClient.requirementsCount = 0;
+          nextClient.reqsByStatus = { مقترح: 0, 'قيد الدراسة': 0, مخطط: 0, منفذ: 0 };
           clientPatch.requirements = [];
           clientPatch.requirementsCount = 0;
+          clientPatch.reqsByStatus = { مقترح: 0, 'قيد الدراسة': 0, مخطط: 0, منفذ: 0 };
         }
 
         if (collectionsToClear.contacts) {
           nextClient.contactHistory = [];
           nextClient.lastContact = '';
+          nextClient.contactsCount = 0;
           clientPatch.contactHistory = [];
           clientPatch.lastContact = '';
+          clientPatch.contactsCount = 0;
         }
 
         const nextScore = computeScore({ ...nextClient, _subcollectionsLoaded: true }).total;
@@ -501,8 +511,24 @@ export async function executePurge(config = {}, onProgress) {
         const solvedIssues = (c.issues || []).filter(i => i.status === 'محلول' || i.status === 'مغلق');
         if (solvedIssues.length === 0) return c;
         const remainingIssues = (c.issues || []).filter(i => i.status !== 'محلول' && i.status !== 'مغلق');
-        const openIssuesCount = remainingIssues.filter(i => i && (i.status === 'مفتوح' || i.status === 'قيد المعالجة' || i.status === 'جديد')).length;
-        const nextClient = { ...c, issues: remainingIssues, openIssuesCount, updatedAt: nowIso };
+        const openIssuesList = remainingIssues.filter(i => i && (i.status === 'مفتوح' || i.status === 'قيد المعالجة' || i.status === 'جديد'));
+        const openIssuesCount = openIssuesList.length;
+        const issuesByPriority = {
+          عاجل: openIssuesList.filter(i => i.priority === 'عاجل' || i.priority === 'عاجلة').length,
+          عالية: openIssuesList.filter(i => i.priority === 'عالية').length,
+          متوسطة: openIssuesList.filter(i => i.priority === 'متوسطة').length,
+          منخفضة: openIssuesList.filter(i => i.priority === 'منخفضة' || !i.priority).length
+        };
+        const urgentIssuesCount = issuesByPriority.عاجل + issuesByPriority.عالية;
+        const nextClient = {
+          ...c,
+          issues: remainingIssues,
+          openIssuesCount,
+          urgentIssuesCount,
+          solvedIssuesCount: 0,
+          issuesByPriority,
+          updatedAt: nowIso
+        };
         nextClient.score = computeScore({ ...nextClient, _subcollectionsLoaded: true }).total;
         affected.push({ clientId: c.id, solvedIssues, nextClient });
         return nextClient;
@@ -523,6 +549,9 @@ export async function executePurge(config = {}, onProgress) {
           data: {
             issues: item.nextClient.issues,
             openIssuesCount: item.nextClient.openIssuesCount,
+            urgentIssuesCount: item.nextClient.urgentIssuesCount,
+            solvedIssuesCount: 0,
+            issuesByPriority: item.nextClient.issuesByPriority,
             score: item.nextClient.score,
             updatedAt: nowIso
           },
@@ -546,7 +575,15 @@ export async function executePurge(config = {}, onProgress) {
           const diff = Math.floor((now - new Date(ch.date + 'T00:00')) / 86400000);
           return diff < olderThanDays;
         });
-        const nextClient = { ...c, contactHistory: recentContacts, updatedAt: nowIso };
+        const nextLastContact = recentContacts.reduce((latest, ch) => (ch?.date && ch.date > latest ? ch.date : latest), '');
+        const nextClient = {
+          ...c,
+          contactHistory: recentContacts,
+          contactsCount: recentContacts.length,
+          lastContact: nextLastContact,
+          updatedAt: nowIso
+        };
+        nextClient.score = computeScore({ ...nextClient, _subcollectionsLoaded: true }).total;
         affected.push({ clientId: c.id, oldContacts, nextClient });
         return nextClient;
       });
@@ -565,6 +602,9 @@ export async function executePurge(config = {}, onProgress) {
           ref: doc(db, `users/${userId}/clients/${String(item.clientId)}`),
           data: {
             contactHistory: item.nextClient.contactHistory,
+            contactsCount: item.nextClient.contactsCount,
+            lastContact: item.nextClient.lastContact,
+            score: item.nextClient.score,
             updatedAt: nowIso
           },
           options: { merge: true }

@@ -7,7 +7,7 @@ import { showToast } from '../utils/toast.js';
 import { hashPassword, verifyPassword } from '../utils/crypto.js';
 import { saveEmployeeForTenant, deleteEmployeeForTenant } from '../firebase/service.js';
 import { auth } from '../firebase/config.js';
-import { buildDeptPermissions, ALL_PERMISSIONS } from '../constants/index.js';
+import { buildDeptPermissions, ALL_PERMISSIONS, PERMISSION_GROUPS } from '../constants/index.js';
 
 /**
  * The 4 Official PROGILIC Departments from organizational specifications:
@@ -104,119 +104,38 @@ export const DEPARTMENTS = [
   }
 ];
 
-export const PERMISSION_DEFINITIONS = [
-  // 1. العملاء (Clients Management - 9)
-  { key: 'clients.view', label: 'عرض دليل العملاء', group: 'العملاء (Clients)', desc: 'الاطلاع على قائمة العملاء والبحث فيها', legacyKey: 'canViewClients' },
-  { key: 'clients.create', label: 'إضافة عملاء جدد', group: 'العملاء (Clients)', desc: 'تسجيل عملاء جدد في قاعدة البيانات', legacyKey: 'canAddClients' },
-  { key: 'clients.edit', label: 'تعديل بيانات العملاء', group: 'العملاء (Clients)', desc: 'تحديث بيانات التواصل، الحالة والعنوان', legacyKey: 'canEditClients' },
-  { key: 'clients.delete', label: 'حذف سجلات العملاء (حساسة)', group: 'العملاء (Clients)', desc: 'إمكانية مسح سجلات العملاء نهائياً', legacyKey: 'canDeleteClients' },
-  { key: 'clients.export', label: 'تصدير بيانات العملاء (CSV/JSON)', group: 'العملاء (Clients)', desc: 'تحميل وتصدير نسخ من بيانات العملاء', legacyKey: 'canExportData' },
-  { key: 'clients.view_sensitive', label: 'عرض البيانات الحساسة وأرقام الهاتف', group: 'العملاء (Clients)', desc: 'الاطلاع على تفاصيل الاتصال الحساسة للعملاء' },
-  { key: 'clients.manage_status', label: 'إدارة وتغيير حالة العميل', group: 'العملاء (Clients)', desc: 'تغيير حالة العميل بين نشط، محتمل، ومتوقف' },
-  { key: 'clients.view_timeline', label: 'عرض الخط الزمني للأنشطة', group: 'العملاء (Clients)', desc: 'استعراض تاريخ الأنشطة والتفاعلات اليومية' },
-  { key: 'clients.view_contact_history', label: 'عرض سجل التواصل والمكالمات', group: 'العملاء (Clients)', desc: 'الاطلاع على المكالمات والزيارات المسجلة' },
+export function normalizeDepartmentId(dept) {
+  const raw = String(dept || '').trim();
+  if (!raw) return 'suivi';
+  const low = raw.toLowerCase();
+  if (low === 'pre_vente' || low === 'pre-vente' || low === 'pré-vente' || raw.includes('ما قبل البيع') || raw.includes('ما بعد البيع')) {
+    return 'pre_vente';
+  }
+  if (low === 'commercial' || raw.includes('التجاري')) {
+    return 'commercial';
+  }
+  if (low === 'suivi' || raw.includes('المتابعة')) {
+    return 'suivi';
+  }
+  if (low === 'technique' || raw.includes('التقني')) {
+    return 'technique';
+  }
+  if (low === 'gerant' || low === 'gérant' || raw.includes('الإدارة') || raw.includes('المدير')) {
+    return 'gerant';
+  }
+  return 'suivi';
+}
 
-  // Global activity timeline
-  { key: 'timeline.view', label: 'عرض المخطط الزمني وتقريره', group: 'المخطط الزمني (Activity Timeline)', desc: 'عرض سجل العمليات وتصفية الأنشطة وإعداد تقرير الإدارة' },
-
-  // 2. البرامج والتراخيص (Programs & Licenses - 7)
-  { key: 'programs.view', label: 'عرض البرامج والتراخيص', group: 'البرامج والتراخيص (Programs & Licenses)', desc: 'الاطلاع على البرامج المرخصة والأجهزة', legacyKey: 'canManagePrograms' },
-  { key: 'programs.create', label: 'إضافة برامج ورخص جديدة', group: 'البرامج والتراخيص (Programs & Licenses)', desc: 'تسجيل رخص برامج جديدة للعملاء' },
-  { key: 'programs.edit', label: 'تعديل بيانات التراخيص', group: 'البرامج والتراخيص (Programs & Licenses)', desc: 'تحديث المنصة، عدد الأجهزة وتواريخ العقد' },
-  { key: 'programs.delete', label: 'حذف البرامج والتراخيص', group: 'البرامج والتراخيص (Programs & Licenses)', desc: 'إلغاء وحذف ترخيص البرنامج من حساب العميل' },
-  { key: 'programs.view_licenses', label: 'عرض تفاصيل مفاتيح التراخيص', group: 'البرامج والتراخيص (Programs & Licenses)', desc: 'الاطلاع على مفاتيح التفعيل ورخص POS', legacyKey: 'canManageLicenses' },
-  { key: 'programs.manage_licenses', label: 'إدارة التراخيص والتجديد', group: 'البرامج والتراخيص (Programs & Licenses)', desc: 'تجديد فترات التراخيص وتعديل صلاحيتها' },
-  { key: 'programs.view_installations', label: 'عرض الأجهزة والمحطات المرخصة', group: 'البرامج والتراخيص (Programs & Licenses)', desc: 'متابعة عدد المحطات والأجهزة المنصبة' },
-
-  // 3. الدعم الفني والأعطال (Technical Issues - 11)
-  { key: 'issues.view', label: 'عرض البلاغات والمشاكل التقنية', group: 'الدعم الفني والأعطال (Technical Issues)', desc: 'الاطلاع على قائمة المشاكل والتذاكر', legacyKey: 'canManageIssues' },
-  { key: 'issues.create', label: 'تسجيل بلاغ/مشكلة جديدة', group: 'الدعم الفني والأعطال (Technical Issues)', desc: 'إنشاء تذكرة دعم فني أو بلاغ عطل' },
-  { key: 'issues.edit', label: 'تعديل بيانات التذكرة', group: 'الدعم الفني والأعطال (Technical Issues)', desc: 'تحديث وصف وتفاصيل المشكلة' },
-  { key: 'issues.delete', label: 'حذف التذاكر التقنية', group: 'الدعم الفني والأعطال (Technical Issues)', desc: 'مسح سجل التذكرة أو البلاغ نهائياً' },
-  { key: 'issues.change_status', label: 'تغيير حالة التذكرة', group: 'الدعم الفني والأعطال (Technical Issues)', desc: 'تحديث حالة المشكلة (مفتوح، قيد المعالجة، محلول، مغلق)' },
-  { key: 'issues.change_priority', label: 'تعديل أولوية المشكلة', group: 'الدعم الفني والأعطال (Technical Issues)', desc: 'تحديد درجة الإلحاح (عاجل، عالية، متوسطة، منخفضة)' },
-  { key: 'issues.change_type', label: 'تصنيف نوع العطل', group: 'الدعم الفني والأعطال (Technical Issues)', desc: 'تحديد نوع المشكلة (تقني، أداء، خطأ مستخدم...)' },
-  { key: 'issues.add_notes', label: 'إضافة ملاحظات وحلول تقنية', group: 'الدعم الفني والأعطال (Technical Issues)', desc: 'تدوين الحلول التقنية والملاحظات التشخيصية' },
-  { key: 'issues.resolve', label: 'حل وإصلاح المشكلة', group: 'الدعم الفني والأعطال (Technical Issues)', desc: 'تأكيد إصلاح العطل البرمجي' },
-  { key: 'issues.reopen', label: 'إعادة فتح المشكلة', group: 'الدعم الفني والأعطال (Technical Issues)', desc: 'إعادة تنشيط تذكرة في حال تكرار العطل' },
-  { key: 'issues.close', label: 'الإغلاق النهائي للتذكرة', group: 'الدعم الفني والأعطال (Technical Issues)', desc: 'إغلاق وأرشفة البلاغ بعد التحقق' },
-
-  // 4. الميزات والمتطلبات (Features & Requirements - 6)
-  { key: 'features.view', label: 'عرض طلبات الميزات والمتطلبات', group: 'الميزات والمتطلبات (Features & Requirements)', desc: 'استعراض مقترحات تطوير النظام', legacyKey: 'canManageRequirements' },
-  { key: 'features.create', label: 'تسجيل ميزة/متطلب جديد', group: 'الميزات والمتطلبات (Features & Requirements)', desc: 'إضافة طلب تطوير ميزة جديدة من العميل' },
-  { key: 'features.edit', label: 'تعديل المتطلب والمواصفات', group: 'الميزات والمتطلبات (Features & Requirements)', desc: 'تحديث مواصفات الميزة المطلوبة' },
-  { key: 'features.delete', label: 'حذف متطلبات التطوير', group: 'الميزات والمتطلبات (Features & Requirements)', desc: 'إلغاء وحذف طلب الميزة نهائياً' },
-  { key: 'features.change_status', label: 'تحديث مسار تنفيذ الميزة', group: 'الميزات والمتطلبات (Features & Requirements)', desc: 'تغيير مسار التنفيذ (مقترح، قيد الدراسة، مخطط، منفذ)' },
-  { key: 'features.add_notes', label: 'إضافة ملاحظات تحليلية للميزة', group: 'الميزات والمتطلبات (Features & Requirements)', desc: 'تدوين ملاحظات تحليل الجدوى والتنفيذ' },
-
-  // 5. سجلات التواصل (Contacts - 4)
-  { key: 'contacts.view_history', label: 'عرض سجل الاتصالات والمواعيد', group: 'سجلات التواصل (Contacts)', desc: 'مراجعة المواعيد والاتصالات السابقة', legacyKey: 'canManageContacts' },
-  { key: 'contacts.create_entry', label: 'تسجيل مكالمة أو زيارة', group: 'سجلات التواصل (Contacts)', desc: 'إضافة مدخل تواصل جديد مع التاريخ' },
-  { key: 'contacts.edit_entry', label: 'تعديل مدخل التواصل', group: 'سجلات التواصل (Contacts)', desc: 'تعديل تفاصيل المكالمة أو الملاحظة' },
-  { key: 'contacts.delete_entry', label: 'حذف سجل تواصل', group: 'سجلات التواصل (Contacts)', desc: 'مسح سجل مكالمة أو موعد' },
-
-  // 5b. إدارة المهام والمتابعات (Tasks - 5)
-  { key: 'tasks.view', label: 'عرض المهام والمتابعات', group: 'المهام والمتابعات (Tasks & Follow-ups)', desc: 'الاطلاع على المهام اليومية والمتأخرة وحالات المتابعة' },
-  { key: 'tasks.create', label: 'إنشاء مهام متابعة جديدة', group: 'المهام والمتابعات (Tasks & Follow-ups)', desc: 'إضافة مهام متابعة أو تحويل نتائج التواصل لمهام' },
-  { key: 'tasks.edit', label: 'تعديل المهام وتحديث حالتها', group: 'المهام والمتابعات (Tasks & Follow-ups)', desc: 'تغيير حالة المهمة وتسجيل نتائج التنفيذ' },
-  { key: 'tasks.delete', label: 'حذف المهام', group: 'المهام والمتابعات (Tasks & Follow-ups)', desc: 'إلغاء وحذف مهام المتابعة' },
-  { key: 'tasks.assign', label: 'إسناد المهام للموظفين والأقسام', group: 'المهام والمتابعات (Tasks & Follow-ups)', desc: 'تعيين المهام وتوزيعها بين الأقسام والموظفين' },
-
-  // 5c. قائمة Backlog التطوير المركزية (Product Backlog - 4)
-  { key: 'backlog.view', label: 'عرض Backlog التطوير المركزي', group: 'Backlog التطوير (Product Backlog)', desc: 'الاطلاع على طلبات التطوير الموحدة وعدد العملاء المهتمين' },
-  { key: 'backlog.create', label: 'إنشاء عناصر Backlog موحدة', group: 'Backlog التطوير (Product Backlog)', desc: 'تجميع وربط طلبات العملاء المتشابهة في عنصر تطوير واحد' },
-  { key: 'backlog.edit', label: 'تعديل أولوية ومسار Backlog', group: 'Backlog التطوير (Product Backlog)', desc: 'تحديث حالة التطوير والمطور المسؤول' },
-  { key: 'backlog.delete', label: 'حذف عناصر Backlog', group: 'Backlog التطوير (Product Backlog)', desc: 'حذف عنصر من قائمة التطوير المركزية' },
-
-  // 6. لوحة القيادة والتقارير (Dashboard & Reports - 3)
-  { key: 'dashboard.view', label: 'عرض لوحة القيادة والمؤشرات', group: 'لوحة القيادة والتقارير (Dashboard & Reports)', desc: 'الاطلاع على الإحصائيات والمؤشرات العامة', legacyKey: 'canViewDashboard' },
-  { key: 'reports.view', label: 'استعراض التقارير الإحصائية', group: 'لوحة القيادة والتقارير (Dashboard & Reports)', desc: 'عرض تقارير التوزيع الجغرافي والولايات' },
-  { key: 'reports.export', label: 'تصدير التقارير الإحصائية', group: 'لوحة القيادة والتقارير (Dashboard & Reports)', desc: 'تصدير التقارير والرسوم البيانية' },
-
-  // 7. التحليلات والذكاء الاصطناعي (Analytics & AI - 3)
-  { key: 'analytics.view', label: 'استعراض التحليلات الذكية', group: 'التحليلات والذكاء الاصطناعي (Analytics & AI)', desc: 'عرض المؤشرات التحليلية المتقدمة', legacyKey: 'canAccessAi' },
-  { key: 'analytics.view_risks', label: 'تحليل مخاطر انقطاع العملاء', group: 'التحليلات والذكاء الاصطناعي (Analytics & AI)', desc: 'مراقبة تقييمات الصحة ومخاطر فقدان العملاء' },
-  { key: 'analytics.view_insights', label: 'رؤى المساعد الذكي (AI Copilot)', group: 'التحليلات والذكاء الاصطناعي (Analytics & AI)', desc: 'استخدام المساعد الصوتي والتحليلي الذكي' },
-
-  // 8. البحث والفلاتر المتقدمة (Search & Filters - 5)
-  { key: 'search.global', label: 'البحث الشامل في النظام', group: 'البحث والفلاتر (Search & Filters)', desc: 'البحث السريع في كافة البيانات' },
-  { key: 'search.clients', label: 'البحث في سجلات العملاء', group: 'البحث والفلاتر (Search & Filters)', desc: 'البحث المتخصص حسب النشاط والاسم' },
-  { key: 'filters.advanced', label: 'استخدام الفلاتر المتقدمة', group: 'البحث والفلاتر (Search & Filters)', desc: 'تطبيق معايير التصفية المتعددة والمركبة' },
-  { key: 'filters.by_wilaya', label: 'التصفية الجغرافية بالولايات', group: 'البحث والفلاتر (Search & Filters)', desc: 'فرز العملاء جغرافياً حسب الولاية والبلدية' },
-  { key: 'filters.by_program', label: 'التصفية حسب البرامج', group: 'البحث والفلاتر (Search & Filters)', desc: 'فرز العملاء حسب نوع البرنامج المرخص' },
-
-  // 9. النسخ الاحتياطي والأرشيف (Backups - 5)
-  { key: 'backup.view', label: 'عرض النسخ الاحتياطية وسجلات الأمان', group: 'النسخ الاحتياطي والأرشيف (Backups)', desc: 'الاطلاع على قائمة النسخ وسجلات التدقيق', legacyKey: 'canManageBackups' },
-  { key: 'backup.create', label: 'إنشاء نسخ احتياطية يدوية', group: 'النسخ الاحتياطي والأرشيف (Backups)', desc: 'أخذ لقطة فورية لقاعدة البيانات' },
-  { key: 'backup.download', label: 'تحميل ملفات النسخ الاحتياطي', group: 'النسخ الاحتياطي والأرشيف (Backups)', desc: 'تنزيل ملف .dum أو .json محلياً' },
-  { key: 'backup.restore', label: 'استرجاع واستيراد البيانات', group: 'النسخ الاحتياطي والأرشيف (Backups)', desc: 'استعادة بيانات من نسخة سابقة' },
-  { key: 'backup.delete', label: 'حذف النسخ الاحتياطية', group: 'النسخ الاحتياطي والأرشيف (Backups)', desc: 'تنظيف ومسح النسخ القديمة' },
-
-  // 10. إدارة المستخدمين والموظفين (Users & Staff - 5)
-  { key: 'users.view', label: 'عرض دليل الموظفين والمستخدمين', group: 'المستخدمون والموظفون (Users & Staff)', desc: 'الاطلاع على فريق العمل والمناصب', legacyKey: 'canManageEmployees' },
-  { key: 'users.create', label: 'إضافة موظف/مستخدم جديد', group: 'المستخدمون والموظفون (Users & Staff)', desc: 'تسجيل حساب مستخدم جديد' },
-  { key: 'users.edit', label: 'تعديل بيانات الموظفين والمناصب', group: 'المستخدمون والموظفون (Users & Staff)', desc: 'تحديث المنصب والمسمى والمسؤول المباشر' },
-  { key: 'users.disable', label: 'تعطيل وتنشيط الحسابات', group: 'المستخدمون والموظفون (Users & Staff)', desc: 'إيقاف حساب موظف مؤقتاً أو إعادة تنشيطه' },
-  { key: 'users.delete', label: 'حذف حساب مستخدم (يتطلب كلمة سر المسؤول)', group: 'المستخدمون والموظفون (Users & Staff)', desc: 'مسح حساب موظف نهائياً مع التحقق الإلزامي من كلمة مرور المسؤول العام (Gérant)', legacyKey: 'canDeleteEmployees' },
-
-  // 11. الأقسام والهيكلة (Departments - 4)
-  { key: 'departments.view', label: 'استعراض هيكل الأقسام الأربعة', group: 'الأقسام والهيكلة (Departments)', desc: 'الاطلاع على اختصاصات ومهام الأقسام' },
-  { key: 'departments.create', label: 'إضافة قسم جديد', group: 'الأقسام والهيكلة (Departments)', desc: 'استحداث قسم إداري جديد' },
-  { key: 'departments.edit', label: 'تعديل مهام واختصاصات القسم', group: 'الأقسام والهيكلة (Departments)', desc: 'تحديث المسؤوليات وتفاصيل القسم' },
-  { key: 'departments.delete', label: 'حذف الأقسام', group: 'الأقسام والهيكلة (Departments)', desc: 'حذف قسم إداري' },
-
-  // 12. الصلاحيات والنظام (Permissions & Settings - 5)
-  { key: 'permissions.view', label: 'عرض مصفوفة الصلاحيات (60+)', group: 'الصلاحيات والنظام (Permissions & Settings)', desc: 'الاطلاع على تفاصيل مصفوفة الصلاحيات الممنوحة' },
-  { key: 'permissions.assign', label: 'منح الصلاحيات للموظفين', group: 'الصلاحيات والنظام (Permissions & Settings)', desc: 'تفعيل صلاحيات إضافية للموظف' },
-  { key: 'permissions.revoke', label: 'سحب الصلاحيات من الموظفين', group: 'الصلاحيات والنظام (Permissions & Settings)', desc: 'تعطيل صلاحيات معينة لموظف' },
-  { key: 'settings.view', label: 'عرض إعدادات النظام', group: 'الصلاحيات والنظام (Permissions & Settings)', desc: 'استعراض تفضيلات النظام واللغات' },
-  { key: 'settings.edit', label: 'تعديل وضبط النظام', group: 'الصلاحيات والنظام (Permissions & Settings)', desc: 'تعديل الإعدادات العامة للنظام' },
-
-  // 13. الحساب الشخصي والجلسات (Account & Sessions - 3)
-  { key: 'account.view', label: 'عرض الملف الشخصي', group: 'الحساب والجلسات (Account & Sessions)', desc: 'الاطلاع على بيانات الجلسة النشطة' },
-  { key: 'account.change_password', label: 'تغيير كلمة المرور الشخصية', group: 'الحساب والجلسات (Account & Sessions)', desc: 'تحديث كلمة المرور الشخصية للمستخدم' },
-  { key: 'account.manage_sessions', label: 'إدارة الجلسات وتبديل المستخدمين', group: 'الحساب والجلسات (Account & Sessions)', desc: 'التحكم في تسجيلات الدخول وبوابة التبديل' }
-];
+export const PERMISSION_DEFINITIONS = PERMISSION_GROUPS.flatMap(group =>
+  group.permissions.map(p => ({
+    key: p.key,
+    label: p.label,
+    group: group.legacyGroup || group.title,
+    groupId: group.id,
+    desc: p.desc,
+    ...(p.legacyKey ? { legacyKey: p.legacyKey } : {})
+  }))
+);
 
 export const INITIAL_EMPLOYEES = [];
 

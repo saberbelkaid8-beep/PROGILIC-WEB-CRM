@@ -1,4 +1,4 @@
-import { S, staffUsers, currentStaffUser, setStaffUsers, setCurrentStaffUser, isGerant, getActiveTenantId, currentUser, updateState } from '../../state/store.js';
+import { S, staffUsers, currentStaffUser, setStaffUsers, setCurrentStaffUser, isGerant, hasPermission, getActiveTenantId, currentUser, updateState } from '../../state/store.js';
 import { showToast } from '../../utils/toast.js';
 import { R } from '../../presentation/render-core.js';
 import { t } from '../../utils/i18n.js';
@@ -6,7 +6,7 @@ import { ALL_PERMISSIONS, PERMISSION_GROUPS, buildDeptPermissions } from '../../
 import { saveEmployeeForTenant, deleteEmployeeForTenant, classifyFirestoreError } from '../../firebase/service.js';
 import { handleFirestoreQuotaExceeded } from '../storage.js';
 import { hashPassword, verifyPassword } from '../../utils/crypto.js';
-import { verifyAdminPassword } from '../employeeService.js';
+import { verifyAdminPassword, normalizeDepartmentId } from '../employeeService.js';
 import { logActivity, ActivityType } from '../timelineService.js';
 
 function ensureOnlineForMutation() {
@@ -33,6 +33,10 @@ window.loginStaff = function(staffId, password) {
   const found = staffList.find(s => s.id === staffId || s.username === staffId);
   if (!found) {
     showToast(t("الموظف غير موجود في هذا الحساب."), "error");
+    return;
+  }
+  if (found.status === 'معطل') {
+    showToast(t("هذا الحساب معطل حالياً من طرف المسؤول العام (Gérant)."), "error");
     return;
   }
 
@@ -119,17 +123,36 @@ window.logoutStaff = function() {
 };
 
 window.toggleStaffManagerModal = function(show) {
-  if (!isGerant()) {
-    showToast(t("عذراً، فقط المسؤول العام (GERANT) يمكنه الوصول إلى لوحة إدارة الصلاحيات والبيانات."), "error");
+  const canViewMatrix = isGerant() || hasPermission('permissions.view') || hasPermission('permissions.assign') || hasPermission('permissions.revoke');
+  if (show !== false && !canViewMatrix) {
+    showToast(t("عذراً، لا تملك صلاحية الوصول إلى لوحة إدارة الصلاحيات."), "error");
     return;
   }
   S.showStaffManager = show !== undefined ? show : !S.showStaffManager;
   R();
 };
 
+window.setStaffPermSearch = function(query) {
+  S.staffPermQuery = query || '';
+  R();
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => {
+      const el = document.getElementById('staff-perm-search-input');
+      if (el) {
+        el.focus();
+        const len = el.value.length;
+        try { el.setSelectionRange(len, len); } catch (e) {}
+      }
+    });
+  }
+};
+
 window.saveStaffMember = async function(form) {
-  if (!isGerant()) {
-    showToast(t("عذراً، فقط المسؤول العام (GERANT) يمكنه تعديل أو إضافة بيانات الموظفين والأقسام."), "error");
+  const staffListCheck = S.staffUsers || [];
+  const isExistingUser = form?.id && staffListCheck.some(s => s.id === form.id);
+  const canManage = isGerant() || (isExistingUser ? hasPermission('users.edit') : hasPermission('users.create'));
+  if (!canManage) {
+    showToast(t("عذراً، لا تملك صلاحية إضافة أو تعديل بيانات الموظفين."), "error");
     return;
   }
   if (!ensureOnlineForMutation()) return;
@@ -153,7 +176,7 @@ window.saveStaffMember = async function(form) {
     passwordSalt = res.salt;
   }
   
-  const dept = form.department || 'القسم التقني';
+  const dept = normalizeDepartmentId(form.department || 'technique');
   const initialPerms = existing && existing.permissions && Object.keys(existing.permissions).length > 0
     ? existing.permissions
     : buildDeptPermissions(dept);
@@ -288,8 +311,20 @@ window.confirmDeleteEmployeeWithAdminPassword = async function(id, adminPassword
 };
 
 window.toggleStaffPermission = async function(staffId, permKey) {
-  if (!isGerant()) {
-    showToast(t("عذراً، فقط المسؤول العام (GERANT) يمكنه تعديل الصلاحيات."), "error");
+  const staffList = [...(S.staffUsers || [])];
+  const idx = staffList.findIndex(s => s.id === staffId);
+  if (idx < 0) return;
+
+  if (staffList[idx].role === 'GERANT' || staffId === 'gerant' || staffId === 'gerant-1') {
+    showToast(t("لا يمكن تعديل صلاحيات المسؤول العام الرئيسي (Gérant)."), "error");
+    return;
+  }
+
+  const perms = { ...(staffList[idx].permissions || {}) };
+  const nextVal = !perms[permKey];
+  const canToggle = isGerant() || (nextVal ? hasPermission('permissions.assign') : hasPermission('permissions.revoke'));
+  if (!canToggle) {
+    showToast(nextVal ? t("عذراً، لا تملك صلاحية منح الصلاحيات.") : t("عذراً، لا تملك صلاحية سحب الصلاحيات."), "error");
     return;
   }
   if (!ensureOnlineForMutation()) return;
@@ -299,12 +334,7 @@ window.toggleStaffPermission = async function(staffId, permKey) {
     return;
   }
 
-  const staffList = [...(S.staffUsers || [])];
-  const idx = staffList.findIndex(s => s.id === staffId);
-  if (idx < 0) return;
-  
-  const perms = { ...(staffList[idx].permissions || {}) };
-  perms[permKey] = !perms[permKey];
+  perms[permKey] = nextVal;
   const updatedStaff = { ...staffList[idx], permissions: perms, updatedAt: new Date().toISOString() };
 
   updateState({ isMutating: true });
@@ -327,14 +357,15 @@ window.toggleStaffPermission = async function(staffId, permKey) {
     setCurrentStaffUser(updatedStaff, tenantId);
   }
 
-  logActivity(null, ActivityType.STAFF_EDITED, "تعديل صلاحية مستخدم", `تم تعديل الصلاحية (${permKey}) للموظف "${updatedStaff.name}".`).catch(console.warn);
+  logActivity(null, ActivityType.STAFF_EDITED, "تعديل صلاحية مستخدم", `تم ${nextVal ? 'منح' : 'سحب'} الصلاحية (${permKey}) للموظف "${updatedStaff.name}".`).catch(console.warn);
   showToast(t("تم تحديث الصلاحية وحفظها في السحابة"), "success");
   R();
 };
 
 window.grantAllStaffPermissions = async function(staffId, grant) {
-  if (!isGerant()) {
-    showToast(t("عذراً، فقط المسؤول العام (GERANT) يمكنه تعديل الصلاحيات."), "error");
+  const canToggle = isGerant() || (grant ? hasPermission('permissions.assign') : hasPermission('permissions.revoke'));
+  if (!canToggle) {
+    showToast(grant ? t("عذراً، لا تملك صلاحية منح الصلاحيات.") : t("عذراً، لا تملك صلاحية سحب الصلاحيات."), "error");
     return;
   }
   if (!ensureOnlineForMutation()) return;
@@ -347,7 +378,11 @@ window.grantAllStaffPermissions = async function(staffId, grant) {
   const staffList = [...(S.staffUsers || [])];
   const idx = staffList.findIndex(s => s.id === staffId);
   if (idx < 0) return;
-  
+  if (staffList[idx].role === 'GERANT' || staffId === 'gerant' || staffId === 'gerant-1') {
+    showToast(t("لا يمكن تعديل صلاحيات المسؤول العام الرئيسي (Gérant)."), "error");
+    return;
+  }
+
   const perms = { ...(staffList[idx].permissions || {}) };
   ALL_PERMISSIONS.forEach(p => {
     perms[p] = !!grant;
@@ -385,8 +420,9 @@ window.grantAllStaffPermissions = async function(staffId, grant) {
 };
 
 window.grantStaffGroupPermissions = async function(staffId, groupId, grant) {
-  if (!isGerant()) {
-    showToast(t("عذراً، فقط المسؤول العام (GERANT) يمكنه تعديل الصلاحيات."), "error");
+  const canToggle = isGerant() || (grant ? hasPermission('permissions.assign') : hasPermission('permissions.revoke'));
+  if (!canToggle) {
+    showToast(grant ? t("عذراً، لا تملك صلاحية منح الصلاحيات.") : t("عذراً، لا تملك صلاحية سحب الصلاحيات."), "error");
     return;
   }
   const group = PERMISSION_GROUPS.find(g => g.id === groupId);
@@ -401,6 +437,10 @@ window.grantStaffGroupPermissions = async function(staffId, groupId, grant) {
   const staffList = [...(S.staffUsers || [])];
   const idx = staffList.findIndex(s => s.id === staffId);
   if (idx < 0) return;
+  if (staffList[idx].role === 'GERANT' || staffId === 'gerant' || staffId === 'gerant-1') {
+    showToast(t("لا يمكن تعديل صلاحيات المسؤول العام الرئيسي (Gérant)."), "error");
+    return;
+  }
 
   const perms = { ...(staffList[idx].permissions || {}) };
   group.permissions.forEach(p => {
@@ -434,8 +474,98 @@ window.grantStaffGroupPermissions = async function(staffId, groupId, grant) {
     null,
     ActivityType.STAFF_EDITED,
     "تعديل صلاحيات مجموعة موظف",
-    `تم ${grant ? 'منح' : 'إلغاء'} صلاحيات مجموعة "${group.name || group.id}" للموظف "${updatedStaff.name}".`
+    `تم ${grant ? 'منح' : 'إلغاء'} صلاحيات مجموعة "${group.title || group.id}" للموظف "${updatedStaff.name}".`
   ).catch(console.warn);
   showToast(grant ? t("تم منح صلاحيات المجموعة بنجاح") : t("تم إلغاء صلاحيات المجموعة"), "success");
+  if (typeof R === 'function') R();
+};
+
+window.applyStaffDeptPreset = async function(staffId, deptId) {
+  if (!deptId) return;
+  const canApply = isGerant() || (hasPermission('permissions.assign') && hasPermission('permissions.revoke'));
+  if (!canApply) {
+    showToast(t("عذراً، لا تملك صلاحية تطبيق قوالب صلاحيات الأقسام."), "error");
+    return;
+  }
+  if (!ensureOnlineForMutation()) return;
+  const tenantId = getActiveTenantId();
+  if (!tenantId) {
+    showToast(t("تعذر تحديد الحساب السحابي النشط لتحديث الصلاحيات."), "error");
+    return;
+  }
+
+  const staffList = [...(S.staffUsers || [])];
+  const idx = staffList.findIndex(s => s.id === staffId);
+  if (idx < 0) return;
+  if (staffList[idx].role === 'GERANT' || staffId === 'gerant' || staffId === 'gerant-1') {
+    showToast(t("لا يمكن تعديل صلاحيات المسؤول العام الرئيسي (Gérant)."), "error");
+    return;
+  }
+
+  const presetPerms = buildDeptPermissions(deptId);
+  const updatedStaff = { ...staffList[idx], permissions: presetPerms, updatedAt: new Date().toISOString() };
+
+  updateState({ isMutating: true });
+  try {
+    await saveEmployeeForTenant(tenantId, updatedStaff);
+  } catch (e) {
+    updateState({ isMutating: false });
+    if (classifyFirestoreError(e) === 'quota-exceeded') {
+      handleFirestoreQuotaExceeded('applyStaffDeptPreset', e);
+    } else {
+      showToast(t("فشل تطبيق قالب صلاحيات القسم في السحابة: ") + (e.message || ''), "error");
+    }
+    return;
+  }
+  updateState({ isMutating: false });
+
+  staffList[idx] = updatedStaff;
+  setStaffUsers(staffList, tenantId);
+  if (S.currentStaffUser && S.currentStaffUser.id === staffId) {
+    setCurrentStaffUser(updatedStaff, tenantId);
+  }
+
+  logActivity(null, ActivityType.STAFF_EDITED, "تطبيق قالب صلاحيات قسم", `تم تطبيق قالب صلاحيات "${deptId}" للموظف "${updatedStaff.name}".`).catch(console.warn);
+  showToast(t("تم تطبيق قالب صلاحيات القسم بنجاح ومزامنته سحابياً."), "success");
+  if (typeof R === 'function') R();
+};
+
+window.toggleStaffAccountStatus = async function(staffId) {
+  if (!isGerant() && !hasPermission('users.disable')) {
+    showToast(t("عذراً، لا تملك صلاحية تعطيل أو تنشيط الحسابات."), "error");
+    return;
+  }
+  if (!ensureOnlineForMutation()) return;
+  const tenantId = getActiveTenantId();
+  if (!tenantId) return;
+
+  const staffList = [...(S.staffUsers || [])];
+  const idx = staffList.findIndex(s => s.id === staffId);
+  if (idx < 0) return;
+  if (staffList[idx].role === 'GERANT' || staffId === 'gerant' || staffId === 'gerant-1') {
+    showToast(t("لا يمكن تعطيل حساب المسؤول العام الرئيسي (Gérant)."), "error");
+    return;
+  }
+
+  const nextStatus = staffList[idx].status === 'معطل' ? 'نشط' : 'معطل';
+  const updatedStaff = { ...staffList[idx], status: nextStatus, updatedAt: new Date().toISOString() };
+
+  updateState({ isMutating: true });
+  try {
+    await saveEmployeeForTenant(tenantId, updatedStaff);
+  } catch (e) {
+    updateState({ isMutating: false });
+    if (classifyFirestoreError(e) === 'quota-exceeded') {
+      handleFirestoreQuotaExceeded('toggleStaffAccountStatus', e);
+    } else {
+      showToast(t("فشل تحديث حالة الحساب في السحابة: ") + (e.message || ''), "error");
+    }
+    return;
+  }
+  updateState({ isMutating: false });
+
+  staffList[idx] = updatedStaff;
+  setStaffUsers(staffList, tenantId);
+  showToast(nextStatus === 'معطل' ? t("تم تعطيل حساب المستخدم وسحب وصوله فوراً.") : t("تم إعادة تنشيط حساب المستخدم بنجاح."), "success");
   if (typeof R === 'function') R();
 };

@@ -208,7 +208,7 @@ service cloud.firestore {
     function isValidWeeklyReport(data, userId) {
       return data.keys().hasAll(['id', 'uid', 'weekStart', 'weekEnd', 'wilayaScope', 'generatedAt', 'summary'])
           && data.keys().hasOnly([
-            'id', 'uid', 'weekStart', 'weekEnd', 'weekOffset', 'wilayaScope', 'source',
+            'id', 'uid', 'weekStart', 'weekEnd', 'weekOffset', 'periodType', 'wilayaScope', 'source',
             'generatedAt', 'generatedBy', 'summary', 'dailyBreakdown', 'topClients', 'staffBreakdown', 'highlights'
           ])
           && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
@@ -219,9 +219,10 @@ service cloud.firestore {
           && data.generatedAt is string && data.generatedAt.size() >= 8 && data.generatedAt.size() <= 40
           && data.summary is map
           && (!data.keys().contains('weekOffset') || data.weekOffset is number)
+          && (!data.keys().contains('periodType') || (data.periodType is string && data.periodType in ['weekly', 'monthly', 'yearly']))
           && (!data.keys().contains('source') || (data.source is string && data.source.size() <= 30))
           && (!data.keys().contains('generatedBy') || (data.generatedBy is string && data.generatedBy.size() <= 100))
-          && (!data.keys().contains('dailyBreakdown') || (data.dailyBreakdown is list && data.dailyBreakdown.size() <= 7))
+          && (!data.keys().contains('dailyBreakdown') || (data.dailyBreakdown is list && data.dailyBreakdown.size() <= 35))
           && (!data.keys().contains('topClients') || (data.topClients is list && data.topClients.size() <= 15))
           && (!data.keys().contains('staffBreakdown') || (data.staffBreakdown is list && data.staffBreakdown.size() <= 15))
           && (!data.keys().contains('highlights') || (data.highlights is list && data.highlights.size() <= 10));
@@ -278,7 +279,7 @@ service cloud.firestore {
       allow get: if isOwner(userId) && isValidId(reportId);
       allow list: if isOwner(userId);
       allow create: if isOwner(userId) && isValidId(reportId) && isValidWeeklyReport(incoming(), userId) && incoming().id == reportId;
-      allow update: if isOwner(userId) && isValidId(reportId) && isValidWeeklyReport(incoming(), userId) && incoming().id == reportId && incoming().uid == existing().uid;
+      allow update: if isOwner(userId) && isValidId(reportId) && isValidWeeklyReport(incoming(), userId) && incoming().id == reportId && (!existing().keys().contains('uid') || incoming().uid == existing().uid);
       allow delete: if isOwner(userId) && isValidId(reportId);
     }
 

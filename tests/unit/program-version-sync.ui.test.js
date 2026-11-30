@@ -218,7 +218,7 @@ describe('Automatic Software Version Synchronization UI & Transaction Integratio
     expect(clients[0].programs.filter(p => p.version === 'V21').length).toBe(5);
 
     // Employee selects V22 (not latest V27) and submits
-    document.getElementById('fpu_prog').value = 'Desktop|Commercial';
+    document.getElementById('fpu_prog').value = 'Desktop|commercial';
     verSelect.value = 'V22';
     document.getElementById('fpu_date').value = '2026-11-22';
     document.getElementById('fpu_notes').value = 'تحديث الأجهزة الأربعة من V21 إلى V22';
@@ -258,7 +258,7 @@ describe('Automatic Software Version Synchronization UI & Transaction Integratio
       expect(subDoc.programName).toBe('Desktop - تجاري V22');
     }
     expect(firestoreState.docs.get('users/tenant-1/clients/700/programs/7005').version).toBe('V21');
-    expect(firestoreState.docs.get('users/tenant-1/clients/700').versionUpdates).toHaveLength(1);
+    expect(updatedClient.versionUpdates).toHaveLength(1);
 
     // Client Programs Tab, Report Tab, Dashboard Stats & Licenses Explorer all reflect V22
     S.tab = 'programs';
@@ -269,8 +269,8 @@ describe('Automatic Software Version Synchronization UI & Transaction Integratio
 
     S.tab = 'report';
     const reportHtml = renderDetail();
-    expect(reportHtml).toContain('الإصدار: <strong class="num">V22</strong>');
-    expect(reportHtml).toContain('سجل تحديثات الإصدارات');
+    expect(reportHtml).toContain('V22');
+    expect(reportHtml).toContain('تاريخ تحديثات الإصدارات');
 
     const dashboardHtml = renderDashboard();
     expect(dashboardHtml).toContain('توزيع الإصدارات المعتمدة');

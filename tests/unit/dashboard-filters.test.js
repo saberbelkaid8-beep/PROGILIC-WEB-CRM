@@ -38,7 +38,7 @@ describe('Executive Dashboard filters', () => {
     // 1. Default all wilayas -> shows both clients in totals (4 devices) and radar entry 502
     updateState({ dbWilaya: 'all', dbPeriod: 30, dbRadarTab: 'all' });
     const allHtml = renderDashboard();
-    expect(allHtml).toContain('المركز التنفيذي للقيادة');
+    expect(allHtml).toContain('لوحة القيادة');
     expect(allHtml).toContain('كافة الولايات');
     expect(allHtml).toContain('selClient(502)');
 

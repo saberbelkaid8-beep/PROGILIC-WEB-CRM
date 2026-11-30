@@ -144,13 +144,16 @@ vi.mock('../../src/presentation/render-core.js', () => ({
   R: vi.fn()
 }));
 
-import { S, clients, setClients, setCurrentUser, updateState } from '../../src/state/store.js';
-import { hydrateAllClientSubcollections, stopRealtimeSync } from '../../src/business/storage.js';
+import { S, clients, setClients, setCurrentUser, updateState, staffUsers, setStaffUsers } from '../../src/state/store.js';
+import { hydrateAllClientSubcollections, stopRealtimeSync, sanitizeClient } from '../../src/business/storage.js';
 import { renderDashboard } from '../../src/presentation/render-dashboard.js';
 import { renderLicensesExplorerModal, renderGeoReportModal } from '../../src/presentation/render-modals.js';
 import { computeStats } from '../../src/business/mergeDatabase.js';
 import { computeScore } from '../../src/business/intelligence.js';
 import { ActivityType } from '../../src/business/timelineService.js';
+import { saveIssue, markSolved, saveContact, saveReq, delIssue } from '../../src/business/actions/ticketActions.js';
+import { saveTask, updateTaskStatus, delTask } from '../../src/business/actions/taskActions.js';
+import { normalizeDepartmentId } from '../../src/business/employeeService.js';
 
 function localYmdOffset(daysDelta = 0) {
   const dt = new Date();
@@ -438,7 +441,7 @@ describe('Dashboard Real CRM Sync & Metrics', () => {
 
     const html = renderDashboard();
     const doc = new DOMParser().parseFromString(html, 'text/html');
-    const kpiCards = Array.from(doc.querySelectorAll('.exec-pulse-cell.kpi'));
+    const kpiCards = Array.from(doc.querySelectorAll('.card.kpi'));
 
     // 1. Exact devices count = 5 (4 Desktop + 1 Mobile), KPI 2 shows 5 الأجهزة المرخصة عبر 2 برامج
     expect(kpiCards[1].textContent).toContain('الأجهزة المرخصة');
@@ -447,14 +450,14 @@ describe('Dashboard Real CRM Sync & Metrics', () => {
 
     // 2. Open issues counts both 'مفتوح' and 'جديد' = 2
     expect(html).toContain('تذاكر دعم مفتوحة');
-    expect(html).toContain('منها 1 عاجلة');
+    expect(html).toContain('منها 2 عاجلة');
 
     // 3. Real live average score (not hardcoded or stale 100)
     const liveS1 = computeScore(clientWithSub).total;
     const liveS2 = computeScore(clientZeroPrograms).total;
     const expectedAvg = Math.round((liveS1 + liveS2) / 2);
     expect(expectedAvg).toBeLessThan(100);
-    expect(kpiCards[4].textContent).toContain(`${expectedAvg}/100`);
+    expect(kpiCards[4].textContent).toMatch(new RegExp(`${expectedAvg}\\s*\\/\\s*100`));
 
     // 4. Real 30d delta for Card 1 (clients: 1 new in 30d) & Card 2 (devices: 5 added in 30d)
     expect(kpiCards[0].textContent).toContain('+1 هذا الشهر');
@@ -471,10 +474,10 @@ describe('Dashboard Real CRM Sync & Metrics', () => {
     expect(html).not.toContain('عقود تنتهي');
     expect(html).not.toContain('صحة العملاء');
     expect(html).toContain('تغطية المتابعة');
-    expect(html).toContain('الأجهزة المباعة حسب الفئة والمنصة');
+    expect(html).toContain('الأجهزة المباعة حسب الفئة');
 
     // 7. Department Commercial has exactly 2 events (prog 10 deduplicated between globalActivities and c.programs + prog 11), NOT 3
-    const deptCards = Array.from(doc.querySelectorAll('.exec-dept-cell.dept'));
+    const deptCards = Array.from(doc.querySelectorAll('.card.dept'));
     const commercialCard = deptCards.find(el => el.textContent.includes('القسم التجاري'));
     expect(commercialCard).toBeTruthy();
     expect(commercialCard.querySelector('.big')?.firstChild?.textContent?.trim()).toBe('2');
@@ -614,7 +617,7 @@ describe('Dashboard Real CRM Sync & Metrics', () => {
     // 2. Executive Dashboard Verification
     const dashHtml = renderDashboard();
     const dashDoc = new DOMParser().parseFromString(dashHtml, 'text/html');
-    const kpiCards = Array.from(dashDoc.querySelectorAll('.exec-pulse-cell.kpi'));
+    const kpiCards = Array.from(dashDoc.querySelectorAll('.card.kpi'));
 
     // Card 2 is "الأجهزة المرخصة" showing total devices (9) across 4 programs
     const progCard = kpiCards[1];
@@ -671,8 +674,210 @@ describe('Dashboard Real CRM Sync & Metrics', () => {
 
     const updatedDashHtml = renderDashboard();
     const updatedDoc = new DOMParser().parseFromString(updatedDashHtml, 'text/html');
-    const updatedProgCard = Array.from(updatedDoc.querySelectorAll('.exec-pulse-cell.kpi'))[1];
+    const updatedProgCard = Array.from(updatedDoc.querySelectorAll('.card.kpi'))[1];
     expect(updatedProgCard.querySelector('.val b')?.textContent?.trim()).toBe('8');
     expect(updatedProgCard.textContent).toContain('عبر 3 برنامج مرخص');
+  });
+
+  it('renders honest zero baselines when CRM has zero clients and preserves explicit zero scores on sanitizeClient', () => {
+    setClients([]);
+    updateState({ globalActivities: [], tasks: [] });
+    const html = renderDashboard();
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const kpiCards = Array.from(doc.querySelectorAll('.card.kpi'));
+
+    // Average score & resolution rate are 0 on empty CRM (no fake 100 defaults)
+    expect(kpiCards[3].querySelector('.val b')?.textContent?.trim()).toBe('0');
+    expect(kpiCards[4].querySelector('.val b')?.textContent?.trim()).toBe('0');
+
+    // Geo modal reports 0 rather than 100 for empty wilayas
+    const geoHtml = renderGeoReportModal();
+    expect(geoHtml).not.toContain('100/100');
+
+    // sanitizeClient preserves explicit score = 0
+    const sanitized = sanitizeClient({ id: 901, fullName: 'عميل صفر', status: 'غير مؤكد', score: 0 });
+    expect(sanitized.score).toBe(0);
+  });
+
+  it('recomputes real client score, resolvedDate, S.stats, and deterministic activityId across ticketActions', async () => {
+    const today = localYmdOffset(0);
+    const client = {
+      id: 801,
+      fullName: 'شركة التزامن الحقيقي',
+      status: 'مؤكد',
+      wilaya: 'الجزائر',
+      startDate: today,
+      lastContact: '',
+      score: 99, // intentionally wrong cached score
+      version: 1,
+      programs: [{ id: 810, programName: 'Desktop - تجاري V27', platform: 'Desktop', type: 'تجاري', version: 'V27', installationsCount: 2, startDate: today }],
+      issues: [],
+      requirements: [],
+      contactHistory: [],
+      _subcollectionsLoaded: false // intentionally false to prove actions bypass cached score
+    };
+    firestoreState.docs.set('users/tenant-1/clients/801', { ...client });
+    setClients([client]);
+    updateState({ selId: 801, modal: 'addIssue' });
+
+    // 1. Add urgent issue via DOM inputs + saveIssue
+    document.body.innerHTML = `
+      <input id="fi_t" value="توقف الخادم" />
+      <select id="fi_ty"><option value="خطأ تقني" selected>خطأ تقني</option></select>
+      <select id="fi_p"><option value="عاجل" selected>عاجل</option></select>
+      <select id="fi_s"><option value="جديد" selected>جديد</option></select>
+      <input id="fi_rc" value="1" />
+      <input id="fi_src" value="النظام" />
+      <input id="fi_co" value="80" />
+      <input id="fi_d" value="${today}" />
+      <textarea id="fi_no">عاجل</textarea>
+      <textarea id="fi_sol"></textarea>
+    `;
+    await saveIssue(null);
+
+    const afterAdd = clients.find(c => c.id === 801);
+    expect(afterAdd.issues.length).toBe(1);
+    expect(afterAdd.openIssuesCount).toBe(1);
+    expect(afterAdd.issuesByPriority['عاجل']).toBe(1);
+    expect(afterAdd.urgentIssuesCount).toBe(1);
+    expect(afterAdd.score).toBe(computeScore({ ...afterAdd, _subcollectionsLoaded: true }).total);
+    expect(afterAdd.score).toBeLessThan(99);
+    expect(S.stats.totalOpenIssues).toBe(1);
+    expect(S.stats.averageScore).toBe(afterAdd.score);
+
+    // 2. Edit issue to محلول -> sets resolvedDate & updates score/stats
+    const issueId = afterAdd.issues[0].id;
+    document.getElementById('fi_s').innerHTML = '<option value="محلول" selected>محلول</option>';
+    document.getElementById('fi_sol').value = 'تم إصلاح الخادم';
+    await saveIssue(issueId);
+
+    const afterSolve = clients.find(c => c.id === 801);
+    expect(afterSolve.issues[0].resolvedDate).toBe(today);
+    expect(afterSolve.openIssuesCount).toBe(0);
+    expect(afterSolve.solvedIssuesCount).toBe(1);
+    expect(afterSolve.score).toBe(computeScore({ ...afterSolve, _subcollectionsLoaded: true }).total);
+    expect(afterSolve.score).toBeGreaterThan(afterAdd.score);
+    expect(S.stats.totalOpenIssues).toBe(0);
+    expect(S.stats.averageScore).toBe(afterSolve.score);
+
+    // 3. Add contact -> updates contactsCount, lastContact, score, and stats
+    document.body.innerHTML = `
+      <input id="fch_d" value="${today}" />
+      <textarea id="fch_n">اتصال تأكيد التشغيل</textarea>
+    `;
+    await saveContact();
+    const afterContact = clients.find(c => c.id === 801);
+    expect(afterContact.contactsCount).toBe(1);
+    expect(afterContact.lastContact).toBe(today);
+    expect(afterContact.score).toBe(computeScore({ ...afterContact, _subcollectionsLoaded: true }).total);
+    expect(S.stats.averageScore).toBe(afterContact.score);
+
+    // 4. Add requirement -> updates requirementsCount, reqsByStatus, score, and stats
+    document.body.innerHTML = `
+      <input id="fr_t" value="تقرير الضرائب" />
+      <select id="fr_ty"><option value="ميزة جديدة" selected>ميزة جديدة</option></select>
+      <select id="fr_p"><option value="عالية" selected>عالية</option></select>
+      <select id="fr_s"><option value="مخطط" selected>مخطط</option></select>
+      <select id="fr_im"><option value="عالي" selected>عالي</option></select>
+      <input id="fr_d" value="${today}" />
+      <textarea id="fr_no"></textarea>
+    `;
+    await saveReq(null);
+    const afterReq = clients.find(c => c.id === 801);
+    expect(afterReq.requirementsCount).toBe(1);
+    expect(afterReq.reqsByStatus['مخطط']).toBe(1);
+    expect(S.stats.averageScore).toBe(afterReq.score);
+  });
+
+  it('synchronizes unhydrated issue/req/contact summaries and normalized department tasks into dashboard Row E without double counting', async () => {
+    const today = localYmdOffset(0);
+    // Test unhydrated client summaries appear accurately on dashboard
+    setClients([
+      {
+        id: 951,
+        fullName: 'عميل ملخص سحابي',
+        status: 'مؤكد',
+        wilaya: 'الجزائر',
+        startDate: today,
+        lastContact: today,
+        calls: 2,
+        score: 72,
+        programs: [],
+        programsCount: 1,
+        programNames: ['Desktop - تجاري V27'],
+        installationsCount: 3,
+        issues: [],
+        openIssuesCount: 2,
+        solvedIssuesCount: 1,
+        urgentIssuesCount: 1,
+        issuesByPriority: { عاجل: 1, عالية: 0, متوسطة: 1, منخفضة: 0 },
+        requirements: [],
+        requirementsCount: 2,
+        reqsByStatus: { مقترح: 1, 'قيد الدراسة': 0, مخطط: 1, منفذ: 0 },
+        contactHistory: [],
+        contactsCount: 2,
+        _subcollectionsLoaded: false
+      }
+    ]);
+
+    // Normalize Arabic department labels consistently (including typo 'قسم ما بعد البيع' -> pre_vente)
+    expect(normalizeDepartmentId('قسم ما قبل البيع')).toBe('pre_vente');
+    expect(normalizeDepartmentId('قسم ما بعد البيع')).toBe('pre_vente');
+    expect(normalizeDepartmentId('قسم التجاري')).toBe('commercial');
+    expect(normalizeDepartmentId('القسم التقني')).toBe('technique');
+
+    setStaffUsers([
+      { id: 'emp1', name: 'موظف مسبق', department: 'قسم ما قبل البيع', role: 'employee' }
+    ]);
+
+    // Save task under Arabic department label and complete it -> logs TASK_ADDED + TASK_COMPLETED & maps to pre_vente once
+    const nowIso = new Date().toISOString();
+    updateState({
+      tasks: [
+        {
+          id: 't_sync_1',
+          title: 'عرض تجريبي',
+          department: 'قسم ما قبل البيع',
+          status: 'مكتملة',
+          createdAt: nowIso,
+          completedAt: nowIso,
+          clientId: 951,
+          clientName: 'عميل ملخص سحابي'
+        }
+      ],
+      globalActivities: [
+        {
+          id: 'act_task_1',
+          type: ActivityType.TASK_COMPLETED,
+          title: 'إكمال مهمة',
+          userName: 'موظف مسبق',
+          clientId: 951,
+          timestamp: nowIso,
+          meta: { taskId: 't_sync_1', department: 'pre_vente', clientName: 'عميل ملخص سحابي' }
+        }
+      ]
+    });
+
+    const html = renderDashboard();
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const kpiCards = Array.from(doc.querySelectorAll('.card.kpi'));
+
+    // Unhydrated KPI 3 (Open Issues) shows 2 open & 1 urgent
+    expect(kpiCards[2].querySelector('.val b')?.textContent?.trim()).toBe('2');
+    expect(kpiCards[2].textContent).toContain('منها 1 عاجلة');
+
+    // Unhydrated KPI 6 (Contacts coverage) shows >= 1 contacted client & +1 during 30 days
+    expect(kpiCards[5].querySelector('.val b')?.textContent?.trim()).toBe('1');
+    expect(kpiCards[5].textContent).toContain('+1 خلال 30 يومًا');
+
+    // Unhydrated C3 Feature Requests section shows 2 requests
+    expect(html).toContain('مسار طلبات الميزات (2 طلبًا)');
+
+    // Row E pre_vente card counts 1 staff member + 1 client created + 1 deduplicated task = 2 activities (task NOT double counted!)
+    const deptCards = Array.from(doc.querySelectorAll('.card.dept'));
+    const preVenteCard = deptCards.find(el => el.textContent.includes('قسم ما قبل البيع'));
+    expect(preVenteCard).toBeTruthy();
+    expect(preVenteCard.textContent).toContain('1 موظف');
+    expect(preVenteCard.querySelector('.big')?.firstChild?.textContent?.trim()).toBe('2');
   });
 });

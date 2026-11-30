@@ -1,6 +1,7 @@
-import { S, clients } from '../state/store.js';
+import { S, clients, hasPermission, isGerant } from '../state/store.js';
 import { BUSINESS_TYPES, PLATFORMS, PROGRAM_TYPES, PROGRAM_VERSIONS, ISSUE_TYPES, PRIORITY_LEVELS, ISSUE_STATUSES, ISSUE_SOURCES, REQ_STATUSES, IMPACT_LEVELS, WILAYAS } from '../constants/index.js';
-import { gc, selOpts, td, wOpts, actTypeOpts, esc } from '../utils/index.js';
+import { gc, selOpts, td, wOpts, actTypeOpts, esc, isClosedIssueStatus, normalizeIssuePriority } from '../utils/index.js';
+import { DEPARTMENTS, normalizeDepartmentId } from '../business/employeeService.js';
 import { getPurgeAuditLogs } from '../business/purgeService.js';
 import { computeScore, scoreColor } from '../business/intelligence.js';
 import { normalizeProgramCategory } from '../business/programMetrics.js';
@@ -133,7 +134,7 @@ function renderClientModal(){
     </div>
     <div class="fsec">${t('حالة العميل والتسجيل')}</div>
     <div class="frow">
-      <div class="fgroup"><label class="flbl">${t('الحالة')} *</label><select class="fctl" id="f_st" onchange="onClientStatusChange()">${selOpts(CSTATUSES,curStatus)}</select></div>
+      <div class="fgroup"><label class="flbl">${t('الحالة')} *</label><select class="fctl" id="f_st" onchange="onClientStatusChange()" ${isEdit && !hasPermission('clients.manage_status') && !hasPermission('clients.edit') ? 'disabled' : ''}>${selOpts(CSTATUSES,curStatus)}</select></div>
       <div class="fgroup"><label class="flbl">${t('آخر تواصل')} <span style="font-size:11px;color:var(--muted)">(${t('اختياري لغير المؤكد')})</span></label><input type="date" class="fctl" id="f_lc" value="${c.lastContact||(isConf?td():'')}"></div>
     </div>
     <div class="fgroup">
@@ -316,6 +317,23 @@ function renderIssueModal(){
   const isEdit=S.modal==='editIssue';
   const cid=S.selId;const c=clients.find(x=>x.id===cid);if(!c)return'';
   let i={};if(isEdit){const eid=S.form.eid;i=c.issues.find(x=>x.id===eid)||{};}
+  const canChangeType = !isEdit || hasPermission('issues.change_type');
+  const canChangePrio = !isEdit || hasPermission('issues.change_priority');
+  const canChangeStatusAny = !isEdit || hasPermission('issues.change_status') || hasPermission('issues.resolve') || hasPermission('issues.close') || hasPermission('issues.reopen');
+  const canAddNotes = !isEdit || hasPermission('issues.add_notes');
+  const canEditSolution = !isEdit || hasPermission('issues.add_notes') || hasPermission('issues.resolve');
+  const curIssueStatus = i.status || 'مفتوح';
+  const isCurrentlyClosed = curIssueStatus === 'محلول' || curIssueStatus === 'مغلق';
+  const issueStatusOpts = ISTATUSES.map(st => {
+    let optDisabled = false;
+    if (isEdit && st !== curIssueStatus) {
+      if (st === 'محلول' && !hasPermission('issues.resolve') && !hasPermission('issues.change_status')) optDisabled = true;
+      else if (st === 'مغلق' && !hasPermission('issues.close') && !hasPermission('issues.change_status')) optDisabled = true;
+      else if (isCurrentlyClosed && st !== 'محلول' && st !== 'مغلق' && !hasPermission('issues.reopen') && !hasPermission('issues.change_status')) optDisabled = true;
+      else if (!isCurrentlyClosed && st !== 'محلول' && st !== 'مغلق' && !hasPermission('issues.change_status')) optDisabled = true;
+    }
+    return `<option value="${esc(st)}"${curIssueStatus === st ? ' selected' : ''}${optDisabled ? ' disabled' : ''}>${esc(t(st))}</option>`;
+  }).join('');
   return`
     <div class="mhdr">
       <div class="mtitle">${isEdit?t('تعديل المشكلة'):t('تسجيل مشكلة جديدة')}</div>
@@ -323,12 +341,12 @@ function renderIssueModal(){
     </div>
     <div class="fgroup"><label class="flbl">${t('عنوان المشكلة باختصار *')}</label><input class="fctl" id="fi_t" value="${esc(i.title)}" oninput="autoFillConf()"></div>
     <div class="frow">
-      <div class="fgroup"><label class="flbl">${t('نوع المشكلة')}</label><select class="fctl" id="fi_ty" onchange="autoFillConf()">${selOpts(ITYPES,i.type||'خطأ تقني')}</select></div>
+      <div class="fgroup"><label class="flbl">${t('نوع المشكلة')}</label><select class="fctl" id="fi_ty" onchange="autoFillConf()" ${!canChangeType ? 'disabled' : ''}>${selOpts(ITYPES,i.type||'خطأ تقني')}</select></div>
       <div class="fgroup"><label class="flbl">${t('المصدر')}</label><select class="fctl" id="fi_src" onchange="autoFillConf()">${selOpts(ISOURCES,i.source||'غير محدد')}</select></div>
     </div>
     <div class="frow">
-      <div class="fgroup"><label class="flbl">${t('أولوية المشكلة')}</label><select class="fctl" id="fi_p">${selOpts(PRIOS,i.priority||'متوسطة')}</select></div>
-      <div class="fgroup"><label class="flbl">${t('حالة المشكلة')}</label><select class="fctl" id="fi_s">${selOpts(ISTATUSES,i.status||'مفتوح')}</select></div>
+      <div class="fgroup"><label class="flbl">${t('أولوية المشكلة')}</label><select class="fctl" id="fi_p" ${!canChangePrio ? 'disabled' : ''}>${selOpts(PRIOS,i.priority||'متوسطة')}</select></div>
+      <div class="fgroup"><label class="flbl">${t('حالة المشكلة')}</label><select class="fctl" id="fi_s" ${!canChangeStatusAny ? 'disabled' : ''}>${issueStatusOpts}</select></div>
     </div>
     <div class="frow">
       <div class="fgroup"><label class="flbl">${S.lang === 'fr' ? 'Répétitions' : S.lang === 'en' ? 'Repeats' : 'مرات التكرار'}</label><input type="number" class="fctl" id="fi_rc" min="1" value="${i.repeatCount||1}" oninput="autoFillConf()"></div>
@@ -349,8 +367,8 @@ function renderIssueModal(){
         <strong style="display:inline-flex;align-items:center;gap:6px">${mIc('bulb', 14)} ${t('فرصة ميزة جديدة في المنظومة')}</strong>
       </label>
     </div>
-    <div class="fgroup"><label class="flbl">${t('ملاحظات تقنية / تشخيص')}</label><textarea class="fctl" id="fi_no">${esc(i.notes)}</textarea></div>
-    <div class="fgroup"><label class="flbl">${t('الحل المقترح أو المنفذ')}</label><textarea class="fctl" id="fi_sol">${esc(i.solution)}</textarea></div>
+    <div class="fgroup"><label class="flbl">${t('ملاحظات تقنية / تشخيص')}</label><textarea class="fctl" id="fi_no" ${!canAddNotes ? 'disabled' : ''}>${esc(i.notes)}</textarea></div>
+    <div class="fgroup"><label class="flbl">${t('الحل المقترح أو المنفذ')}</label><textarea class="fctl" id="fi_sol" ${!canEditSolution ? 'disabled' : ''}>${esc(i.solution)}</textarea></div>
     <div class="facts">
       <button class="btn btn-ghost" onclick="closeModal()">${t('إلغاء')}</button>
       <button class="btn btn-primary" onclick="saveIssue(${isEdit?i.id:null})">${isEdit?t('حفظ التغييرات'):t('تسجيل المشكلة')}</button>
@@ -361,6 +379,8 @@ function renderReqModal(){
   const isEdit=S.modal==='editReq';
   const cid=S.selId;const c=clients.find(x=>x.id===cid);if(!c)return'';
   let r={};if(isEdit){const eid=S.form.eid;r=c.requirements.find(x=>x.id===eid)||{};}
+  const canChangeReqStatus = !isEdit || hasPermission('features.change_status');
+  const canAddReqNotes = !isEdit || hasPermission('features.add_notes');
   return`
     <div class="mhdr">
       <div class="mtitle">${isEdit?t('تعديل الطلب'):t('تسجيل طلب أو ميزة جديدة')}</div>
@@ -373,10 +393,10 @@ function renderReqModal(){
     </div>
     <div class="frow">
       <div class="fgroup"><label class="flbl">${t('أولوية التنفيذ')}</label><select class="fctl" id="fr_p">${selOpts(PRIOS,r.priority||'متوسطة')}</select></div>
-      <div class="fgroup"><label class="flbl">${t('حالة الطلب')}</label><select class="fctl" id="fr_s">${selOpts(RSTATUSES,r.status||'مقترح')}</select></div>
+      <div class="fgroup"><label class="flbl">${t('حالة الطلب')}</label><select class="fctl" id="fr_s" ${!canChangeReqStatus ? 'disabled' : ''}>${selOpts(RSTATUSES,r.status||'مقترح')}</select></div>
     </div>
     <div class="fgroup"><label class="flbl">${S.lang === 'fr' ? 'Date' : S.lang === 'en' ? 'Date' : 'التاريخ'}</label><input type="date" class="fctl" id="fr_d" value="${r.date||td()}"></div>
-    <div class="fgroup"><label class="flbl">${t('تفاصيل الطلب ومبرراته')}</label><textarea class="fctl" id="fr_no">${esc(r.notes)}</textarea></div>
+    <div class="fgroup"><label class="flbl">${t('تفاصيل الطلب ومبرراته')}</label><textarea class="fctl" id="fr_no" ${!canAddReqNotes ? 'disabled' : ''}>${esc(r.notes)}</textarea></div>
     <div class="facts">
       <button class="btn btn-ghost" onclick="closeModal()">${t('إلغاء')}</button>
       <button class="btn btn-primary" onclick="saveReq(${isEdit?r.id:null})">${isEdit?t('حفظ التغييرات'):t('تسجيل الطلب')}</button>
@@ -419,11 +439,13 @@ function renderBackupManagerModal() {
     </div>
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;gap:10px;flex-wrap:wrap">
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-        <button class="btn btn-primary btn-sm" onclick="triggerManualBackup()">${mIc('save', 14)} ${t('إنشاء نسخة الآن')}</button>
-        <label class="btn btn-outline btn-sm" style="cursor:pointer;margin:0;display:inline-flex;align-items:center;gap:6px" title="${t('استيراد ملف .dum أو .json')}">
-          ${mIc('upload', 14)} ${S.lang === 'fr' ? 'Importer (.dum / .json)' : (S.lang === 'en' ? 'Import (.dum / .json)' : 'استيراد (.dum / .json)')}
-          <input type="file" accept=".dum,.dump,.json,.txt,.csv" style="display:none" onchange="importData(this.files[0]);this.value=''">
-        </label>
+        ${hasPermission('backup.create') ? `<button class="btn btn-primary btn-sm" onclick="triggerManualBackup()">${mIc('save', 14)} ${t('إنشاء نسخة الآن')}</button>` : ''}
+        ${isGerant() || hasPermission('data.import') || hasPermission('backup.restore') ? `
+          <label class="btn btn-outline btn-sm" style="cursor:pointer;margin:0;display:inline-flex;align-items:center;gap:6px" title="${t('استيراد ملف .dum أو .json')}">
+            ${mIc('upload', 14)} ${S.lang === 'fr' ? 'Importer (.dum / .json)' : (S.lang === 'en' ? 'Import (.dum / .json)' : 'استيراد (.dum / .json)')}
+            <input type="file" accept=".dum,.dump,.json,.txt,.csv" style="display:none" onchange="importData(this.files[0]);this.value=''">
+          </label>
+        ` : ''}
       </div>
       <button class="btn btn-outline btn-sm" onclick="loadBackupsList()">${mIc('refresh', 14)} ${t('تحديث')}</button>
     </div>
@@ -452,10 +474,12 @@ function renderBackupManagerModal() {
                   <span style="display:inline-flex;align-items:center;gap:4px">${mIc('desktop', 12)} ${t('البرامج')}: <strong class="num" style="color:var(--t1)">${programCount}</strong></span>
                 </div>
                 <div style="display:flex;gap:6px;margin-top:4px;flex-wrap:wrap">
-                  <button class="btn btn-outline btn-xs" onclick="downloadBackup('${b.id}', 'json')">${mIc('download', 12)} JSON</button>
-                  <button class="btn btn-outline btn-xs" onclick="downloadBackup('${b.id}', 'dum')">${mIc('save', 12)} DUM</button>
-                  <button class="btn btn-success-soft btn-xs" onclick="triggerRestore('${b.id}')" style="font-weight:700">${mIc('refresh', 12)} ${S.lang === 'fr' ? 'Restaurer' : S.lang === 'en' ? 'Restore' : 'استرجاع هذه النسخة'}</button>
-                  <button class="btn btn-danger-soft btn-xs" onclick="triggerDeleteBackup('${b.id}')">${mIc('trash', 12)} ${t('حذف')}</button>
+                  ${hasPermission('backup.download') ? `
+                    <button class="btn btn-outline btn-xs" onclick="downloadBackup('${b.id}', 'json')">${mIc('download', 12)} JSON</button>
+                    <button class="btn btn-outline btn-xs" onclick="downloadBackup('${b.id}', 'dum')">${mIc('save', 12)} DUM</button>
+                  ` : ''}
+                  ${hasPermission('backup.restore') ? `<button class="btn btn-success-soft btn-xs" onclick="triggerRestore('${b.id}')" style="font-weight:700">${mIc('refresh', 12)} ${S.lang === 'fr' ? 'Restaurer' : S.lang === 'en' ? 'Restore' : 'استرجاع هذه النسخة'}</button>` : ''}
+                  ${hasPermission('backup.delete') ? `<button class="btn btn-danger-soft btn-xs" onclick="triggerDeleteBackup('${b.id}')">${mIc('trash', 12)} ${t('حذف')}</button>` : ''}
                 </div>
               </div>
             `;
@@ -918,7 +942,12 @@ function renderStaffMemberModal(){
       <div class="fgroup">
         <label class="flbl">القسم</label>
         <select class="fctl" id="sm_dept">
-          ${selOpts(['القسم التقني', 'قسم التجاري', 'قسم المتابعة', 'قسم ما بعد البيع', 'الإدارة العليا'], st.department || 'القسم التقني')}
+          ${(() => {
+            const curDept = normalizeDepartmentId(st.department || 'technique');
+            return DEPARTMENTS.map(dept =>
+              `<option value="${esc(dept.id)}" ${curDept === dept.id ? 'selected' : ''}>${esc(dept.label)}</option>`
+            ).join('');
+          })()}
         </select>
       </div>
     </div>
@@ -995,9 +1024,11 @@ export function renderGeoReportModal() {
         </div>
       </div>
       <div style="display:flex;gap:8px;align-items:center">
-        <button class="btn btn-outline btn-sm" onclick="exportGeoReport()">
-          ${mIc('download', 14)} ${t('تصدير التقرير (CSV)')}
-        </button>
+        ${hasPermission('reports.export') ? `
+          <button class="btn btn-outline btn-sm" onclick="exportGeoReport()">
+            ${mIc('download', 14)} ${t('تصدير التقرير (CSV)')}
+          </button>
+        ` : ''}
         <button class="mclose" onclick="closeModal()">×</button>
       </div>
     </div>
@@ -1051,7 +1082,7 @@ export function renderGeoReportModal() {
         </thead>
         <tbody>
           ${filteredList.map(item => {
-            const avg = item.total ? Math.round(item.scoreSum / item.total) : 100;
+            const avg = item.total ? Math.round(item.scoreSum / item.total) : 0;
             const barW = Math.round((item.total / maxClientsInWilaya) * 100);
             return `
               <tr>
@@ -1083,12 +1114,16 @@ export function renderGeoReportModal() {
                 </td>
                 <td style="text-align:center">
                   <div style="display:flex;gap:6px;justify-content:center">
-                    <button class="btn btn-xs btn-outline" onclick="setDbWilaya('${esc(item.name)}');closeModal();setView('dashboard')" title="${t('تصفية لوحة القيادة بهذه الولاية')}">
-                      ${mIc('chart', 12)} ${t('تصفية اللوحة')}
-                    </button>
-                    <button class="btn btn-xs btn-primary" onclick="S.fWilaya='${esc(item.name)}';S.filter='الكل';closeModal();setView('list')" title="${t('عرض العملاء في القائمة')}">
-                      ${mIc('users', 12)} ${t('العملاء')}
-                    </button>
+                    ${hasPermission('dashboard.view') ? `
+                      <button class="btn btn-xs btn-outline" onclick="setDbWilaya('${esc(item.name)}');closeModal();setView('dashboard')" title="${t('تصفية لوحة القيادة بهذه الولاية')}">
+                        ${mIc('chart', 12)} ${t('تصفية اللوحة')}
+                      </button>
+                    ` : ''}
+                    ${hasPermission('clients.view') ? `
+                      <button class="btn btn-xs btn-primary" onclick="S.fWilaya='${esc(item.name)}';S.filter='الكل';closeModal();setView('list')" title="${t('عرض العملاء في القائمة')}">
+                        ${mIc('users', 12)} ${t('العملاء')}
+                      </button>
+                    ` : ''}
                   </div>
                 </td>
               </tr>
@@ -1109,32 +1144,37 @@ export function renderGeoReportModal() {
 // 2. مستكشف التذاكر وطلبات الميزات (Tickets & Requirements Modal)
 // ─────────────────────────────────────────────────────────────
 export function renderTicketsAndReqsModal() {
-  const curTab = S.form.tab || 'issues';
+  const canIssues = hasPermission('issues.view');
+  const canReqs = hasPermission('features.view');
+  const canOpenClient = hasPermission('clients.view');
+  let curTab = S.form.tab || (canIssues ? 'issues' : 'reqs');
+  if (curTab === 'issues' && !canIssues && canReqs) curTab = 'reqs';
+  if (curTab === 'reqs' && !canReqs && canIssues) curTab = 'issues';
   const curFilter = S.form.filter || 'all';
   const curSearch = (S.form.search || '').trim().toLowerCase();
 
-  const allIssues = clients.flatMap(c => (c.issues || []).map(i => ({
+  const allIssues = canIssues ? clients.flatMap(c => (c.issues || []).map(i => ({
     ...i,
     clientId: c.id,
     clientName: c.fullName,
     clientWilaya: c.wilaya,
     clientStatus: c.status
-  })));
+  }))) : [];
 
-  const allReqs = clients.flatMap(c => (c.requirements || []).map(r => ({
+  const allReqs = canReqs ? clients.flatMap(c => (c.requirements || []).map(r => ({
     ...r,
     clientId: c.id,
     clientName: c.fullName,
     clientWilaya: c.wilaya,
     clientStatus: c.status
-  })));
+  }))) : [];
 
   let displayItems = [];
-  if (curTab === 'issues') {
+  if (curTab === 'issues' && canIssues) {
     displayItems = allIssues.filter(i => {
       if (curFilter !== 'all') {
-        if (['عاجل', 'عالية', 'متوسطة', 'منخفضة'].includes(curFilter) && i.priority !== curFilter) return false;
-        if (['مفتوح', 'قيد المعالجة', 'محلول', 'مغلق'].includes(curFilter) && i.status !== curFilter) return false;
+        if (['عاجل', 'عالية', 'متوسطة', 'منخفضة'].includes(curFilter) && normalizeIssuePriority(i.priority) !== curFilter) return false;
+        if (['جديد', 'مفتوح', 'قيد المعالجة', 'محلول', 'مغلق'].includes(curFilter) && i.status !== curFilter) return false;
       }
       if (curSearch) {
         const txt = `${i.title || ''} ${i.clientName || ''} ${i.notes || ''} ${i.type || ''}`.toLowerCase();
@@ -1142,7 +1182,7 @@ export function renderTicketsAndReqsModal() {
       }
       return true;
     });
-  } else {
+  } else if (curTab === 'reqs' && canReqs) {
     displayItems = allReqs.filter(r => {
       if (curFilter !== 'all') {
         if (['مقترح', 'قيد الدراسة', 'مخطط', 'منفذ', 'مرفوض'].includes(curFilter) && r.status !== curFilter) return false;
@@ -1170,20 +1210,24 @@ export function renderTicketsAndReqsModal() {
 
     <!-- Tab Switcher -->
     <div style="display:flex;background:rgba(255,255,255,0.03);border:1px solid var(--border);border-radius:var(--r-sm);padding:4px;margin-bottom:14px;gap:4px">
-      <button 
-        class="btn btn-sm ${curTab === 'issues' ? 'btn-primary' : 'btn-ghost'}" 
-        style="flex:1;border-radius:calc(var(--r-sm) - 3px);font-weight:700"
-        onclick="S.form.tab='issues'; S.form.filter='all'; R();"
-      >
-        ${mIc('ticket', 14)} ${t('تذاكر الدعم والمشاكل التقنية')} (<span class="num">${allIssues.length}</span>)
-      </button>
-      <button 
-        class="btn btn-sm ${curTab === 'reqs' ? 'btn-primary' : 'btn-ghost'}" 
-        style="flex:1;border-radius:calc(var(--r-sm) - 3px);font-weight:700"
-        onclick="S.form.tab='reqs'; S.form.filter='all'; R();"
-      >
-        ${mIc('bulb', 14)} ${t('طلبات الميزات والتطوير')} (<span class="num">${allReqs.length}</span>)
-      </button>
+      ${canIssues ? `
+        <button 
+          class="btn btn-sm ${curTab === 'issues' ? 'btn-primary' : 'btn-ghost'}" 
+          style="flex:1;border-radius:calc(var(--r-sm) - 3px);font-weight:700"
+          onclick="S.form.tab='issues'; S.form.filter='all'; R();"
+        >
+          ${mIc('ticket', 14)} ${t('تذاكر الدعم والمشاكل التقنية')} (<span class="num">${allIssues.length}</span>)
+        </button>
+      ` : ''}
+      ${canReqs ? `
+        <button 
+          class="btn btn-sm ${curTab === 'reqs' ? 'btn-primary' : 'btn-ghost'}" 
+          style="flex:1;border-radius:calc(var(--r-sm) - 3px);font-weight:700"
+          onclick="S.form.tab='reqs'; S.form.filter='all'; R();"
+        >
+          ${mIc('bulb', 14)} ${t('طلبات الميزات والتطوير')} (<span class="num">${allReqs.length}</span>)
+        </button>
+      ` : ''}
     </div>
 
     <!-- Filters Bar and Search -->
@@ -1227,15 +1271,15 @@ export function renderTicketsAndReqsModal() {
     <!-- Items List -->
     <div class="tickets-modal-list">
       ${displayItems.length ? displayItems.map(item => {
-        const isSolved = item.status === 'محلول' || item.status === 'منفذ';
-        const prioColor = item.priority === 'عاجل' ? 'var(--rt)' : (item.priority === 'عالية' ? 'var(--wt)' : 'var(--bt)');
+        const isSolved = isClosedIssueStatus(item.status) || item.status === 'منفذ';
+        const normPrio = normalizeIssuePriority(item.priority);
+        const prioColor = normPrio === 'عاجل' ? 'var(--rt)' : (normPrio === 'عالية' ? 'var(--wt)' : 'var(--bt)');
         const impactColor = item.impact === 'عالي' ? 'var(--wt)' : 'var(--bt)';
         const statusColor = isSolved ? 'var(--gt)' : 'var(--wt)';
         return `
           <div 
             class="ticket-modal-item" 
-            onclick="closeModal(); selClient(${item.clientId}); setTab('${curTab === 'issues' ? 'issues' : 'requirements'}');"
-            title="${t('اضغط لفتح بطاقة العميل والتفاصيل الكاملة')}"
+            ${canOpenClient ? `onclick="closeModal(); selClient(${item.clientId}); setTab('${curTab === 'issues' ? 'issues' : 'requirements'}');" title="${t('اضغط لفتح بطاقة العميل والتفاصيل الكاملة')}"` : 'style="cursor:default"'}
           >
             <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap">
               <div>
@@ -1387,6 +1431,9 @@ export function renderHealthScoreExplainerModal() {
 }
 
 export function renderLicensesExplorerModal() {
+  const canViewSensitive = hasPermission('clients.view_sensitive');
+  const canOpenClient = hasPermission('clients.view');
+  const canExportLicenses = hasPermission('programs.export') || hasPermission('clients.export') || hasPermission('reports.export');
   const curPlatform = S.form.platform || 'all';
   const curVersion = S.form.version || 'all';
   const curType = S.form.type || 'all';
@@ -1396,6 +1443,7 @@ export function renderLicensesExplorerModal() {
   // Aggregate all licenses across all clients
   const allLicenses = [];
   clients.forEach(c => {
+    const maskedPhone = canViewSensitive ? (c.phone || '—') : (c.phone ? '0550•• ••••' : '—');
     const progs = c.programs || [];
     if (progs.length > 0) {
       progs.forEach(p => {
@@ -1405,7 +1453,7 @@ export function renderLicensesExplorerModal() {
           clientName: c.fullName || 'عميل غير مسمى',
           clientCompany: c.company || '—',
           clientWilaya: c.wilaya || '—',
-          clientPhone: c.phone || '—',
+          clientPhone: maskedPhone,
           clientStatus: normalizeClientStatus(c.status)
         });
       });
@@ -1436,7 +1484,7 @@ export function renderLicensesExplorerModal() {
             clientName: c.fullName || 'عميل غير مسمى',
             clientCompany: c.company || '—',
             clientWilaya: c.wilaya || '—',
-            clientPhone: c.phone || '—',
+            clientPhone: maskedPhone,
             clientStatus: normalizeClientStatus(c.status)
           });
         });
@@ -1631,15 +1679,17 @@ export function renderLicensesExplorerModal() {
           </button>
         </div>
 
-        <button 
-          type="button"
-          class="btn btn-outline btn-xs" 
-          onclick="exportLicensesCSV()" 
-          style="font-size:11.5px;font-weight:700;padding:6px 10px;border-radius:10px"
-          title="${t('تصدير التراخيص إلى ملف CSV')}"
-        >
-          ${mIc('download', 13)} CSV
-        </button>
+        ${canExportLicenses ? `
+          <button 
+            type="button"
+            class="btn btn-outline btn-xs" 
+            onclick="exportLicensesCSV()" 
+            style="font-size:11.5px;font-weight:700;padding:6px 10px;border-radius:10px"
+            title="${t('تصدير التراخيص إلى ملف CSV')}"
+          >
+            ${mIc('download', 13)} CSV
+          </button>
+        ` : ''}
       </div>
     </div>
 
@@ -1687,7 +1737,7 @@ export function renderLicensesExplorerModal() {
                   <!-- Client Name & Company -->
                   <td>
                     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                      <strong style="color:var(--t1);font-size:13px;cursor:pointer" onclick="closeModal(); selClient(${item.clientId}); setTab('programs');">
+                      <strong style="color:var(--t1);font-size:13px;${canOpenClient ? 'cursor:pointer' : ''}" ${canOpenClient ? `onclick="closeModal(); selClient(${item.clientId}); setTab('programs');"` : ''}>
                         ${esc(item.clientName)}
                       </strong>
                       <span style="font-size:11px;font-weight:700;color:${statusColor}">
@@ -1709,7 +1759,7 @@ export function renderLicensesExplorerModal() {
                     </div>
                     ${item.clientPhone && item.clientPhone !== '—' ? `
                       <div class="num" style="font-size:11.5px;color:var(--t2);margin-top:2px;display:inline-flex;align-items:center;gap:4px" dir="ltr">
-                        ${mIc('phone', 11)} <a href="tel:${esc(item.clientPhone)}" style="color:inherit;text-decoration:none">${esc(item.clientPhone)}</a>
+                        ${mIc('phone', 11)} ${canViewSensitive ? `<a href="tel:${esc(item.clientPhone)}" style="color:inherit;text-decoration:none">${esc(item.clientPhone)}</a>` : `<span>${esc(item.clientPhone)}</span>`}
                       </div>
                     ` : ''}
                   </td>
@@ -1759,15 +1809,17 @@ export function renderLicensesExplorerModal() {
 
                   <!-- Action Button -->
                   <td style="text-align:center">
-                    <button 
-                      type="button"
-                      class="btn btn-ghost btn-xs" 
-                      style="color:var(--bt);font-weight:700;font-size:11.5px;padding:4px 8px;border-radius:6px"
-                      onclick="closeModal(); selClient(${item.clientId}); setTab('programs');"
-                      title="${t('فتح بطاقة العميل')}"
-                    >
-                      ${t('عرض ↗')}
-                    </button>
+                    ${canOpenClient ? `
+                      <button 
+                        type="button"
+                        class="btn btn-ghost btn-xs" 
+                        style="color:var(--bt);font-weight:700;font-size:11.5px;padding:4px 8px;border-radius:6px"
+                        onclick="closeModal(); selClient(${item.clientId}); setTab('programs');"
+                        title="${t('فتح بطاقة العميل')}"
+                      >
+                        ${t('عرض ↗')}
+                      </button>
+                    ` : '<span style="color:var(--t3)">—</span>'}
                   </td>
                 </tr>
               `;
@@ -1787,8 +1839,7 @@ export function renderLicensesExplorerModal() {
           return `
             <div 
               class="lic-card-item" 
-              onclick="closeModal(); selClient(${item.clientId}); setTab('programs');"
-              title="${t('اضغط لفتح بطاقة العميل وإدارة برامجه وتراخيصه')}"
+              ${canOpenClient ? `onclick="closeModal(); selClient(${item.clientId}); setTab('programs');" title="${t('اضغط لفتح بطاقة العميل وإدارة برامجه وتراخيصه')}"` : 'style="cursor:default"'}
             >
               <!-- Tier 1: Client Header -->
               <div class="lic-card-top">
@@ -1802,13 +1853,15 @@ export function renderLicensesExplorerModal() {
                   </span>
                 </div>
 
-                <button 
-                  type="button"
-                  class="btn btn-ghost btn-xs" 
-                  style="color:var(--bt);font-weight:700;font-size:11.5px;padding:3px 8px;border-radius:6px"
-                >
-                  ${t('عرض العميل ↗')}
-                </button>
+                ${canOpenClient ? `
+                  <button 
+                    type="button"
+                    class="btn btn-ghost btn-xs" 
+                    style="color:var(--bt);font-weight:700;font-size:11.5px;padding:3px 8px;border-radius:6px"
+                  >
+                    ${t('عرض العميل ↗')}
+                  </button>
+                ` : ''}
               </div>
 
               <!-- Tier 2: Metadata Details -->

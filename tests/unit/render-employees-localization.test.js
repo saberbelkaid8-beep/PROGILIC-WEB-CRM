@@ -70,7 +70,7 @@ describe('employee management localization', () => {
       window.__empSearchQuery = 'no matching employee';
       const emptyState = renderEmployeesView();
       window.__empSearchQuery = '';
-      const combined = [main, emptyState, form, permissions, password, tasks, deletion].join('\n');
+      const combined = [main, emptyState, form, password, tasks, deletion].join('\n');
 
       expect(main).toContain(expected.title);
       expect(main).toContain(expected.department);

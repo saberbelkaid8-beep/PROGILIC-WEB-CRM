@@ -86,6 +86,12 @@ export function validateClient(c) {
         }))
     : [];
 
+  const validSupportContractStatuses = ['ساري', 'قيد التجديد', 'منتهي', 'غير محدد'];
+  const supportContractStatus = validSupportContractStatuses.includes(data.supportContractStatus)
+    ? data.supportContractStatus
+    : '';
+  const renewalDate = (data.renewalDate || '').substring(0, 20);
+
   const doc = {
     id: Number(data.id) || Date.now(),
     version: Math.max(1, Number(data.version) || 1),
@@ -101,6 +107,8 @@ export function validateClient(c) {
     status: normalizeClientStatus(data.status),
     startDate: (data.startDate || '').substring(0, 20),
     endDate: (data.endDate || '').substring(0, 20),
+    renewalDate,
+    ...(supportContractStatus ? { supportContractStatus } : {}),
     lastContact: (data.lastContact || '').substring(0, 20),
     notes: (data.notes || '').substring(0, 1000),
     gps: (data.gps && typeof data.gps === 'object') ? { lat: typeof data.gps.lat === 'number' ? data.gps.lat : null, lng: typeof data.gps.lng === 'number' ? data.gps.lng : null } : { lat: null, lng: null },

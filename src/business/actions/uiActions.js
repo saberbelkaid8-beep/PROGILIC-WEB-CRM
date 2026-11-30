@@ -49,6 +49,10 @@ export function toggleSidebarCollapse() {
 }
 
 export async function openWeeklyReportFromSidebar() {
+  if (!hasPermission('reports.weekly') && !hasPermission('reports.view')) {
+    showToast(t('⚠️ لا تملك صلاحية عرض التقرير الأسبوعي للعملاء.'), 'error');
+    return;
+  }
   await setView('dashboard');
   if (typeof document !== 'undefined') {
     setTimeout(() => {
@@ -61,6 +65,31 @@ export async function openWeeklyReportFromSidebar() {
 }
 
 export async function setView(v) {
+  if (v === 'dashboard' && !hasPermission('dashboard.view') && !hasPermission('reports.view') && !hasPermission('reports.weekly')) {
+    showToast(t('⚠️ لا تملك صلاحية عرض لوحة القيادة أو التقارير.'), 'error');
+    return;
+  }
+  if ((v === 'list' || v === 'detail') && !hasPermission('clients.view')) {
+    showToast(t('⚠️ لا تملك صلاحية عرض قائمة وملفات العملاء.'), 'error');
+    return;
+  }
+  if (v === 'employees' && !isGerant() && !hasPermission('users.view') && !hasPermission('departments.view') && !hasPermission('permissions.view')) {
+    showToast(t('⚠️ لا تملك صلاحية عرض إدارة الموظفين والصلاحيات.'), 'error');
+    return;
+  }
+  if (v === 'tasks' && !hasPermission('tasks.view')) {
+    showToast(t('⚠️ لا تملك صلاحية عرض إدارة المهام والمتابعات.'), 'error');
+    return;
+  }
+  if (v === 'backlog' && !hasPermission('backlog.view')) {
+    showToast(t('⚠️ لا تملك صلاحية عرض قائمة التطوير (Backlog).'), 'error');
+    return;
+  }
+  if ((v === 'timeline' || v === 'global-timeline') && !hasPermission('timeline.view')) {
+    showToast(t('ليس لديك صلاحية عرض المخطط الزمني'), 'error');
+    return;
+  }
+
   stopClientDetailSync();
   S.sidebarMobileOpen = false;
   if (v === 'dashboard') {
@@ -86,10 +115,6 @@ export async function setView(v) {
     return;
   }
   if (v === 'timeline' || v === 'global-timeline') {
-    if (!hasPermission('timeline.view')) {
-      showToast(t('ليس لديك صلاحية عرض المخطط الزمني'), 'error');
-      return;
-    }
     S.view = 'global-timeline';
     S.selId = null;
     await loadGlobalActivities();
@@ -100,13 +125,37 @@ export async function setView(v) {
   R(); 
 }
 
-export function setTab(t) { 
-  if (t === 'timeline' && !hasPermission('clients.view_timeline')) {
+export function setTab(tabName) { 
+  if (tabName === 'programs' && !hasPermission('programs.view')) {
+    showToast(t('⚠️ لا تملك صلاحية عرض البرامج والتراخيص.'), 'error');
+    return;
+  }
+  if (tabName === 'issues' && !hasPermission('issues.view')) {
+    showToast(t('⚠️ لا تملك صلاحية عرض تذاكر المشاكل.'), 'error');
+    return;
+  }
+  if (tabName === 'requirements' && !hasPermission('features.view')) {
+    showToast(t('⚠️ لا تملك صلاحية عرض متطلبات وميزات التطوير.'), 'error');
+    return;
+  }
+  if (tabName === 'contacts' && !hasPermission('contacts.view_history')) {
+    showToast(t('⚠️ لا تملك صلاحية عرض سجل التواصل.'), 'error');
+    return;
+  }
+  if (tabName === 'timeline' && !hasPermission('clients.view_timeline')) {
     showToast(t('ليس لديك صلاحية عرض الخط الزمني للعميل'), 'error');
     return;
   }
-  S.tab = t; 
-  if (t === 'timeline' && S.selId) {
+  if (tabName === 'report' && !hasPermission('clients.view_report') && !hasPermission('reports.view')) {
+    showToast(t('⚠️ لا تملك صلاحية عرض تقرير حالة العميل.'), 'error');
+    return;
+  }
+  if (tabName === 'intelligence' && !hasPermission('analytics.view')) {
+    showToast(t('⚠️ لا تملك صلاحية عرض ذكاء وتوقعات العميل.'), 'error');
+    return;
+  }
+  S.tab = tabName; 
+  if (tabName === 'timeline' && S.selId) {
     loadClientTimeline(S.selId);
   }
   R(); 
@@ -129,8 +178,12 @@ export function openModal(m, formData) {
     showToast(t('⚠️ لا تملك صلاحية إضافة برامج وتراخيص جديدة.'), 'error');
     return;
   }
-  if ((m === 'editProg' || m === 'editProgram' || m === 'syncProgramVersion') && !hasPermission('programs.edit')) {
+  if ((m === 'editProg' || m === 'editProgram') && !hasPermission('programs.edit')) {
     showToast(t('⚠️ لا تملك صلاحية تعديل البرامج والتراخيص.'), 'error');
+    return;
+  }
+  if ((m === 'syncProgramVersion' || m === 'logProgramUpdate') && !hasPermission('programs.sync_version') && !hasPermission('programs.edit')) {
+    showToast(t('⚠️ لا تملك صلاحية مزامنة وتحديث إصدارات البرامج.'), 'error');
     return;
   }
   if (m === 'addIssue' && !hasPermission('issues.create')) {
@@ -155,6 +208,58 @@ export function openModal(m, formData) {
   }
   if (m === 'backupManager' && !hasPermission('backup.view')) {
     showToast(t('⚠️ لا تملك صلاحية استعراض النسخ الاحتياطية.'), 'error');
+    return;
+  }
+  if (m === 'dbPurge' && !isGerant() && !hasPermission('system.purge')) {
+    showToast(t('⚠️ لا تملك صلاحية تصفية أو مسح بيانات النظام.'), 'error');
+    return;
+  }
+  if (m === 'clientCleanup' && !hasPermission('clients.cleanup') && !hasPermission('clients.manage_status') && !hasPermission('clients.edit') && !hasPermission('canEditClients')) {
+    showToast(t('⚠️ لا تملك صلاحية تصفية وتصنيف حالات العملاء.'), 'error');
+    return;
+  }
+  if (m === 'geoReport' && !hasPermission('reports.geo') && !hasPermission('reports.view')) {
+    showToast(t('⚠️ لا تملك صلاحية عرض التقرير الجغرافي للولايات.'), 'error');
+    return;
+  }
+  if (m === 'licensesExplorer' && !hasPermission('programs.view_explorer') && !hasPermission('programs.view_licenses') && !hasPermission('programs.view')) {
+    showToast(t('⚠️ لا تملك صلاحية استكشاف التراخيص والمنصات.'), 'error');
+    return;
+  }
+  if (m === 'ticketsAndReqs' && !hasPermission('issues.view') && !hasPermission('features.view')) {
+    showToast(t('⚠️ لا تملك صلاحية استعراض التذاكر والمتطلبات.'), 'error');
+    return;
+  }
+  if (m === 'healthScoreExplainer' && !hasPermission('analytics.view_risks') && !hasPermission('analytics.view')) {
+    showToast(t('⚠️ لا تملك صلاحية استعراض مؤشر صحة العملاء والمخاطر.'), 'error');
+    return;
+  }
+  if (m === 'addTask' && !hasPermission('tasks.create')) {
+    showToast(t('⚠️ لا تملك صلاحية إنشاء مهام جديدة.'), 'error');
+    return;
+  }
+  if (m === 'editTask' && !hasPermission('tasks.edit')) {
+    showToast(t('⚠️ لا تملك صلاحية تعديل المهام.'), 'error');
+    return;
+  }
+  if (m === 'addBacklogItem' && !hasPermission('backlog.create')) {
+    showToast(t('⚠️ لا تملك صلاحية إنشاء عناصر Backlog جديدة.'), 'error');
+    return;
+  }
+  if (m === 'editBacklogItem' && !hasPermission('backlog.edit')) {
+    showToast(t('⚠️ لا تملك صلاحية تعديل عناصر Backlog.'), 'error');
+    return;
+  }
+  if (m === 'addEmployee' && !isGerant() && !hasPermission('users.create')) {
+    showToast(t('⚠️ لا تملك صلاحية إضافة موظف جديد.'), 'error');
+    return;
+  }
+  if ((m === 'editEmployee' || m === 'changeEmployeePassword') && !isGerant() && !hasPermission('users.edit')) {
+    showToast(t('⚠️ لا تملك صلاحية تعديل حسابات الموظفين.'), 'error');
+    return;
+  }
+  if (m === 'editEmployeePermissions' && !isGerant() && !hasPermission('permissions.view') && !hasPermission('permissions.assign') && !hasPermission('permissions.revoke')) {
+    showToast(t('⚠️ لا تملك صلاحية إدارة صلاحيات الموظفين.'), 'error');
     return;
   }
   if (m === 'editStaffMember' && !isGerant() && !hasPermission('users.edit') && !hasPermission('users.create')) {
@@ -205,6 +310,10 @@ export function setSortBy(key) { S.sortBy = key; R(); }
 export function toggleSortOrder() { S.sortOrder = S.sortOrder === 'asc' ? 'desc' : 'asc'; R(); }
 
 export function toggleDark() {
+  if (!hasPermission('settings.edit')) {
+    showToast(t('⚠️ لا تملك صلاحية تعديل إعدادات المظهر.'), 'error');
+    return;
+  }
   const on = document.body.classList.toggle('dark');
   try {
     localStorage.setItem('crm_dark', on ? '1' : '0');
@@ -257,6 +366,10 @@ export function setDbWilaya(wilaya) {
 }
 
 export function exportDashboardReport() {
+  if (!hasPermission('reports.export')) {
+    showToast(t('⚠️ لا تملك صلاحية تصدير التقارير.'), 'error');
+    return;
+  }
   const dateStr = new Date().toISOString().split('T')[0];
   const selectedWilaya = S.dbWilaya || 'all';
   const targetClients = selectedWilaya === 'all'
@@ -318,6 +431,10 @@ export function exportDashboardReport() {
 }
 
 export function openGeoReportModal() {
+  if (!hasPermission('reports.geo') && !hasPermission('reports.view')) {
+    showToast(t('⚠️ لا تملك صلاحية عرض التقرير الجغرافي للولايات.'), 'error');
+    return;
+  }
   if (clients.some(c => c && !c._subcollectionsLoaded)) {
     hydrateAllClientSubcollections().catch(console.warn);
   }
@@ -325,17 +442,34 @@ export function openGeoReportModal() {
 }
 
 export function openTicketsAndReqsModal(tab = 'issues', filter = 'all') {
+  const canIssues = hasPermission('issues.view');
+  const canReqs = hasPermission('features.view');
+  if (!canIssues && !canReqs) {
+    showToast(t('⚠️ لا تملك صلاحية استعراض التذاكر والمتطلبات.'), 'error');
+    return;
+  }
+  const safeTab = tab === 'requirements'
+    ? (canReqs ? 'requirements' : 'issues')
+    : (canIssues ? 'issues' : 'requirements');
   if (clients.some(c => c && !c._subcollectionsLoaded)) {
     hydrateAllClientSubcollections().catch(console.warn);
   }
-  openModal('ticketsAndReqs', { tab, filter, search: '' });
+  openModal('ticketsAndReqs', { tab: safeTab, filter, search: '' });
 }
 
 export function openHealthScoreExplainerModal() {
+  if (!hasPermission('analytics.view_risks') && !hasPermission('analytics.view')) {
+    showToast(t('⚠️ لا تملك صلاحية استعراض مؤشر صحة العملاء والمخاطر.'), 'error');
+    return;
+  }
   openModal('healthScoreExplainer');
 }
 
 export function openLicensesExplorerModal(platform = 'all', version = 'all', type = 'all') {
+  if (!hasPermission('programs.view_explorer') && !hasPermission('programs.view_licenses') && !hasPermission('programs.view')) {
+    showToast(t('⚠️ لا تملك صلاحية استكشاف التراخيص والمنصات.'), 'error');
+    return;
+  }
   if (clients.some(c => c && !c._subcollectionsLoaded)) {
     hydrateAllClientSubcollections().catch(console.warn);
   }
@@ -343,8 +477,8 @@ export function openLicensesExplorerModal(platform = 'all', version = 'all', typ
 }
 
 export function openClientCleanupModal() {
-  if (!hasPermission('clients.edit') && !hasPermission('canEditClients')) {
-    showToast(t('⚠️ لا تملك صلاحية تعديل حالة العملاء.'), 'error');
+  if (!hasPermission('clients.cleanup') && !hasPermission('clients.manage_status') && !hasPermission('clients.edit') && !hasPermission('canEditClients')) {
+    showToast(t('⚠️ لا تملك صلاحية تصفية وتصنيف حالات العملاء.'), 'error');
     return;
   }
   S.cleanupMode = 'balanced';
@@ -353,17 +487,23 @@ export function openClientCleanupModal() {
 }
 
 export function exportLicensesCSV() {
+  if (!hasPermission('programs.export') && !hasPermission('clients.export') && !hasPermission('reports.export')) {
+    showToast(t('⚠️ لا تملك صلاحية تصدير بيانات التراخيص والبرامج.'), 'error');
+    return;
+  }
+  const canViewPhone = hasPermission('clients.view_sensitive');
   const dateStr = new Date().toISOString().split('T')[0];
   const allLicenses = [];
   clients.forEach(c => {
     const progs = c.programs || [];
+    const safePhone = canViewPhone ? (c.phone || '') : '********';
     if (progs.length > 0) {
       progs.forEach(p => {
         allLicenses.push({
           clientName: c.fullName || '',
           company: c.company || '',
           wilaya: c.wilaya || '',
-          phone: c.phone || '',
+          phone: safePhone,
           status: normalizeClientStatus(c.status),
           platform: p.platform || 'Desktop',
           type: p.type || 'تجاري',
@@ -388,7 +528,7 @@ export function exportLicensesCSV() {
             clientName: c.fullName || '',
             company: c.company || '',
             wilaya: c.wilaya || '',
-            phone: c.phone || '',
+            phone: safePhone,
             status: normalizeClientStatus(c.status),
             platform: plat,
             type: 'تجاري',
@@ -423,6 +563,10 @@ export function exportLicensesCSV() {
 }
 
 export function exportGeoReport() {
+  if (!hasPermission('reports.export')) {
+    showToast(t('⚠️ لا تملك صلاحية تصدير التقارير.'), 'error');
+    return;
+  }
   const dateStr = new Date().toISOString().split('T')[0];
   const wilayaCounts = {};
   clients.forEach(c => {
@@ -445,7 +589,7 @@ export function exportGeoReport() {
   csv += 'الولاية,إجمالي العملاء,مؤكد,غير مؤكد,البرامج المرخصة,المشاكل المفتوحة,متوسط صحة العملاء\n';
 
   Object.entries(wilayaCounts).sort((a,b) => b[1].total - a[1].total).forEach(([w, d]) => {
-    const avg = d.total ? Math.round(d.scoreSum / d.total) : 100;
+    const avg = d.total ? Math.round(d.scoreSum / d.total) : 0;
     csv += `"${w}",${d.total},${d.confirmed},${d.unconfirmed},${d.progs},${d.issues},${avg}\n`;
   });
 

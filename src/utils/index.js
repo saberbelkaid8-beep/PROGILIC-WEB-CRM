@@ -42,11 +42,39 @@ export function sBdg(s) {
   const cls = norm === 'مؤكد' ? 'bdg-g' : 'bdg-y';
   return `<span class="bdg ${cls}">${t(norm)}</span>`;
 }
-export function pBdg(p) { const m = { 'عاجل': 'bdg-r', 'عالية': 'bdg-o', 'متوسطة': 'bdg-y', 'منخفضة': 'bdg-g' }; return `<span class="bdg ${m[p] || 'bdg-gr'}">${t(p)}</span>` }
-export function isBdg(s) { const m = { 'مفتوح': 'bdg-r', 'قيد المعالجة': 'bdg-y', 'محلول': 'bdg-g', 'مغلق': 'bdg-gr' }; return `<span class="bdg ${m[s] || 'bdg-gr'}">${t(s)}</span>` }
+export function isOpenIssueStatus(status) {
+  const s = String(status || '').trim();
+  return s === 'مفتوح' || s === 'قيد المعالجة' || s === 'جديد';
+}
+
+export function isClosedIssueStatus(status) {
+  const s = String(status || '').trim();
+  return s === 'محلول' || s === 'مغلق';
+}
+
+export function normalizeIssuePriority(priority) {
+  const p = String(priority || '').trim();
+  if (p === 'عاجلة' || p === 'عاجل') return 'عاجل';
+  if (p === 'عالية' || p === 'متوسطة' || p === 'منخفضة') return p;
+  return 'متوسطة';
+}
+
+export function pBdg(p) {
+  const norm = normalizeIssuePriority(p);
+  const m = { 'عاجل': 'bdg-r', 'عالية': 'bdg-o', 'متوسطة': 'bdg-y', 'منخفضة': 'bdg-g' };
+  return `<span class="bdg ${m[norm] || 'bdg-gr'}">${t(p || norm)}</span>`;
+}
+export function isBdg(s) {
+  const m = { 'مفتوح': 'bdg-r', 'جديد': 'bdg-r', 'قيد المعالجة': 'bdg-y', 'محلول': 'bdg-g', 'مغلق': 'bdg-gr' };
+  return `<span class="bdg ${m[s] || 'bdg-gr'}">${t(s)}</span>`;
+}
 export function rBdg(s) { const m = { 'مقترح': 'bdg-b', 'قيد الدراسة': 'bdg-y', 'مخطط': 'bdg-o', 'منفذ': 'bdg-g', 'مرفوض': 'bdg-r' }; return `<span class="bdg ${m[s] || 'bdg-gr'}">${t(s)}</span>` }
 export function avCls(s) { return isConfirmedClientStatus(s) ? 'av-g' : 'av-y'; }
-export function pBorder(p) { const m = { 'عاجل': 'p-urgent', 'عالية': 'p-high', 'متوسطة': 'p-med', 'منخفضة': 'p-low' }; return m[p] || '' }
+export function pBorder(p) {
+  const norm = normalizeIssuePriority(p);
+  const m = { 'عاجل': 'p-urgent', 'عالية': 'p-high', 'متوسطة': 'p-med', 'منخفضة': 'p-low' };
+  return m[norm] || '';
+}
 export function srcCls(s) { const m = { 'نظام': 'src-sys', 'عميل': 'src-cl', 'سوء استخدام': 'src-usr', 'شبكة': 'src-net', 'غير محدد': 'src-uk' }; return m[s] || 'src-uk' }
 
 export function selOpts(arr, cur) { return arr.map(o => `<option value="${o}"${cur === o ? ' selected' : ''}>${t(o)}</option>`).join('') }
@@ -250,7 +278,7 @@ export function getClientOpenIssuesCount(c) {
   if (!c || typeof c !== 'object') return 0;
   const iss = Array.isArray(c.issues) ? c.issues : [];
   if (iss.length > 0 || c._subcollectionsLoaded) {
-    return iss.filter(i => i && (i.status === 'مفتوح' || i.status === 'قيد المعالجة' || i.status === 'جديد')).length;
+    return iss.filter(i => i && isOpenIssueStatus(i.status)).length;
   }
   return Number(c.openIssuesCount) || 0;
 }
@@ -328,6 +356,13 @@ export function applyFilters(list) {
 
 export function countAdvFil() { return [S.fWilaya, S.fCommune, S.fActivity, S.fActType, S.fProgram].filter(Boolean).length; }
 
-export function gv(id) { const el = document.getElementById(id); return el ? (el.value || '') : '' }
+export function gv(id) { 
+  const el = document.getElementById(id); 
+  if (!el) return '';
+  if (el.tagName === 'SELECT') {
+    return el.options?.[el.selectedIndex]?.value || el.value || el.querySelector('option:checked')?.value || el.querySelector('option[selected]')?.value || '';
+  }
+  return el.value || '';
+}
 export function gc2(id) { const el = document.getElementById(id); return el ? el.checked : false }
 export function gn(id, def = 0) { const el = document.getElementById(id); return el ? Number(el.value) || def : def }

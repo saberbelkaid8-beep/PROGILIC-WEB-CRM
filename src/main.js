@@ -74,9 +74,9 @@ import { createDefaultGerant } from './constants/index.js';
 
 import { onAuthStateChanged, verifyPasswordResetCode } from 'firebase/auth';
 import { auth } from './firebase/config.js';
-import { S, currentUser, setCurrentUser, setCurrentStaffUser, currentStaffUser, clients, getClients, setClients, subscribe, updateState, resetTenantSessionState } from './state/store.js';
+import { S, currentUser, setCurrentUser, setCurrentStaffUser, currentStaffUser, clients, getClients, setClients, subscribe, updateState, resetTenantSessionState, hasPermission } from './state/store.js';
 import { loadDataFromFirestore, stopRealtimeSync, stopClientDetailSync, startRealtimeSync, reconnectRealtimeSync, flushSyncQueue } from './business/storage.js';
-import { getStoredEmployeeSession, hasPermission } from './business/employeeService.js';
+import { getStoredEmployeeSession } from './business/employeeService.js';
 
 // Subscribe render-core's R function to state changes for automatic reactivity
 subscribe(R);
@@ -156,6 +156,9 @@ window.mergeDatabase = actions.mergeWithSessionAndUser;
     // Ctrl + K to focus search
     if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
       e.preventDefault();
+      if (!hasPermission('search.clients') && !hasPermission('search.global')) {
+        return;
+      }
       const searchInput = document.getElementById('search-input');
       if (searchInput) {
         searchInput.focus();
@@ -243,6 +246,9 @@ window.mergeDatabase = actions.mergeWithSessionAndUser;
         R();
       }
     } else {
+      if (urlParams.get('autostart') === '1') {
+        return;
+      }
       window.loginMode = 'login';
       setCurrentUser(null);
       setCurrentStaffUser(null);

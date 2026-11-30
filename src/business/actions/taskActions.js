@@ -16,6 +16,7 @@ import { gv, td } from '../../utils/index.js';
 import { showToast } from '../../utils/toast.js';
 import { showConfirm, showPrompt } from '../../utils/confirm.js';
 import { t } from '../../utils/i18n.js';
+import { normalizeDepartmentId } from '../employeeService.js';
 import { closeModal, openModal } from './uiActions.js';
 
 function resolveTenantUid() {
@@ -96,16 +97,29 @@ export async function saveTask(editId = null) {
   }
 
   const existing = eid ? (S.tasks || []).find(x => String(x.id) === eid) : null;
-  const staffId = (gv('ft_staff') || '').trim();
+  const canAssignTasks = hasPermission('tasks.assign');
+  let staffId = (gv('ft_staff') || '').trim();
+  if (!canAssignTasks) {
+    if (existing) {
+      staffId = existing.assignedStaffId || '';
+    } else if (staffId && String(staffId) !== String(currentStaffUser?.id || '')) {
+      showToast(t('⚠️ لا تملك صلاحية تعيين المهام لموظفين آخرين.'), 'error');
+      return;
+    }
+  }
   const staffObj = lookupStaff(staffId);
-  const staffName = staffObj ? (staffObj.fullName || staffObj.name) : (existing?.assignedStaffName || '');
+  const staffName = !canAssignTasks && existing
+    ? (existing.assignedStaffName || '')
+    : (staffObj ? (staffObj.fullName || staffObj.name) : (existing?.assignedStaffName || ''));
 
   const rawClientId = (gv('ft_client') || '').trim();
   const clientObj = lookupClient(rawClientId);
   const clientId = clientObj ? Number(clientObj.id) : (existing?.clientId ?? null);
   const clientName = clientObj ? (clientObj.fullName || '') : (existing?.clientName || '');
 
-  const department = (gv('ft_dept') || staffObj?.department || existing?.department || 'suivi').trim();
+  const department = (!canAssignTasks && existing)
+    ? normalizeDepartmentId(existing.department || 'suivi')
+    : normalizeDepartmentId((gv('ft_dept') || staffObj?.department || existing?.department || 'suivi').trim());
   const status = (gv('ft_st') || existing?.status || 'مفتوحة').trim();
   const priority = (gv('ft_prio') || existing?.priority || 'متوسطة').trim();
   const dueDate = (gv('ft_due') || td()).trim();
@@ -223,11 +237,20 @@ export async function delTask(taskId) {
   const uid = resolveTenantUid();
   if (!uid) return;
 
+  const existingTask = (S.tasks || []).find(x => String(x.id) === String(taskId));
   try {
     await deleteTaskForTenant(uid, String(taskId));
     updateState({
       tasks: (S.tasks || []).filter(x => String(x.id) !== String(taskId))
     });
+    logActivity(
+      existingTask?.clientId || null,
+      ActivityType.TASK_DELETED,
+      `حذف مهمة متابعة: ${existingTask?.title || String(taskId)}`,
+      `تم حذف مهمة المتابعة${existingTask?.clientName ? ` للعميل "${existingTask.clientName}"` : ''}.`,
+      'online-crm',
+      { clientName: existingTask?.clientName || 'عام', taskId: String(taskId), department: existingTask?.department || 'suivi' }
+    ).catch(console.warn);
     showToast(t('تم حذف المهمة من السحابة.'), 'success');
     R();
   } catch (err) {

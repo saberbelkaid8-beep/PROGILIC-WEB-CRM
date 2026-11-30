@@ -8,6 +8,7 @@ import { isConfirmedClientStatus, normalizeClientStatus } from './clientStatus.j
 
 const DAY_MS = 86400000;
 const DAY_NAMES_AR = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+const MONTH_NAMES_AR = ['جانفي', 'فيفري', 'مارس', 'أفريل', 'ماي', 'جوان', 'جويلية', 'أوت', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
 
 const IGNORED_ACTIVITY_PREFIXES = ['BACKUP_', 'DATA_', 'STAFF_'];
 
@@ -46,10 +47,11 @@ function stableAsciiSlug(str = '') {
   return `w_${(hash >>> 0).toString(16)}`;
 }
 
-export function buildWeeklyReportId(weekStartYmd, wilayaScope = 'all') {
-  const safeWeek = String(weekStartYmd || toLocalYmd(new Date())).replace(/[^0-9-]/g, '');
+export function buildWeeklyReportId(periodStartYmd, wilayaScope = 'all', periodType = 'weekly') {
+  const safePeriod = String(periodStartYmd || toLocalYmd(new Date())).replace(/[^0-9-]/g, '');
   const scopeSlug = stableAsciiSlug(wilayaScope);
-  return `week_${safeWeek}_${scopeSlug}`.slice(0, 128);
+  const prefix = periodType === 'monthly' ? 'month' : (periodType === 'yearly' ? 'year' : 'week');
+  return `${prefix}_${safePeriod}_${scopeSlug}`.slice(0, 128);
 }
 
 /**
@@ -85,8 +87,22 @@ export function getWeekBounds(weekOffset = 0, referenceDate = new Date()) {
     sundayCurrent.getDate() - 7,
     0, 0, 0, 0
   );
+  const prevWeekEnd = new Date(sundayCurrent.getTime() - 1);
 
   return {
+    periodType: 'weekly',
+    offset: safeOffset,
+    periodStart: sundayCurrent,
+    periodEnd: saturdayEnd,
+    periodEndExclusive: weekEndExclusive,
+    periodStartYmd: toLocalYmd(sundayCurrent),
+    periodEndYmd: toLocalYmd(saturdayEnd),
+    prevPeriodStart: prevWeekStart,
+    prevPeriodEnd: prevWeekEnd,
+    prevPeriodEndExclusive: sundayCurrent,
+    prevPeriodStartYmd: toLocalYmd(prevWeekStart),
+    prevPeriodEndYmd: toLocalYmd(prevWeekEnd),
+    // Aliases for backwards compatibility with tests expecting week* properties
     weekOffset: safeOffset,
     weekStart: sundayCurrent,
     weekEnd: saturdayEnd,
@@ -94,9 +110,105 @@ export function getWeekBounds(weekOffset = 0, referenceDate = new Date()) {
     weekStartYmd: toLocalYmd(sundayCurrent),
     weekEndYmd: toLocalYmd(saturdayEnd),
     prevWeekStart,
+    prevWeekEnd,
     prevWeekEndExclusive: sundayCurrent,
-    prevWeekStartYmd: toLocalYmd(prevWeekStart)
+    prevWeekStartYmd: toLocalYmd(prevWeekStart),
+    prevWeekEndYmd: toLocalYmd(prevWeekEnd)
   };
+}
+
+/**
+ * Computes 1st of month 00:00:00 -> last day 23:59:59.999 local bounds for monthOffset
+ * (0 = current month, -1 = last month, -2 = 2 months ago, etc.)
+ */
+export function getMonthBounds(monthOffset = 0, referenceDate = new Date()) {
+  const ref = referenceDate instanceof Date && !Number.isNaN(referenceDate.getTime())
+    ? referenceDate
+    : new Date();
+  const safeOffset = Number.isFinite(Number(monthOffset)) ? Math.trunc(Number(monthOffset)) : 0;
+  const monthStart = new Date(ref.getFullYear(), ref.getMonth() + safeOffset, 1, 0, 0, 0, 0);
+  const monthEndExclusive = new Date(monthStart.getFullYear(), monthStart.getMonth() + 1, 1, 0, 0, 0, 0);
+  const monthEnd = new Date(monthEndExclusive.getTime() - 1);
+  const prevMonthStart = new Date(monthStart.getFullYear(), monthStart.getMonth() - 1, 1, 0, 0, 0, 0);
+  const prevMonthEnd = new Date(monthStart.getTime() - 1);
+
+  return {
+    periodType: 'monthly',
+    offset: safeOffset,
+    periodStart: monthStart,
+    periodEnd: monthEnd,
+    periodEndExclusive: monthEndExclusive,
+    periodStartYmd: toLocalYmd(monthStart),
+    periodEndYmd: toLocalYmd(monthEnd),
+    prevPeriodStart: prevMonthStart,
+    prevPeriodEnd: prevMonthEnd,
+    prevPeriodEndExclusive: monthStart,
+    prevPeriodStartYmd: toLocalYmd(prevMonthStart),
+    prevPeriodEndYmd: toLocalYmd(prevMonthEnd),
+    weekOffset: safeOffset,
+    weekStart: monthStart,
+    weekEnd: monthEnd,
+    weekEndExclusive: monthEndExclusive,
+    weekStartYmd: toLocalYmd(monthStart),
+    weekEndYmd: toLocalYmd(monthEnd),
+    prevWeekStart: prevMonthStart,
+    prevWeekEnd: prevMonthEnd,
+    prevWeekEndExclusive: monthStart,
+    prevWeekStartYmd: toLocalYmd(prevMonthStart),
+    prevWeekEndYmd: toLocalYmd(prevMonthEnd)
+  };
+}
+
+/**
+ * Computes Jan 1 00:00:00 -> Dec 31 23:59:59.999 local bounds for yearOffset
+ * (0 = current year, -1 = last year, -2 = 2 years ago, etc.)
+ */
+export function getYearBounds(yearOffset = 0, referenceDate = new Date()) {
+  const ref = referenceDate instanceof Date && !Number.isNaN(referenceDate.getTime())
+    ? referenceDate
+    : new Date();
+  const safeOffset = Number.isFinite(Number(yearOffset)) ? Math.trunc(Number(yearOffset)) : 0;
+  const targetYear = ref.getFullYear() + safeOffset;
+  const yearStart = new Date(targetYear, 0, 1, 0, 0, 0, 0);
+  const yearEndExclusive = new Date(targetYear + 1, 0, 1, 0, 0, 0, 0);
+  const yearEnd = new Date(yearEndExclusive.getTime() - 1);
+  const prevYearStart = new Date(targetYear - 1, 0, 1, 0, 0, 0, 0);
+  const prevYearEnd = new Date(yearStart.getTime() - 1);
+
+  return {
+    periodType: 'yearly',
+    offset: safeOffset,
+    periodStart: yearStart,
+    periodEnd: yearEnd,
+    periodEndExclusive: yearEndExclusive,
+    periodStartYmd: toLocalYmd(yearStart),
+    periodEndYmd: toLocalYmd(yearEnd),
+    prevPeriodStart: prevYearStart,
+    prevPeriodEnd: prevYearEnd,
+    prevPeriodEndExclusive: yearStart,
+    prevPeriodStartYmd: toLocalYmd(prevYearStart),
+    prevPeriodEndYmd: toLocalYmd(prevYearEnd),
+    weekOffset: safeOffset,
+    weekStart: yearStart,
+    weekEnd: yearEnd,
+    weekEndExclusive: yearEndExclusive,
+    weekStartYmd: toLocalYmd(yearStart),
+    weekEndYmd: toLocalYmd(yearEnd),
+    prevWeekStart: prevYearStart,
+    prevWeekEnd: prevYearEnd,
+    prevWeekEndExclusive: yearStart,
+    prevWeekStartYmd: toLocalYmd(prevYearStart),
+    prevWeekEndYmd: toLocalYmd(prevYearEnd)
+  };
+}
+
+/**
+ * Unified Period Bounds getter for weekly, monthly, and yearly
+ */
+export function getPeriodBounds(periodType = 'weekly', offset = 0, referenceDate = new Date()) {
+  if (periodType === 'monthly') return getMonthBounds(offset, referenceDate);
+  if (periodType === 'yearly') return getYearBounds(offset, referenceDate);
+  return getWeekBounds(offset, referenceDate);
 }
 
 function isIgnoredActivity(type = '') {
@@ -216,7 +328,8 @@ function aggregateWindow({
   activities,
   tasks,
   startMs,
-  endExclusiveMs
+  endExclusiveMs,
+  periodType = 'weekly'
 }) {
   const seenKeys = new Set();
   const activeClientIds = new Set();
@@ -224,21 +337,75 @@ function aggregateWindow({
   const staffAgg = new Map();
   const wilayaAgg = new Map();
 
-  const days = Array.from({ length: 7 }, (_, dayIndex) => {
-    const dt = new Date(startMs + dayIndex * DAY_MS);
-    return {
-      dayIndex,
-      dateYmd: toLocalYmd(dt),
-      dayNameAr: DAY_NAMES_AR[dt.getDay()],
-      total: 0,
-      contacts: 0,
-      programs: 0,
-      issuesOpened: 0,
-      issuesResolved: 0,
-      requirements: 0,
-      clients: 0
-    };
-  });
+  let days = [];
+  if (periodType === 'monthly') {
+    const sDate = new Date(startMs);
+    const lastDayOfMonth = new Date(sDate.getFullYear(), sDate.getMonth() + 1, 0).getDate();
+    const weekIntervals = [
+      { startDay: 1, endDay: 7, label: 'الأسبوع 1', sublabel: '1 - 7' },
+      { startDay: 8, endDay: 14, label: 'الأسبوع 2', sublabel: '8 - 14' },
+      { startDay: 15, endDay: 21, label: 'الأسبوع 3', sublabel: '15 - 21' },
+      { startDay: 22, endDay: 28, label: 'الأسبوع 4', sublabel: '22 - 28' }
+    ];
+    if (lastDayOfMonth > 28) {
+      weekIntervals.push({ startDay: 29, endDay: lastDayOfMonth, label: 'الأسبوع 5', sublabel: `29 - ${lastDayOfMonth}` });
+    }
+    days = weekIntervals.map((intv, idx) => {
+      const dt = new Date(sDate.getFullYear(), sDate.getMonth(), intv.startDay, 12, 0, 0);
+      return {
+        dayIndex: idx,
+        dateYmd: toLocalYmd(dt),
+        dayNameAr: intv.label,
+        label: intv.label,
+        sublabel: intv.sublabel,
+        total: 0,
+        contacts: 0,
+        programs: 0,
+        issuesOpened: 0,
+        issuesResolved: 0,
+        requirements: 0,
+        clients: 0
+      };
+    });
+  } else if (periodType === 'yearly') {
+    const sDate = new Date(startMs);
+    days = Array.from({ length: 12 }, (_, monthIndex) => {
+      const dt = new Date(sDate.getFullYear(), monthIndex, 1, 12, 0, 0);
+      const name = MONTH_NAMES_AR[monthIndex];
+      return {
+        dayIndex: monthIndex,
+        dateYmd: toLocalYmd(dt),
+        dayNameAr: name,
+        label: name,
+        sublabel: String(monthIndex + 1).padStart(2, '0'),
+        total: 0,
+        contacts: 0,
+        programs: 0,
+        issuesOpened: 0,
+        issuesResolved: 0,
+        requirements: 0,
+        clients: 0
+      };
+    });
+  } else {
+    days = Array.from({ length: 7 }, (_, dayIndex) => {
+      const dt = new Date(startMs + dayIndex * DAY_MS);
+      return {
+        dayIndex,
+        dateYmd: toLocalYmd(dt),
+        dayNameAr: DAY_NAMES_AR[dt.getDay()],
+        label: DAY_NAMES_AR[dt.getDay()],
+        sublabel: toLocalYmd(dt).slice(5),
+        total: 0,
+        contacts: 0,
+        programs: 0,
+        issuesOpened: 0,
+        issuesResolved: 0,
+        requirements: 0,
+        clients: 0
+      };
+    });
+  }
 
   const counters = {
     totalEvents: 0,
@@ -301,7 +468,17 @@ function aggregateWindow({
     else if (bucket === 'issuesResolved') counters.issuesResolvedCount++;
     else if (bucket === 'requirements') counters.requirementsCount++;
 
-    const dayIdx = Math.min(6, Math.max(0, Math.floor((dtMs - startMs) / DAY_MS)));
+    let dayIdx = 0;
+    if (periodType === 'monthly') {
+      const dayNum = new Date(dtMs).getDate();
+      const calcIdx = dayNum <= 7 ? 0 : dayNum <= 14 ? 1 : dayNum <= 21 ? 2 : dayNum <= 28 ? 3 : 4;
+      dayIdx = Math.min(days.length - 1, Math.max(0, calcIdx));
+    } else if (periodType === 'yearly') {
+      dayIdx = Math.min(11, Math.max(0, new Date(dtMs).getMonth()));
+    } else {
+      dayIdx = Math.min(6, Math.max(0, Math.floor((dtMs - startMs) / DAY_MS)));
+    }
+
     const dayEntry = days[dayIdx];
     if (dayEntry) {
       dayEntry.total++;
@@ -410,11 +587,12 @@ function aggregateWindow({
 
     (c.programs || []).forEach(p => {
       if (!p) return;
-      const dtMs = parseDateMs(p.startDate, p.id);
+      const dtMs = parseDateMs(p.startDate || p.purchaseDate || p.createdAt || p.date, p.id);
       const ymd = dtMs !== null ? toLocalYmd(new Date(dtMs)) : '';
-      if (hasMatchingLiveActivity(cid, 'programs', ymd, p.programName)) return;
+      const pName = p.programName || p.name || '';
+      if (hasMatchingLiveActivity(cid, 'programs', ymd, pName)) return;
       recordEvent({
-        key: `prog:${cid}:${p.id || p.programName}`,
+        key: `prog:${cid}:${p.id || pName}`,
         bucket: 'programs',
         dtMs,
         clientId: cid,
@@ -423,13 +601,13 @@ function aggregateWindow({
       });
     });
 
-    (c.contactHistory || []).forEach(h => {
+    (c.contactHistory || c.contacts || []).forEach(h => {
       if (!h) return;
-      const dtMs = parseDateMs(h.date, h.id);
+      const dtMs = parseDateMs(h.date || h.createdAt || h.timestamp, h.id);
       const ymd = dtMs !== null ? toLocalYmd(new Date(dtMs)) : '';
-      if (hasMatchingLiveActivity(cid, 'contacts', ymd, h.note)) return;
+      if (hasMatchingLiveActivity(cid, 'contacts', ymd, h.note || h.type)) return;
       recordEvent({
-        key: `contact:${cid}:${h.id || h.date}`,
+        key: `contact:${cid}:${h.id || h.date || ymd}`,
         bucket: 'contacts',
         dtMs,
         clientId: cid,
@@ -439,7 +617,7 @@ function aggregateWindow({
 
     (c.issues || []).forEach(iss => {
       if (!iss) return;
-      const openMs = parseDateMs(iss.date, iss.id);
+      const openMs = parseDateMs(iss.date || iss.createdAt, iss.id);
       const openYmd = openMs !== null ? toLocalYmd(new Date(openMs)) : '';
       if (!hasMatchingLiveActivity(cid, 'issuesOpened', openYmd, iss.title)) {
         recordEvent({
@@ -450,10 +628,11 @@ function aggregateWindow({
           clientName: c.fullName
         });
       }
-      if (iss.status === 'محلول' || iss.status === 'مغلق') {
-        const resMs = parseDateMs(iss.resolvedDate || iss.date, iss.id);
+      const isResolved = iss.status === 'محلول' || iss.status === 'محلولة' || iss.status === 'مغلق' || iss.status === 'مغلقة' || iss.status === 'resolved' || iss.status === 'closed';
+      if (isResolved) {
+        const resMs = parseDateMs(iss.resolvedDate || iss.date || iss.createdAt, iss.id);
         const resYmd = resMs !== null ? toLocalYmd(new Date(resMs)) : '';
-        if (iss.resolvedDate && !hasMatchingLiveActivity(cid, 'issuesResolved', resYmd, iss.title)) {
+        if ((iss.resolvedDate || iss.date || iss.createdAt) && !hasMatchingLiveActivity(cid, 'issuesResolved', resYmd, iss.title)) {
           recordEvent({
             key: `issue_resolved:${cid}:${iss.id || iss.title}`,
             bucket: 'issuesResolved',
@@ -514,6 +693,7 @@ function aggregateWindow({
     .map(c => ({
       clientId: c.clientId,
       fullName: c.fullName,
+      clientName: c.fullName,
       company: c.company,
       wilaya: c.wilaya,
       status: c.status,
@@ -547,16 +727,26 @@ function aggregateWindow({
   };
 }
 
-function buildWeeklyHighlights(curr, prev, bounds) {
+function buildWeeklyHighlights(curr, prev, bounds, periodType = 'weekly') {
   const highlights = [];
+  const periodLabel = periodType === 'monthly' ? 'الشهر' : (periodType === 'yearly' ? 'السنة' : 'الأسبوع');
+  const prevPeriodLabel = periodType === 'monthly' ? 'الشهر السابق' : (periodType === 'yearly' ? 'السنة السابقة' : 'الأسبوع السابق');
+
   if (curr.totalEvents === 0) {
-    highlights.push(`لا توجد أنشطة مسجلة للعملاء خلال الفترة من ${bounds.weekStartYmd} إلى ${bounds.weekEndYmd}.`);
+    const rangeText = bounds.periodStartYmd ? `${bounds.periodStartYmd} إلى ${bounds.periodEndYmd}` : `${bounds.weekStartYmd} إلى ${bounds.weekEndYmd}`;
+    highlights.push(`لا توجد أنشطة مسجلة للعملاء خلال ${periodLabel} (${rangeText}).`);
     return highlights;
   }
 
-  const busiestDay = curr.dailyBreakdown.reduce((best, d) => (d.total > (best?.total || 0) ? d : best), null);
-  if (busiestDay && busiestDay.total > 0) {
-    highlights.push(`ذروة النشاط الأسبوعي كانت يوم ${busiestDay.dayNameAr} (${busiestDay.dateYmd}) بإجمالي ${busiestDay.total} نشاطًا.`);
+  const busiest = curr.dailyBreakdown.reduce((best, d) => (d.total > (best?.total || 0) ? d : best), null);
+  if (busiest && busiest.total > 0) {
+    if (periodType === 'monthly') {
+      highlights.push(`ذروة النشاط الشهري كانت خلال ${busiest.label || busiest.dayNameAr} (${busiest.sublabel || busiest.dateYmd}) بإجمالي ${busiest.total} نشاطًا.`);
+    } else if (periodType === 'yearly') {
+      highlights.push(`أعلى شهور السنة نشاطاً كان شهر ${busiest.label || busiest.dayNameAr} بإجمالي ${busiest.total} نشاطًا.`);
+    } else {
+      highlights.push(`ذروة النشاط الأسبوعي كانت يوم ${busiest.label || busiest.dayNameAr} (${busiest.dateYmd}) بإجمالي ${busiest.total} نشاطًا.`);
+    }
   }
 
   if (curr.topClients.length > 0) {
@@ -569,7 +759,7 @@ function buildWeeklyHighlights(curr, prev, bounds) {
   }
 
   if (curr.issuesOpenedCount > 0 || curr.issuesResolvedCount > 0) {
-    highlights.push(`الدعم الفني: ${curr.issuesOpenedCount} تذكرة مفتوحة خلال الأسبوع مقابل حل ${curr.issuesResolvedCount} تذكرة.`);
+    highlights.push(`الدعم الفني: ${curr.issuesOpenedCount} تذكرة مفتوحة خلال ${periodLabel} مقابل حل ${curr.issuesResolvedCount} تذكرة.`);
   }
 
   if (curr.contactsCount > 0) {
@@ -580,11 +770,11 @@ function buildWeeklyHighlights(curr, prev, bounds) {
     const diff = curr.totalEvents - prev.totalEvents;
     const pct = Math.round((diff / prev.totalEvents) * 100);
     if (diff > 0) {
-      highlights.push(`ارتفاع حجم النشاط بنسبة +${pct}% مقارنة بالأسبوع السابق (${prev.totalEvents} نشاطًا).`);
+      highlights.push(`ارتفاع حجم النشاط بنسبة +${pct}% مقارنة بـ ${prevPeriodLabel} (${prev.totalEvents} نشاطًا).`);
     } else if (diff < 0) {
-      highlights.push(`تراجع حجم النشاط بنسبة ${pct}% مقارنة بالأسبوع السابق (${prev.totalEvents} نشاطًا).`);
+      highlights.push(`تراجع حجم النشاط بنسبة ${pct}% مقارنة بـ ${prevPeriodLabel} (${prev.totalEvents} نشاطًا).`);
     } else {
-      highlights.push(`استقرار النشاط عند نفس مستوى الأسبوع السابق (${prev.totalEvents} نشاطًا).`);
+      highlights.push(`استقرار النشاط عند نفس مستوى ${prevPeriodLabel} (${prev.totalEvents} نشاطًا).`);
     }
   }
 
@@ -592,19 +782,23 @@ function buildWeeklyHighlights(curr, prev, bounds) {
 }
 
 /**
- * Main Weekly Report Builder
+ * Main Client Activity Summary Report Builder (Weekly, Monthly, Yearly)
  */
 export function buildWeeklyClientReport({
   clients = [],
   activities = [],
   tasks = [],
+  periodType = 'weekly',
   weekOffset = 0,
+  offset = null,
   referenceDate = new Date(),
   wilaya = 'all',
   source = 'firestore',
   generatedBy = ''
 } = {}) {
-  const bounds = getWeekBounds(weekOffset, referenceDate);
+  const safePeriodType = (periodType === 'monthly' || periodType === 'yearly') ? periodType : 'weekly';
+  const effectiveOffset = offset !== null && offset !== undefined ? Number(offset) || 0 : (Number(weekOffset) || 0);
+  const bounds = getPeriodBounds(safePeriodType, effectiveOffset, referenceDate);
   const wilayaScope = wilaya && wilaya !== 'all' ? String(wilaya).trim() : 'all';
 
   const safeClients = (Array.isArray(clients) ? clients : []).filter(Boolean);
@@ -627,8 +821,9 @@ export function buildWeeklyClientReport({
     wilayaScope,
     activities,
     tasks,
-    startMs: bounds.weekStart.getTime(),
-    endExclusiveMs: bounds.weekEndExclusive.getTime()
+    startMs: bounds.periodStart.getTime(),
+    endExclusiveMs: bounds.periodEndExclusive.getTime(),
+    periodType: safePeriodType
   });
 
   const previousWindow = aggregateWindow({
@@ -638,8 +833,9 @@ export function buildWeeklyClientReport({
     wilayaScope,
     activities,
     tasks,
-    startMs: bounds.prevWeekStart.getTime(),
-    endExclusiveMs: bounds.prevWeekEndExclusive.getTime()
+    startMs: bounds.prevPeriodStart.getTime(),
+    endExclusiveMs: bounds.prevPeriodEndExclusive.getTime(),
+    periodType: safePeriodType
   });
 
   const summary = {
@@ -661,10 +857,14 @@ export function buildWeeklyClientReport({
   };
 
   return {
-    id: buildWeeklyReportId(bounds.weekStartYmd, wilayaScope),
-    weekOffset: bounds.weekOffset,
-    weekStart: bounds.weekStartYmd,
-    weekEnd: bounds.weekEndYmd,
+    id: buildWeeklyReportId(bounds.periodStartYmd, wilayaScope, safePeriodType),
+    periodType: safePeriodType,
+    weekOffset: bounds.offset,
+    offset: bounds.offset,
+    weekStart: bounds.periodStartYmd,
+    weekEnd: bounds.periodEndYmd,
+    periodStart: bounds.periodStartYmd,
+    periodEnd: bounds.periodEndYmd,
     wilayaScope,
     source,
     generatedAt: new Date().toISOString(),
@@ -674,7 +874,7 @@ export function buildWeeklyClientReport({
     topClients: currentWindow.topClients,
     staffBreakdown: currentWindow.staffBreakdown,
     wilayaBreakdown: currentWindow.wilayaBreakdown,
-    highlights: buildWeeklyHighlights(currentWindow, previousWindow, bounds)
+    highlights: buildWeeklyHighlights(currentWindow, previousWindow, bounds, safePeriodType)
   };
 }
 
@@ -682,6 +882,7 @@ export function getWeeklyReportFingerprint(report) {
   if (!report || typeof report !== 'object') return '';
   return JSON.stringify({
     id: report.id || '',
+    periodType: report.periodType || 'weekly',
     weekStart: report.weekStart || '',
     weekEnd: report.weekEnd || '',
     wilayaScope: report.wilayaScope || 'all',
@@ -698,17 +899,21 @@ export function formatWeeklyReportMarkdown(report, lang = 'ar') {
   const scopeLabel = report.wilayaScope === 'all'
     ? (lang === 'fr' ? 'Toutes les wilayas' : lang === 'en' ? 'All wilayas' : 'كل الولايات')
     : report.wilayaScope;
+  const pType = report.periodType || 'weekly';
 
   if (lang === 'fr') {
+    const reportTitleFr = pType === 'monthly'
+      ? `Rapport mensuel d'activité clients — PROGILIC CRM`
+      : (pType === 'yearly' ? `Rapport annuel d'activité clients — PROGILIC CRM` : `Rapport hebdomadaire d'activité clients — PROGILIC CRM`);
     const lines = [
-      `# Rapport hebdomadaire d'activité clients — PROGILIC CRM`,
+      `# ${reportTitleFr}`,
       `- Période : ${report.weekStart} → ${report.weekEnd}`,
       `- Portée : ${scopeLabel}`,
       `- Source : Firestore (${report.generatedAt?.slice(0, 10) || ''})`,
       ``,
       `## Indicateurs clés`,
       `- Clients actifs : ${s.activeClientsCount ?? 0}`,
-      `- Total d'activités : ${s.totalEvents ?? 0} (semaine préc. : ${s.previousTotalEvents ?? 0})`,
+      `- Total d'activités : ${s.totalEvents ?? 0} (période préc. : ${s.previousTotalEvents ?? 0})`,
       `- Nouveaux clients : ${s.newClientsCount ?? 0}`,
       `- Appels et suivis : ${s.contactsCount ?? 0}`,
       `- Logiciels ajoutés : ${s.programsAddedCount ?? 0} (${s.devicesAddedCount ?? 0} appareils)`,
@@ -728,15 +933,18 @@ export function formatWeeklyReportMarkdown(report, lang = 'ar') {
   }
 
   if (lang === 'en') {
+    const reportTitleEn = pType === 'monthly'
+      ? `Monthly Client Activity Summary Report — PROGILIC CRM`
+      : (pType === 'yearly' ? `Yearly Client Activity Summary Report — PROGILIC CRM` : `Weekly Client Activity Summary Report — PROGILIC CRM`);
     const lines = [
-      `# Weekly Client Activity Summary Report — PROGILIC CRM`,
+      `# ${reportTitleEn}`,
       `- Period: ${report.weekStart} → ${report.weekEnd}`,
       `- Scope: ${scopeLabel}`,
       `- Source: Firestore (${report.generatedAt?.slice(0, 10) || ''})`,
       ``,
       `## Key Metrics`,
       `- Active Clients: ${s.activeClientsCount ?? 0}`,
-      `- Total Activities: ${s.totalEvents ?? 0} (prev. week: ${s.previousTotalEvents ?? 0})`,
+      `- Total Activities: ${s.totalEvents ?? 0} (prev. period: ${s.previousTotalEvents ?? 0})`,
       `- New Clients: ${s.newClientsCount ?? 0}`,
       `- Calls & Follow-ups: ${s.contactsCount ?? 0}`,
       `- Licenses Added: ${s.programsAddedCount ?? 0} (${s.devicesAddedCount ?? 0} devices)`,
@@ -746,7 +954,7 @@ export function formatWeeklyReportMarkdown(report, lang = 'ar') {
       `## Most Active Clients`
     ];
     if ((report.topClients || []).length === 0) {
-      lines.push(`- No client activity recorded for this week.`);
+      lines.push(`- No client activity recorded for this period.`);
     } else {
       report.topClients.forEach((c, idx) => {
         lines.push(`${idx + 1}. ${c.fullName} (${c.wilaya || '—'}) — ${c.totalEvents} activity(ies) · ${c.contacts} call(s) · ${c.programs} program(s) · ${c.issuesOpened}/${c.issuesResolved} tickets`);
@@ -755,15 +963,18 @@ export function formatWeeklyReportMarkdown(report, lang = 'ar') {
     return lines.join('\n');
   }
 
+  const reportTitleAr = pType === 'monthly'
+    ? `التقرير الشهري الملخص لنشاط العملاء — PROGILIC CRM`
+    : (pType === 'yearly' ? `التقرير السنوي الملخص لنشاط العملاء — PROGILIC CRM` : `التقرير الأسبوعي الملخص لنشاط العملاء — PROGILIC CRM`);
   const lines = [
-    `# التقرير الأسبوعي الملخص لنشاط العملاء — PROGILIC CRM`,
+    `# ${reportTitleAr}`,
     `- الفترة: ${report.weekStart} → ${report.weekEnd}`,
     `- النطاق الجغرافي: ${scopeLabel}`,
     `- المصدر: قاعدة بيانات Firestore (${report.generatedAt?.slice(0, 10) || ''})`,
     ``,
-    `## المؤشرات الرئيسية للأسبوع`,
+    `## المؤشرات الرئيسية للفترة`,
     `- العملاء النشطون: ${s.activeClientsCount ?? 0}`,
-    `- إجمالي الأنشطة المسجلة: ${s.totalEvents ?? 0} (الأسبوع السابق: ${s.previousTotalEvents ?? 0})`,
+    `- إجمالي الأنشطة المسجلة: ${s.totalEvents ?? 0} (الفترة السابقة: ${s.previousTotalEvents ?? 0})`,
     `- عملاء جدد: ${s.newClientsCount ?? 0}`,
     `- مكالمات ومتابعات: ${s.contactsCount ?? 0}`,
     `- برامج مضافة: ${s.programsAddedCount ?? 0} (${s.devicesAddedCount ?? 0} جهاز مرخص) · ترقيات إصدار: ${s.versionUpdatesCount ?? 0}`,
@@ -778,7 +989,7 @@ export function formatWeeklyReportMarkdown(report, lang = 'ar') {
     lines.push(``);
   }
 
-  lines.push(`## أبرز العملاء تفاعلاً خلال الأسبوع`);
+  lines.push(`## أبرز العملاء تفاعلاً خلال الفترة`);
   if ((report.topClients || []).length === 0) {
     lines.push(`- لا توجد أنشطة عملاء مسجلة خلال هذه الفترة.`);
   } else {
@@ -793,8 +1004,13 @@ export function formatWeeklyReportMarkdown(report, lang = 'ar') {
 export function formatWeeklyReportCSV(report) {
   if (!report) return '';
   const s = report.summary || {};
+  const pType = report.periodType || 'weekly';
+  const reportTitleAr = pType === 'monthly'
+    ? `التقرير الشهري لنشاط العملاء — PROGILIC CRM`
+    : (pType === 'yearly' ? `التقرير السنوي لنشاط العملاء — PROGILIC CRM` : `التقرير الأسبوعي لنشاط العملاء — PROGILIC CRM`);
+
   let csv = '\uFEFF';
-  csv += `التقرير الأسبوعي لنشاط العملاء — PROGILIC CRM\n`;
+  csv += `${reportTitleAr}\n`;
   csv += `من,${report.weekStart},إلى,${report.weekEnd}\n`;
   csv += `النطاق,${report.wilayaScope === 'all' ? 'كل الولايات' : report.wilayaScope},المصدر,${report.source || 'firestore'}\n`;
   csv += `العملاء النشطون,${s.activeClientsCount ?? 0},إجمالي الأنشطة,${s.totalEvents ?? 0},المكالمات,${s.contactsCount ?? 0},البرامج المضافة,${s.programsAddedCount ?? 0},الأجهزة,${s.devicesAddedCount ?? 0},تذاكر مفتوحة,${s.issuesOpenedCount ?? 0},تذاكر محلولة,${s.issuesResolvedCount ?? 0}\n\n`;

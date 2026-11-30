@@ -2,7 +2,7 @@
  * Action Dispatcher - Translates AI Intents into CRM execution steps.
  */
 
-import { S, clients } from '../../state/store.js';
+import { S, clients, hasPermission, isGerant } from '../../state/store.js';
 import { R } from '../../presentation/render-core.js';
 import { openModal, closeModal, setDbFilter, setView, selClient, delClient } from '../actions.js';
 import { logActivity, ActivityType } from '../timelineService.js';
@@ -49,9 +49,38 @@ export async function dispatchAiAction(aiResult, rawPrompt = '') {
     };
   }
 
+  // Enforce AI action execution permission
+  if (!hasPermission('ai.execute_actions')) {
+    return {
+      success: false,
+      message: localizedMessage(
+        '⚠️ لا تملك صلاحية تنفيذ أوامر المساعد الذكي تلقائياً على النظام.',
+        'Vous n’avez pas l’autorisation d’exécuter des actions automatiques de l’assistant.',
+        'You do not have permission to execute automatic AI assistant actions.'
+      )
+    };
+  }
+
   switch (intent) {
     case 'NAVIGATE': {
       const target = extractedData.targetPage || 'dashboard';
+      const canNavigate = target === 'dashboard'
+        ? (hasPermission('dashboard.view') || hasPermission('reports.view') || hasPermission('reports.weekly'))
+        : target === 'timeline' || target === 'global-timeline'
+          ? hasPermission('timeline.view')
+          : target === 'tasks'
+            ? hasPermission('tasks.view')
+            : target === 'backlog'
+              ? hasPermission('backlog.view')
+              : target === 'employees'
+                ? (isGerant() || hasPermission('users.view') || hasPermission('departments.view') || hasPermission('permissions.view'))
+                : hasPermission('clients.view');
+      if (!canNavigate) {
+        return {
+          success: false,
+          message: localizedMessage('⚠️ لا تملك صلاحية فتح هذه الصفحة.', 'Autorisation refusée pour cette page.', 'Permission denied for this page.')
+        };
+      }
       setView(target);
       const destination = target === 'dashboard'
         ? localizedMessage('لوحة التحكم', 'le tableau de bord', 'the dashboard')
@@ -64,6 +93,12 @@ export async function dispatchAiAction(aiResult, rawPrompt = '') {
     }
 
     case 'SEARCH_CLIENTS': {
+      if (!hasPermission('clients.view')) {
+        return {
+          success: false,
+          message: localizedMessage('⚠️ لا تملك صلاحية استعراض أو البحث في العملاء.', 'Autorisation refusée pour consulter les clients.', 'Permission denied to search clients.')
+        };
+      }
       const query = extractedData.query || '';
       setDbFilter('dbSearchQuery', query);
       setView('list');
@@ -83,6 +118,12 @@ export async function dispatchAiAction(aiResult, rawPrompt = '') {
     }
 
     case 'OPEN_CLIENT_DETAILS': {
+      if (!hasPermission('clients.view')) {
+        return {
+          success: false,
+          message: localizedMessage('⚠️ لا تملك صلاحية عرض ملفات العملاء.', 'Autorisation refusée pour ouvrir la fiche client.', 'Permission denied to open client details.')
+        };
+      }
       let targetClient = null;
       if (extractedData.clientId) {
         targetClient = clients.find(c => String(c.id) === String(extractedData.clientId));
@@ -128,6 +169,12 @@ export async function dispatchAiAction(aiResult, rawPrompt = '') {
     }
 
     case 'CREATE_CLIENT': {
+      if (!hasPermission('clients.create') && !hasPermission('canAddClients')) {
+        return {
+          success: false,
+          message: localizedMessage('⚠️ لا تملك صلاحية إضافة عملاء جدد.', 'Autorisation refusée pour créer un client.', 'Permission denied to create clients.')
+        };
+      }
       const duplicates = checkForDuplicates(extractedData);
       
       // Auto fill form draft in S.formDraft
@@ -160,6 +207,12 @@ export async function dispatchAiAction(aiResult, rawPrompt = '') {
     }
 
     case 'UPDATE_CLIENT': {
+      if (!hasPermission('clients.edit') && !hasPermission('canEditClients')) {
+        return {
+          success: false,
+          message: localizedMessage('⚠️ لا تملك صلاحية تعديل بيانات العملاء.', 'Autorisation refusée pour modifier un client.', 'Permission denied to update clients.')
+        };
+      }
       const c = clients.find(x => String(x.id) === String(S.selId || extractedData.clientId));
       if (!c) {
         return {
@@ -196,6 +249,12 @@ export async function dispatchAiAction(aiResult, rawPrompt = '') {
     }
 
     case 'ADD_ISSUE': {
+      if (!hasPermission('issues.create')) {
+        return {
+          success: false,
+          message: localizedMessage('⚠️ لا تملك صلاحية تسجيل تذاكر ومشاكل جديدة.', 'Autorisation refusée pour créer un ticket.', 'Permission denied to create issues.')
+        };
+      }
       const c = clients.find(x => String(x.id) === String(S.selId || extractedData.clientId));
       if (!c) {
         return {
@@ -228,6 +287,12 @@ export async function dispatchAiAction(aiResult, rawPrompt = '') {
     }
 
     case 'DELETE_CLIENT': {
+      if (!hasPermission('clients.delete') && !hasPermission('canDeleteClients')) {
+        return {
+          success: false,
+          message: localizedMessage('⚠️ لا تملك صلاحية حذف العملاء نهائياً.', 'Autorisation refusée pour supprimer un client.', 'Permission denied to delete clients.')
+        };
+      }
       const c = clients.find(x => String(x.id) === String(S.selId || extractedData.clientId));
       if (!c) {
         return {

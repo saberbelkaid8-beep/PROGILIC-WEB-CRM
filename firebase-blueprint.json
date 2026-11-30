@@ -308,6 +308,7 @@
         "weekStart": { "type": "string", "maxLength": 20 },
         "weekEnd": { "type": "string", "maxLength": 20 },
         "weekOffset": { "type": "number" },
+        "periodType": { "type": "string", "enum": ["weekly", "monthly", "yearly"] },
         "wilayaScope": { "type": "string", "maxLength": 60 },
         "source": { "type": "string", "maxLength": 30 },
         "generatedAt": { "type": "string", "maxLength": 40 },

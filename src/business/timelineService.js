@@ -145,6 +145,12 @@ export const ActivityType = {
   CONTACT_ADDED: 'CONTACT_ADDED',
   CONTACT_DELETED: 'CONTACT_DELETED',
 
+  // Tasks & Follow-ups
+  TASK_ADDED: 'TASK_ADDED',
+  TASK_UPDATED: 'TASK_UPDATED',
+  TASK_COMPLETED: 'TASK_COMPLETED',
+  TASK_DELETED: 'TASK_DELETED',
+
   // Backups & Data
   BACKUP_CREATED: 'BACKUP_CREATED',
   BACKUP_RESTORED: 'BACKUP_RESTORED',
@@ -207,6 +213,15 @@ export function getActivityVisuals(type) {
       return { icon: '📞', label: 'تسجيل تواصل ومكالمة', category: 'contacts', colorClass: 'bg-sky-500/10 text-sky-500 border-sky-500/20' };
     case ActivityType.CONTACT_DELETED:
       return { icon: '🗑️', label: 'حذف سجل تواصل', category: 'contacts', colorClass: 'bg-rose-500/10 text-rose-500 border-rose-500/20' };
+
+    case ActivityType.TASK_ADDED:
+      return { icon: '📋', label: 'إنشاء مهمة متابعة', category: 'tasks', colorClass: 'bg-sky-500/10 text-sky-500 border-sky-500/20' };
+    case ActivityType.TASK_UPDATED:
+      return { icon: '📝', label: 'تحديث مهمة متابعة', category: 'tasks', colorClass: 'bg-amber-500/10 text-amber-500 border-amber-500/20' };
+    case ActivityType.TASK_COMPLETED:
+      return { icon: '✅', label: 'إنجاز مهمة متابعة', category: 'tasks', colorClass: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' };
+    case ActivityType.TASK_DELETED:
+      return { icon: '🗑️', label: 'حذف مهمة متابعة', category: 'tasks', colorClass: 'bg-rose-500/10 text-rose-500 border-rose-500/20' };
 
     case ActivityType.BACKUP_CREATED:
       return { icon: '💾', label: 'إنشاء نسخة احتياطية', category: 'backup', colorClass: 'bg-violet-500/10 text-violet-500 border-violet-500/20' };

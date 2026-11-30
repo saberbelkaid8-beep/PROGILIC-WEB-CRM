@@ -7,7 +7,7 @@ import { getBackups, deleteBackup } from '../idbStorage.js';
 import { createSnapshotBackup, restoreFromBackup, downloadBackupJSON } from '../backupService.js';
 import { auth, googleProvider, facebookProvider, appleProvider } from '../../firebase/config.js';
 import { signInWithPopup, signOut, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, sendEmailVerification, updateProfile } from 'firebase/auth';
-import { gv, gc2, gc, gn, td } from '../../utils/index.js';
+import { gv, gc2, gc, gn, td, isOpenIssueStatus } from '../../utils/index.js';
 import { autoDetectFeatureOpp, computeScore } from '../intelligence.js';
 import { showToast } from '../../utils/toast.js';
 import { showConfirm, showPrompt } from '../../utils/confirm.js';
@@ -24,6 +24,10 @@ import { computeStats } from '../mergeDatabase.js';
 import { batchClassifyClientsStatus } from '../../firebase/service.js';
 
 export async function selClient(id) {
+  if (!hasPermission('clients.view')) {
+    showToast(t('⚠️ لا تملك صلاحية عرض ملفات العملاء.'), 'error');
+    return;
+  }
   const uid = (auth && auth.currentUser && auth.currentUser.uid) || (currentUser && currentUser.tenantId) || currentUser?.uid || getActiveTenantId();
   S.selId = id;
   S.view = 'detail';
@@ -41,7 +45,15 @@ export async function selClient(id) {
   R();
 }
 
-export function editProg(cid, pid) { S.modal = 'editProgram'; S.form = { eid: pid }; R(); }
+export function editProg(cid, pid) {
+  if (!hasPermission('programs.edit')) {
+    showToast(t('⚠️ لا تملك صلاحية تعديل البرامج والتراخيص.'), 'error');
+    return;
+  }
+  S.modal = 'editProgram';
+  S.form = { eid: pid };
+  R();
+}
 
 // 3. Program Operations (Real-Time Auto-Sync Transactional)
 
@@ -70,10 +82,6 @@ export async function delProgram(cid, pid) {
   const nextInstalls = nextProgs.reduce((acc, p) => acc + (Number(p.installationsCount) || 1), 0);
   const nextNames = nextProgs.map(p => p.programName);
 
-  const stats = { ...(S.stats || {}) };
-  stats.totalPrograms = Math.max(0, (stats.totalPrograms || 0) - 1);
-  stats.totalLicensedDevices = Math.max(0, (stats.totalLicensedDevices || 0) - (Number(progToDelete.installationsCount) || 1));
-
   const updatedClient = {
     ...c,
     programs: nextProgs,
@@ -81,10 +89,15 @@ export async function delProgram(cid, pid) {
     installationsCount: nextInstalls,
     endDate: nextEndDate,
     programNames: nextNames,
+    _subcollectionsLoaded: true,
     _dirtyLocal: true
   };
+  const nextClients = clients.map(x => (x && x.id === cid ? updatedClient : x));
+  setClients(nextClients);
+  const nextScore = computeScore(updatedClient).total;
+  updatedClient.score = nextScore;
+  const { stats } = computeStats(nextClients);
   S.stats = stats;
-  setClients(clients.map(x => (x && x.id === cid ? updatedClient : x)));
   R();
 
   let ack = null;
@@ -98,7 +111,8 @@ export async function delProgram(cid, pid) {
         programsCount: nextProgs.length,
         installationsCount: nextInstalls,
         endDate: nextEndDate,
-        programNames: nextNames
+        programNames: nextNames,
+        score: nextScore
       },
       stats,
       concurrency: {
@@ -154,9 +168,6 @@ export async function adjustProgramDevices(cid, pid, delta) {
   const prevClients = clients.map(cl => ({ ...cl }));
   const prevStats = { ...(S.stats || {}) };
 
-  const stats = { ...(S.stats || {}) };
-  stats.totalLicensedDevices = Math.max(0, (stats.totalLicensedDevices || 0) + res.diffDevices);
-
   const nextInstalls = res.nextPrograms.reduce((acc, p) => acc + (Number(p.installationsCount) || 1), 0);
   const nextNames = res.nextPrograms.map(p => p.programName);
 
@@ -167,10 +178,15 @@ export async function adjustProgramDevices(cid, pid, delta) {
     installationsCount: nextInstalls,
     endDate: '',
     programNames: nextNames,
+    _subcollectionsLoaded: true,
     _dirtyLocal: true
   };
+  const nextClients = clients.map(x => (String(x?.id) === String(c.id) ? updatedClient : x));
+  setClients(nextClients);
+  const nextScore = computeScore(updatedClient).total;
+  updatedClient.score = nextScore;
+  const { stats } = computeStats(nextClients);
   S.stats = stats;
-  setClients(clients.map(x => (String(x?.id) === String(c.id) ? updatedClient : x)));
   R();
 
   let ack = null;
@@ -185,7 +201,8 @@ export async function adjustProgramDevices(cid, pid, delta) {
         programsCount: res.nextPrograms.length,
         installationsCount: nextInstalls,
         endDate: '',
-        programNames: nextNames
+        programNames: nextNames,
+        score: nextScore
       },
       stats,
       concurrency: {
@@ -281,7 +298,6 @@ export async function saveProgram(editId) {
   if (!Array.isArray(c.programs)) c.programs = [];
 
   let nextProgs = [...c.programs];
-  const stats = { ...(S.stats || {}) };
   let mergedExisting = false;
   let oldItemVersionNum = null;
   let isCreateItem = programEditId === null;
@@ -291,9 +307,6 @@ export async function saveProgram(editId) {
     if (i > -1) {
       const oldP = nextProgs[i];
       oldItemVersionNum = Number(oldP.versionNum || 1);
-      const diffInstalls = d.installationsCount - (Number(oldP.installationsCount) || 1);
-      stats.totalLicensedDevices = Math.max(0, (stats.totalLicensedDevices || 0) + diffInstalls);
-      
       d.id = programEditId;
       nextProgs[i] = { ...nextProgs[i], ...d };
     }
@@ -303,8 +316,6 @@ export async function saveProgram(editId) {
     const mergeRes = mergeOrAddClientProgram(nextProgs, d);
     nextProgs = mergeRes.nextPrograms;
     d = mergeRes.targetProgram;
-    stats.totalPrograms = (stats.totalPrograms || 0) + mergeRes.addedProgramsCount;
-    stats.totalLicensedDevices = (stats.totalLicensedDevices || 0) + mergeRes.addedDevices;
     mergedExisting = mergeRes.action === 'merged';
     if (mergedExisting && existingCount > 0) {
       isCreateItem = false;
@@ -322,10 +333,15 @@ export async function saveProgram(editId) {
     installationsCount: nextInstalls,
     endDate: '',
     programNames: nextNames,
+    _subcollectionsLoaded: true,
     _dirtyLocal: true
   };
+  const nextClients = clients.map(x => (x && x.id === c.id ? updatedClient : x));
+  setClients(nextClients);
+  const nextScore = computeScore(updatedClient).total;
+  updatedClient.score = nextScore;
+  const { stats } = computeStats(nextClients);
   S.stats = stats;
-  setClients(clients.map(x => (x && x.id === c.id ? updatedClient : x)));
   R();
 
   let ack = null;
@@ -340,7 +356,8 @@ export async function saveProgram(editId) {
         programsCount: nextProgs.length, 
         installationsCount: nextInstalls, 
         endDate: '',
-        programNames: nextNames
+        programNames: nextNames,
+        score: nextScore
       },
       stats,
       concurrency: {
@@ -417,8 +434,8 @@ export async function saveProgram(editId) {
 }
 
 export async function confirmProgramVersionSync(clientId = null) {
-  if (!hasPermission('programs.edit')) {
-    showToast(t('⚠️ لا تملك صلاحية تعديل بيانات البرامج والتراخيص.'), 'error');
+  if (!hasPermission('programs.sync_version') && !hasPermission('programs.edit')) {
+    showToast(t('⚠️ لا تملك صلاحية مزامنة وتحديث إصدارات البرامج.'), 'error');
     return false;
   }
 
@@ -539,6 +556,10 @@ export async function confirmProgramVersionSync(clientId = null) {
 }
 
 export async function openLogProgramUpdateModal(clientId = null) {
+  if (!hasPermission('programs.sync_version') && !hasPermission('programs.edit')) {
+    showToast(t('⚠️ لا تملك صلاحية مزامنة وتحديث إصدارات البرامج.'), 'error');
+    return;
+  }
   const c = (clientId !== null && clientId !== undefined)
     ? clients.find(x => String(x?.id) === String(clientId))
     : gc();
@@ -617,41 +638,24 @@ export async function saveClient(editId) {
 
   const prevClients = clients.map(cl => ({ ...cl }));
   const prevStats = { ...(S.stats || {}) };
-  const stats = { ...(S.stats || {}) };
   let createdClientId = null;
 
   if (clientEditId !== null) {
     const oldC = clients.find(c => c.id === clientEditId);
     if (oldC) {
       const updatedClient = { ...oldC, ...d, _dirtyLocal: true };
-      
-      // Update stats
-      if (isConfirmedClientStatus(oldC.status) !== isConfirmedClientStatus(d.status)) {
-        if (isConfirmedClientStatus(oldC.status)) {
-          stats.activeClients = Math.max(0, (stats.activeClients || 0) - 1);
-          stats.confirmedClients = Math.max(0, (stats.confirmedClients || 0) - 1);
-        } else {
-          stats.stoppedClients = Math.max(0, (stats.stoppedClients || 0) - 1);
-          stats.unconfirmedClients = Math.max(0, (stats.unconfirmedClients || 0) - 1);
-        }
-
-        if (isConfirmedClientStatus(d.status)) {
-          stats.activeClients = (stats.activeClients || 0) + 1;
-          stats.confirmedClients = (stats.confirmedClients || 0) + 1;
-        } else {
-          stats.stoppedClients = (stats.stoppedClients || 0) + 1;
-          stats.unconfirmedClients = (stats.unconfirmedClients || 0) + 1;
-        }
-        stats.prospectiveClients = 0;
+      if (oldC._subcollectionsLoaded) {
+        updatedClient.score = computeScore({ ...updatedClient, _subcollectionsLoaded: true }).total;
       }
-      
-      // Optimistic Update
+
+      // Optimistic Update + Full Stats Recomputation
       const i = clients.findIndex(c => c.id === clientEditId);
+      let nextClients = [...clients];
       if (i > -1) {
-        const nextClients = [...clients];
         nextClients[i] = updatedClient;
         setClients(nextClients);
       }
+      const { stats } = computeStats(nextClients);
       S.stats = stats;
       R();
       
@@ -717,7 +721,7 @@ export async function saveClient(editId) {
       ...d,
       startDate: startDateVal,
       id: nextId,
-      score: 100,
+      score: 0,
       gps: { lat: null, lng: null },
       programs: [],
       programsCount: 0,
@@ -772,23 +776,13 @@ export async function saveClient(editId) {
       if (!newClient.endDate && initialProg.endDate) {
         newClient.endDate = initialProg.endDate;
       }
-      stats.totalPrograms = (stats.totalPrograms || 0) + 1;
-      stats.totalLicensedDevices = (stats.totalLicensedDevices || 0) + initialProg.installationsCount;
     }
 
-    // Update stats
-    stats.totalClients = (stats.totalClients || 0) + 1;
-    if (isConfirmedClientStatus(d.status)) {
-      stats.activeClients = (stats.activeClients || 0) + 1;
-      stats.confirmedClients = (stats.confirmedClients || 0) + 1;
-    } else {
-      stats.stoppedClients = (stats.stoppedClients || 0) + 1;
-      stats.unconfirmedClients = (stats.unconfirmedClients || 0) + 1;
-    }
-    stats.prospectiveClients = 0;
-    
-    // Optimistic Update
-    setClients([...clients, newClient]);
+    // Optimistic Update + Real Score & Full Stats Recomputation
+    const nextClients = [...clients, newClient];
+    setClients(nextClients);
+    newClient.score = computeScore(newClient).total;
+    const { stats } = computeStats(nextClients);
     S.stats = stats;
     R();
     
@@ -811,8 +805,14 @@ export async function saveClient(editId) {
     const isQueued = Boolean(ack?.queued);
 
     // Log timeline activity
-    logActivity(nextId, ActivityType.CLIENT_CREATED, "إنشاء العميل", `تم تسجيل العميل بنظام CRM بنجاح: ${newClient.fullName}.`)
-      .catch(err => console.error(err));
+    logActivity(
+      nextId,
+      ActivityType.CLIENT_CREATED,
+      "إنشاء العميل",
+      `تم تسجيل العميل بنظام CRM بنجاح: ${newClient.fullName}.`,
+      isQueued ? 'local' : 'online-crm',
+      { clientName: newClient.fullName }
+    ).catch(err => console.error(err));
     if (initialProg) {
       logActivity(
         nextId,
@@ -870,24 +870,11 @@ export async function delClient(id) {
 
   const prevClients = clients.map(cl => ({ ...cl }));
   const prevStats = { ...(S.stats || {}) };
-
-  const stats = { ...(S.stats || {}) };
-  stats.totalClients = Math.max(0, (stats.totalClients || 0) - 1);
-  if (isConfirmedClientStatus(c.status)) {
-    stats.activeClients = Math.max(0, (stats.activeClients || 0) - 1);
-    stats.confirmedClients = Math.max(0, (stats.confirmedClients || 0) - 1);
-  } else if (isUnconfirmedClientStatus(c.status)) {
-    stats.stoppedClients = Math.max(0, (stats.stoppedClients || 0) - 1);
-    stats.unconfirmedClients = Math.max(0, (stats.unconfirmedClients || 0) - 1);
-  }
-  stats.prospectiveClients = 0;
-
-  stats.totalPrograms = Math.max(0, (stats.totalPrograms || 0) - (c.programsCount || (c.programs || []).length));
-  stats.totalLicensedDevices = Math.max(0, (stats.totalLicensedDevices || 0) - (c.installationsCount || (c.programs || []).reduce((acc, p) => acc + (Number(p.installationsCount) || 1), 0)));
-  stats.totalOpenIssues = Math.max(0, (stats.totalOpenIssues || 0) - (c.openIssuesCount || (c.issues || []).filter(i => i.status === 'مفتوح' || i.status === 'قيد المعالجة').length));
+  const nextClients = clients.filter(x => x.id !== id);
+  const { stats } = computeStats(nextClients);
 
   // Optimistic Local Update
-  setClients(clients.filter(x => x.id !== id));
+  setClients(nextClients);
   S.stats = stats;
   R();
   
@@ -899,7 +886,7 @@ export async function delClient(id) {
         ...c,
         programsCount: c.programsCount || (c.programs || []).length,
         installationsCount: c.installationsCount || (c.programs || []).reduce((acc, p) => acc + (Number(p.installationsCount) || 1), 0),
-        openIssuesCount: c.openIssuesCount || (c.issues || []).filter(i => i.status === 'مفتوح' || i.status === 'قيد المعالجة').length
+        openIssuesCount: c.openIssuesCount || (c.issues || []).filter(i => isOpenIssueStatus(i.status)).length
       },
       stats
     });
@@ -930,6 +917,10 @@ export async function delClient(id) {
 // 7. Geo Location API Operation
 
 export async function captureGPS() {
+  if (!hasPermission('clients.gps') && !hasPermission('clients.edit') && !hasPermission('canEditClients')) {
+    showToast(t('⚠️ لا تملك صلاحية التقاط وتحديث إحداثيات GPS للعملاء.'), 'error');
+    return;
+  }
   if (!navigator.geolocation) { showToast(t('المتصفح لا يدعم تحديد الموقع الجغرافي'), 'error'); return; }
   navigator.geolocation.getCurrentPosition(
     async pos => {
@@ -978,8 +969,8 @@ export async function captureGPS() {
 }
 
 export async function toggleClientConfirmationStatus(clientId) {
-  if (!hasPermission('clients.edit') && !hasPermission('canEditClients')) {
-    showToast('⚠️ لا تملك صلاحية تعديل حالة العملاء.', 'error');
+  if (!hasPermission('clients.manage_status') && !hasPermission('clients.edit') && !hasPermission('canEditClients')) {
+    showToast(t('⚠️ لا تملك صلاحية تعديل حالة العملاء.'), 'error');
     return;
   }
   const target = clients.find(c => String(c?.id) === String(clientId));
@@ -996,6 +987,9 @@ export async function toggleClientConfirmationStatus(clientId) {
     startDate: (!currentConfirmed && !target.startDate) ? td() : (target.startDate || ''),
     _dirtyLocal: true
   };
+  if (target._subcollectionsLoaded) {
+    updatedClient.score = computeScore({ ...updatedClient, _subcollectionsLoaded: true }).total;
+  }
 
   const nextClients = clients.map(c => (String(c?.id) === String(target.id) ? updatedClient : c));
   const { stats } = computeStats(nextClients);
@@ -1048,8 +1042,8 @@ export function setCleanupMode(mode) {
 }
 
 export async function applyClientStatusCleanup() {
-  if (!hasPermission('clients.edit') && !hasPermission('canEditClients')) {
-    showToast('⚠️ لا تملك صلاحية تعديل حالة العملاء.', 'error');
+  if (!hasPermission('clients.cleanup') && !hasPermission('clients.manage_status') && !hasPermission('clients.edit') && !hasPermission('canEditClients')) {
+    showToast(t('⚠️ لا تملك صلاحية تصفية وتصنيف حالات العملاء.'), 'error');
     return;
   }
   if (S.cleanupIsExecuting) return;

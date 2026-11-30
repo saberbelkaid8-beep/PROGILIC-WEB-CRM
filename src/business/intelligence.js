@@ -56,8 +56,8 @@ export function computeScore(c){
       actScore = 0;
     }
   }
-  const openCnt = (c.issues || []).filter(i => i && (i.status === 'مفتوح' || i.status === 'قيد المعالجة')).length;
-  const urgCnt = (c.issues || []).filter(i => i && i.priority === 'عاجل' && i.status !== 'محلول' && i.status !== 'مغلق').length;
+  const openCnt = (c.issues || []).filter(i => i && (i.status === 'مفتوح' || i.status === 'قيد المعالجة' || i.status === 'جديد')).length;
+  const urgCnt = (c.issues || []).filter(i => i && (i.priority === 'عاجل' || i.priority === 'عاجلة') && i.status !== 'محلول' && i.status !== 'مغلق').length;
   const repCnt = (c.issues || []).filter(i => i && (Number(i.repeatCount) || 0) >= 3).length;
   const issScore = Math.max(0, 25 - (openCnt * 4) - (urgCnt * 7) - (repCnt * 3));
   const hiReqs = (c.requirements || []).filter(r => r && r.impact === 'عالي' && r.status !== 'مرفوض').length;
@@ -161,7 +161,7 @@ export function computeGlobalStats(){
   const totalInstGlobal=safeClients.reduce((s,c)=>s+(c.programs||[]).reduce((a,p)=>a+(Number(p?.installationsCount)||1),0),0);
   const allIssues=safeClients.flatMap(c=>(c.issues||[]).filter(Boolean).map(i=>({...i,clientName:c.fullName,clientId:c.id})));
   const allReqs=safeClients.flatMap(c=>(c.requirements||[]).filter(Boolean).map(r=>({...r,clientName:c.fullName,clientId:c.id})));
-  const openIssues=allIssues.filter(i=>i.status==='مفتوح'||i.status==='قيد المعالجة');
+  const openIssues=allIssues.filter(i=>i.status==='مفتوح'||i.status==='قيد المعالجة'||i.status==='جديد');
   const slaBreachedIssues=openIssues.filter(i=>evaluateIssueSla(i).breached);
   const featureOpps=allIssues.filter(i=>i.featureOpp);
   const highRiskClients=safeClients.filter(c=>computeRiskProfile(c).level==='high');
@@ -183,7 +183,7 @@ export function computeGlobalStats(){
     .slice(0, 5);
   const crossIssues=detectCrossClientIssues();
   const avgScore=safeClients.length?Math.round(safeClients.reduce((s,c)=>s+computeScore(c).total,0)/safeClients.length):0;
-  const impactW={عالي:3,متوسط:2,منخفض:1};const prioW={عاجل:4,عالية:3,متوسطة:2,منخفضة:1};
+  const impactW={عالي:3,متوسط:2,منخفض:1};const prioW={عاجل:4,عاجلة:4,عالية:3,متوسطة:2,منخفضة:1};
   const topReqs=[...allReqs].filter(r=>r.status!=='مرفوض').sort((a,b)=>
     ((impactW[b.impact]||1)+(prioW[b.priority]||1))-((impactW[a.impact]||1)+(prioW[a.priority]||1))).slice(0,5);
   return{totalProgsGlobal,totalInstGlobal,openIssues,solvedIssuesCount,resolutionRate,confirmedClientsCount,topClients,slaBreachedIssues,featureOpps,highRiskClients,crossIssues,avgScore,topReqs,allReqs,allIssues};
@@ -202,14 +202,14 @@ export function computeAlerts(){
         msg:`لم يتم التواصل مع ${c.fullName} منذ ${ds} يوم`,
         sub:c.company,level:'info',icon:'📞'});
     }
-    (c.issues||[]).filter(i=>i&&(i.status==='مفتوح'||i.status==='قيد المعالجة')).forEach(iss=>{
+    (c.issues||[]).filter(i=>i&&(i.status==='مفتوح'||i.status==='قيد المعالجة'||i.status==='جديد')).forEach(iss=>{
       const sla = evaluateIssueSla(iss, now);
       if (sla.breached) {
         alerts.push({type:'SLA_BREACHED',cid:c.id,
           msg:`تجاوز SLA (${sla.elapsedHours}سا / ${sla.slaHours}سا): ${iss.title}`,
           sub:c.fullName+' — '+(iss.assignedStaffName||'غير مسند'),level:'urgent',icon:'⏱️'});
       }
-      if (iss.priority === 'عاجل') {
+      if (iss.priority === 'عاجل' || iss.priority === 'عاجلة') {
         alerts.push({type:'URGENT_ISSUE',cid:c.id,
           msg:`مشكلة عاجلة: ${iss.title}`,
           sub:c.fullName+' — '+(c.wilaya||''),level:'urgent',icon:'🚨'});
@@ -277,8 +277,8 @@ export function generateAutoNote(c){
   const daysSinceLast = c.lastContact
     ? Math.floor((today-new Date(c.lastContact+'T00:00'))/86400000) : 999;
 
-  const openIss = issues.filter(i=>i.status==='مفتوح'||i.status==='قيد المعالجة');
-  const urgIss  = openIss.filter(i=>i.priority==='عاجل');
+  const openIss = issues.filter(i=>i.status==='مفتوح'||i.status==='قيد المعالجة'||i.status==='جديد');
+  const urgIss  = openIss.filter(i=>i.priority==='عاجل'||i.priority==='عاجلة');
   const repeated= issues.filter(i=>i.repeatCount>=3);
   const techIss = issues.filter(i=>i.type==='خطأ تقني'||i.type==='أداء');
 

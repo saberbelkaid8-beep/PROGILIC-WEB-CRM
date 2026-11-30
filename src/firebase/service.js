@@ -1398,71 +1398,84 @@ export async function getTenantActivitiesInRange(tenantId, startIso, endIso, lim
   }
 }
 
-function sanitizeWeeklyReportForFirestore(report, uid) {
+export function sanitizeWeeklyReportForFirestore(report, uid) {
+  const nowIso = new Date().toISOString();
+  const fallbackYmd = nowIso.slice(0, 10);
   const safeId = String(report?.id || `week_${Date.now()}`)
     .replace(/[^a-zA-Z0-9_-]/g, '_')
-    .slice(0, 128);
+    .slice(0, 128) || `week_${Date.now()}`;
+  const rawPeriodType = String(report?.periodType || '').trim();
+  const safePeriodType = (rawPeriodType === 'monthly' || rawPeriodType === 'yearly') ? rawPeriodType : 'weekly';
+  const rawWeekStart = String(report?.weekStart || report?.periodStart || '').trim().slice(0, 20);
+  const rawWeekEnd = String(report?.weekEnd || report?.periodEnd || '').trim().slice(0, 20);
+  const safeWeekStart = rawWeekStart.length >= 8 ? rawWeekStart : fallbackYmd;
+  const safeWeekEnd = rawWeekEnd.length >= 8 ? rawWeekEnd : fallbackYmd;
+  const rawGeneratedAt = String(report?.generatedAt || nowIso).trim().slice(0, 40);
+  const safeGeneratedAt = rawGeneratedAt.length >= 8 ? rawGeneratedAt : nowIso.slice(0, 40);
+  const safeNum = (val) => (Number.isFinite(Number(val)) ? Number(val) : 0);
+
   const rawSummary = report?.summary || {};
   const cleanSummary = {
-    totalEvents: Number(rawSummary.totalEvents) || 0,
-    activeClientsCount: Number(rawSummary.activeClientsCount) || 0,
-    newClientsCount: Number(rawSummary.newClientsCount) || 0,
-    confirmedClientsCount: Number(rawSummary.confirmedClientsCount) || 0,
-    contactsCount: Number(rawSummary.contactsCount) || 0,
-    programsAddedCount: Number(rawSummary.programsAddedCount) || 0,
-    devicesAddedCount: Number(rawSummary.devicesAddedCount) || 0,
-    versionUpdatesCount: Number(rawSummary.versionUpdatesCount) || 0,
-    issuesOpenedCount: Number(rawSummary.issuesOpenedCount) || 0,
-    issuesResolvedCount: Number(rawSummary.issuesResolvedCount) || 0,
-    requirementsCount: Number(rawSummary.requirementsCount) || 0,
-    previousTotalEvents: Number(rawSummary.previousTotalEvents) || 0,
-    previousActiveClientsCount: Number(rawSummary.previousActiveClientsCount) || 0,
-    previousContactsCount: Number(rawSummary.previousContactsCount) || 0,
-    previousIssuesResolvedCount: Number(rawSummary.previousIssuesResolvedCount) || 0
+    totalEvents: safeNum(rawSummary.totalEvents),
+    activeClientsCount: safeNum(rawSummary.activeClientsCount),
+    newClientsCount: safeNum(rawSummary.newClientsCount),
+    confirmedClientsCount: safeNum(rawSummary.confirmedClientsCount),
+    contactsCount: safeNum(rawSummary.contactsCount),
+    programsAddedCount: safeNum(rawSummary.programsAddedCount),
+    devicesAddedCount: safeNum(rawSummary.devicesAddedCount),
+    versionUpdatesCount: safeNum(rawSummary.versionUpdatesCount),
+    issuesOpenedCount: safeNum(rawSummary.issuesOpenedCount),
+    issuesResolvedCount: safeNum(rawSummary.issuesResolvedCount),
+    requirementsCount: safeNum(rawSummary.requirementsCount),
+    previousTotalEvents: safeNum(rawSummary.previousTotalEvents),
+    previousActiveClientsCount: safeNum(rawSummary.previousActiveClientsCount),
+    previousContactsCount: safeNum(rawSummary.previousContactsCount),
+    previousIssuesResolvedCount: safeNum(rawSummary.previousIssuesResolvedCount)
   };
 
   return {
     id: safeId,
     uid,
-    weekStart: String(report?.weekStart || '').slice(0, 20),
-    weekEnd: String(report?.weekEnd || '').slice(0, 20),
-    weekOffset: Number(report?.weekOffset) || 0,
-    wilayaScope: String(report?.wilayaScope || 'all').slice(0, 60) || 'all',
+    weekStart: safeWeekStart,
+    weekEnd: safeWeekEnd,
+    weekOffset: safeNum(report?.weekOffset ?? report?.offset),
+    periodType: safePeriodType,
+    wilayaScope: String(report?.wilayaScope || 'all').trim().slice(0, 60) || 'all',
     source: String(report?.source || 'firestore').slice(0, 30),
-    generatedAt: String(report?.generatedAt || new Date().toISOString()).slice(0, 40),
+    generatedAt: safeGeneratedAt,
     generatedBy: String(report?.generatedBy || '').slice(0, 100),
     summary: cleanSummary,
-    dailyBreakdown: (Array.isArray(report?.dailyBreakdown) ? report.dailyBreakdown : []).slice(0, 7).map(d => ({
-      dayIndex: Number(d?.dayIndex) || 0,
+    dailyBreakdown: (Array.isArray(report?.dailyBreakdown) ? report.dailyBreakdown : []).slice(0, 35).map(d => ({
+      dayIndex: safeNum(d?.dayIndex),
       dateYmd: String(d?.dateYmd || '').slice(0, 20),
       dayNameAr: String(d?.dayNameAr || '').slice(0, 30),
-      total: Number(d?.total) || 0,
-      contacts: Number(d?.contacts) || 0,
-      programs: Number(d?.programs) || 0,
-      issuesOpened: Number(d?.issuesOpened) || 0,
-      issuesResolved: Number(d?.issuesResolved) || 0,
-      requirements: Number(d?.requirements) || 0,
-      clients: Number(d?.clients) || 0
+      total: safeNum(d?.total),
+      contacts: safeNum(d?.contacts),
+      programs: safeNum(d?.programs),
+      issuesOpened: safeNum(d?.issuesOpened),
+      issuesResolved: safeNum(d?.issuesResolved),
+      requirements: safeNum(d?.requirements),
+      clients: safeNum(d?.clients)
     })),
     topClients: (Array.isArray(report?.topClients) ? report.topClients : []).slice(0, 15).map(c => ({
-      clientId: Number(c?.clientId) || 0,
+      clientId: safeNum(c?.clientId),
       fullName: String(c?.fullName || '').slice(0, 100),
       company: String(c?.company || '').slice(0, 100),
       wilaya: String(c?.wilaya || '').slice(0, 50),
       status: String(c?.status || '').slice(0, 30),
-      totalEvents: Number(c?.totalEvents) || 0,
-      contacts: Number(c?.contacts) || 0,
-      programs: Number(c?.programs) || 0,
-      devicesAdded: Number(c?.devicesAdded) || 0,
-      issuesOpened: Number(c?.issuesOpened) || 0,
-      issuesResolved: Number(c?.issuesResolved) || 0,
-      requirements: Number(c?.requirements) || 0,
+      totalEvents: safeNum(c?.totalEvents),
+      contacts: safeNum(c?.contacts),
+      programs: safeNum(c?.programs),
+      devicesAdded: safeNum(c?.devicesAdded),
+      issuesOpened: safeNum(c?.issuesOpened),
+      issuesResolved: safeNum(c?.issuesResolved),
+      requirements: safeNum(c?.requirements),
       lastActivityAt: String(c?.lastActivityAt || '').slice(0, 40)
     })),
     staffBreakdown: (Array.isArray(report?.staffBreakdown) ? report.staffBreakdown : []).slice(0, 15).map(s => ({
       actorName: String(s?.actorName || '').slice(0, 100),
       role: String(s?.role || '').slice(0, 60),
-      count: Number(s?.count) || 0
+      count: safeNum(s?.count)
     })),
     highlights: (Array.isArray(report?.highlights) ? report.highlights : [])
       .slice(0, 10)

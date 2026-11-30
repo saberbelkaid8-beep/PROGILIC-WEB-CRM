@@ -11,12 +11,15 @@ import {
   getGerantAccount,
   loginAsEmployeeSession,
   exitEmployeeSession,
-  isUserGerant
+  isUserGerant,
+  normalizePermissionsMap,
+  countGrantedPermissions
 } from '../../src/business/employeeService.js';
+import { PERMISSION_GROUPS, buildDeptPermissions } from '../../src/constants/index.js';
 import { setCurrentUser, hasPermission, setStaffUsers, S } from '../../src/state/store.js';
 import { hashPassword } from '../../src/utils/crypto.js';
 
-describe('Permissions & Security Access Control Audit (60+ Permissions)', () => {
+describe('Permissions & Security Access Control Audit (Full CRM Catalog)', () => {
   const TEST_TENANT = 'tenant_audit_test';
 
   beforeEach(() => {
@@ -31,38 +34,56 @@ describe('Permissions & Security Access Control Audit (60+ Permissions)', () => 
     });
   });
 
-  it('should define and export 60+ distinct permissions in ALL_PERMISSIONS', () => {
-    expect(ALL_PERMISSIONS.length).toBeGreaterThanOrEqual(60);
-    // Specifically test presence of critical administrative & user operations
-    expect(ALL_PERMISSIONS).toContain('users.view');
-    expect(ALL_PERMISSIONS).toContain('users.create');
-    expect(ALL_PERMISSIONS).toContain('users.edit');
-    expect(ALL_PERMISSIONS).toContain('users.disable');
-    expect(ALL_PERMISSIONS).toContain('users.delete');
+  it('should define and export the full CRM permission catalog (85+ permissions across 11 groups)', () => {
+    expect(PERMISSION_GROUPS.length).toBe(11);
+    expect(ALL_PERMISSIONS.length).toBeGreaterThanOrEqual(85);
+    expect(new Set(ALL_PERMISSIONS).size).toBe(ALL_PERMISSIONS.length);
 
-    expect(ALL_PERMISSIONS).toContain('clients.view');
-    expect(ALL_PERMISSIONS).toContain('clients.create');
-    expect(ALL_PERMISSIONS).toContain('clients.edit');
-    expect(ALL_PERMISSIONS).toContain('clients.delete');
+    // Core admin, client, program, GPS, sync, backup/purge, backlog, and reports permissions
+    [
+      'users.view', 'users.create', 'users.edit', 'users.disable', 'users.delete',
+      'clients.view', 'clients.create', 'clients.edit', 'clients.delete',
+      'clients.manage_status', 'clients.gps', 'clients.view_sensitive',
+      'programs.view', 'programs.manage_licenses', 'programs.sync_version',
+      'issues.view', 'issues.change_type', 'issues.reopen', 'issues.close',
+      'features.view', 'features.change_status', 'features.add_notes',
+      'reports.weekly', 'reports.export', 'analytics.view_insights',
+      'timeline.view', 'timeline.sync', 'timeline.export',
+      'backup.view', 'backup.create', 'backup.download', 'backup.restore', 'backup.delete', 'backup.purge',
+      'permissions.view', 'permissions.assign', 'permissions.revoke',
+      'account.manage_sessions', 'backlog.view', 'tasks.assign'
+    ].forEach((perm) => {
+      expect(ALL_PERMISSIONS).toContain(perm);
+    });
+  });
 
-    expect(ALL_PERMISSIONS).toContain('backup.view');
-    expect(ALL_PERMISSIONS).toContain('backup.create');
-    expect(ALL_PERMISSIONS).toContain('backup.restore');
-    expect(ALL_PERMISSIONS).toContain('backup.delete');
+  it('should normalize permissions map and accurately count granted permissions across the full catalog', () => {
+    const normalized = normalizePermissionsMap({
+      canViewClients: true,
+      'clients.view_sensitive': true,
+      'backup.purge': false,
+      unknownLegacyKey: true
+    });
+    expect(normalized['clients.view']).toBe(true);
+    expect(normalized['clients.view_sensitive']).toBe(true);
+    expect(normalized['backup.purge']).toBe(false);
+    expect(countGrantedPermissions(normalized)).toBe(2);
 
-    expect(ALL_PERMISSIONS).toContain('permissions.view');
-    expect(ALL_PERMISSIONS).toContain('permissions.assign');
-    expect(ALL_PERMISSIONS).toContain('permissions.revoke');
+    const techPerms = buildDeptPermissions('technique');
+    expect(techPerms['programs.sync_version']).toBe(true);
+    expect(techPerms['backup.purge']).toBe(false);
+    expect(countGrantedPermissions(techPerms)).toBeGreaterThan(20);
   });
 
   it('should define rich metadata in PERMISSION_DEFINITIONS for all permissions', () => {
-    expect(PERMISSION_DEFINITIONS.length).toBeGreaterThanOrEqual(60);
+    expect(PERMISSION_DEFINITIONS.length).toBe(ALL_PERMISSIONS.length);
     
-    // Every permission definition must have key, label, group, and desc
+    // Every permission definition must have key, label, group, groupId, and desc
     PERMISSION_DEFINITIONS.forEach(def => {
       expect(def.key).toBeDefined();
       expect(def.label).toBeDefined();
       expect(def.group).toBeDefined();
+      expect(def.groupId).toBeDefined();
       expect(def.desc).toBeDefined();
       expect(def.label.length).toBeGreaterThan(0);
       expect(def.group.length).toBeGreaterThan(0);
@@ -72,6 +93,9 @@ describe('Permissions & Security Access Control Audit (60+ Permissions)', () => 
     expect(keys).toContain('users.delete');
     expect(keys).toContain('clients.delete');
     expect(keys).toContain('backup.delete');
+    expect(keys).toContain('backup.purge');
+    expect(keys).toContain('clients.gps');
+    expect(keys).toContain('programs.sync_version');
   });
 
   it('should grant all 60+ permissions to Gérant by default', () => {

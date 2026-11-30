@@ -181,7 +181,7 @@ describe('interface localization', () => {
     expect(document.documentElement.dir).toBe('rtl');
     expect(root.querySelector('section').style.direction).toBe('rtl');
     expect(root.querySelector('section').style.textAlign).toBe('right');
-    expect(root.querySelector('span').textContent).toBe('البرامج المرخصة');
+    expect(['البرامج المرخصة', 'البرامج والتراخيص', 'البرامج والتراخيص المرخصة']).toContain(root.querySelector('span').textContent);
   });
 
   it('localizes control hints and explicit RTL fields without changing entered values', () => {

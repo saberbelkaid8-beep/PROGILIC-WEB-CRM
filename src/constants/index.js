@@ -81,68 +81,63 @@ export const DEPARTMENTS = [
   { id: 'technique', num: 4, name: 'القسم التقني', desc: 'الجانب التقني المرتبط بالمطور، معالجة المشكلات البرمجية، وتطوير الميزات', titleAr: 'القسم التقني', titleFr: 'Service Technique' }
 ];
 
-export const ALL_PERMISSIONS = [
-  'clients.view', 'clients.create', 'clients.edit', 'clients.delete', 'clients.export', 'clients.view_sensitive', 'clients.manage_status', 'clients.view_timeline', 'clients.view_contact_history',
-  'programs.view', 'programs.create', 'programs.edit', 'programs.delete', 'programs.view_licenses', 'programs.manage_licenses', 'programs.view_installations',
-  'issues.view', 'issues.create', 'issues.edit', 'issues.delete', 'issues.change_status', 'issues.change_priority', 'issues.change_type', 'issues.add_notes', 'issues.resolve', 'issues.reopen', 'issues.close',
-  'features.view', 'features.create', 'features.edit', 'features.delete', 'features.change_status', 'features.add_notes',
-  'contacts.view_history', 'contacts.create_entry', 'contacts.edit_entry', 'contacts.delete_entry',
-  'dashboard.view', 'reports.view', 'reports.export', 'analytics.view', 'analytics.view_risks', 'analytics.view_insights',
-  'search.global', 'search.clients', 'filters.advanced', 'filters.by_wilaya', 'filters.by_program',
-  'backup.view', 'backup.create', 'backup.download', 'backup.restore', 'backup.delete',
-  'users.view', 'users.create', 'users.edit', 'users.disable', 'users.delete',
-  'departments.view', 'departments.create', 'departments.edit', 'departments.delete',
-  'permissions.view', 'permissions.assign', 'permissions.revoke',
-  'settings.view', 'settings.edit',
-  'account.view', 'account.change_password', 'account.manage_sessions',
-  'timeline.view'
-];
-
 export const PERMISSION_GROUPS = [
   {
     id: 'clients',
     title: 'إدارة العملاء والملفات',
+    legacyGroup: 'العملاء (Clients)',
     icon: '👥',
     permissions: [
-      { key: 'clients.view', label: 'عرض دليل العملاء', desc: 'الاطلاع على قائمة العملاء والبحث فيها' },
-      { key: 'clients.create', label: 'إضافة عملاء جدد', desc: 'تسجيل عملاء جدد في قاعدة البيانات' },
-      { key: 'clients.edit', label: 'تعديل بيانات العملاء', desc: 'تحديث بيانات التواصل، الحالة والعنوان' },
-      { key: 'clients.delete', label: 'حذف سجلات العملاء (حساسة)', desc: 'إمكانية مسح سجلات العملاء نهائياً' },
-      { key: 'clients.export', label: 'تصدير بيانات العملاء (CSV/JSON)', desc: 'تحميل وتصدير نسخ من بيانات العملاء' },
-      { key: 'clients.view_sensitive', label: 'عرض البيانات الحساسة وأرقام الهاتف', desc: 'الاطلاع على تفاصيل الاتصال الحساسة للعملاء' },
-      { key: 'clients.manage_status', label: 'إدارة وتغيير حالة العميل', desc: 'تغيير حالة العميل بين نشط، محتمل، ومتوقف' },
-      { key: 'clients.view_timeline', label: 'عرض الخط الزمني للأنشطة', desc: 'استعراض تاريخ الأنشطة والتفاعلات اليومية' },
-      { key: 'clients.view_contact_history', label: 'عرض سجل التواصل والمكالمات', desc: 'الاطلاع على المكالمات والزيارات المسجلة' }
+      { key: 'clients.view', label: 'عرض دليل العملاء', desc: 'الاطلاع على قائمة العملاء والبحث فيها', legacyKey: 'canViewClients' },
+      { key: 'clients.create', label: 'إضافة عملاء جدد', desc: 'تسجيل عملاء جدد في قاعدة البيانات', legacyKey: 'canAddClients' },
+      { key: 'clients.edit', label: 'تعديل بيانات العملاء', desc: 'تحديث بيانات التواصل، النشاط والعنوان', legacyKey: 'canEditClients' },
+      { key: 'clients.delete', label: 'حذف سجلات العملاء (حساسة)', desc: 'إمكانية مسح سجلات العملاء نهائياً', legacyKey: 'canDeleteClients' },
+      { key: 'clients.export', label: 'تصدير بيانات العملاء (CSV/JSON)', desc: 'تحميل وتصدير نسخ من بيانات العملاء', legacyKey: 'canExportData' },
+      { key: 'clients.view_sensitive', label: 'عرض البيانات الحساسة وأرقام الهاتف', desc: 'الاطلاع على أرقام الهاتف والبيانات الحساسة للعملاء' },
+      { key: 'clients.manage_status', label: 'إدارة وتغيير حالة العميل', desc: 'تغيير حالة العميل بين مؤكد وغير مؤكد وتصفية الحالة' },
+      { key: 'clients.gps', label: 'تحديد وتحديث الموقع GPS', desc: 'التقاط وحفظ إحداثيات الموقع الجغرافي للعميل' },
+      { key: 'clients.cleanup', label: 'تصفية وتصنيف حالة الزبائن تلقائياً', desc: 'استخدام أداة التصفية والتصنيف الجماعي لحالة العملاء' },
+      { key: 'clients.view_report', label: 'عرض التقرير التفصيلي للعميل', desc: 'فتح تبويب التقرير التفصيلي الكامل في ملف العميل' },
+      { key: 'clients.view_timeline', label: 'عرض الخط الزمني لأنشطة العميل', desc: 'استعراض تاريخ الأنشطة والتفاعلات داخل ملف العميل' },
+      { key: 'clients.view_contact_history', label: 'عرض سجل التواصل والمكالمات', desc: 'الاطلاع على المكالمات والزيارات المسجلة للعميل' }
     ]
   },
   {
     id: 'timeline',
     title: 'المخطط الزمني وتقارير الأنشطة',
+    legacyGroup: 'المخطط الزمني (Activity Timeline)',
     icon: '⏱️',
     permissions: [
-      { key: 'timeline.view', label: 'عرض المخطط الزمني وتقريره', desc: 'عرض سجل العمليات وتصفية الأنشطة وإعداد تقرير الإدارة' }
+      { key: 'timeline.view', label: 'عرض المخطط الزمني وتقريره', desc: 'عرض سجل العمليات العام وتصفية الأنشطة اليومية' },
+      { key: 'timeline.sync', label: 'مزامنة خدمات الـ CRM مع المخطط الزمني', desc: 'استخراج ورفع خدمات وتراخيص العملاء إلى المخطط الزمني السحابي' },
+      { key: 'timeline.export', label: 'تصدير وطباعة المخطط الزمني', desc: 'تصدير سجل العمليات أو قائمة العملاء (CSV / Markdown) وطباعتها' }
     ]
   },
   {
     id: 'programs',
     title: 'البرامج والتراخيص والأنظمة',
+    legacyGroup: 'البرامج والتراخيص (Programs & Licenses)',
     icon: '📦',
     permissions: [
-      { key: 'programs.view', label: 'عرض البرامج والتراخيص', desc: 'الاطلاع على البرامج المرخصة والأجهزة' },
+      { key: 'programs.view', label: 'عرض البرامج والتراخيص', desc: 'الاطلاع على البرامج المرخصة والأجهزة', legacyKey: 'canManagePrograms' },
       { key: 'programs.create', label: 'إضافة برامج ورخص جديدة', desc: 'تسجيل رخص برامج جديدة للعملاء' },
-      { key: 'programs.edit', label: 'تعديل بيانات التراخيص', desc: 'تحديث المنصة، عدد الأجهزة وتواريخ العقد' },
+      { key: 'programs.edit', label: 'تعديل بيانات التراخيص', desc: 'تحديث المنصة، الإصدار، عدد الأجهزة وتواريخ العقد' },
       { key: 'programs.delete', label: 'حذف البرامج والتراخيص', desc: 'إلغاء وحذف ترخيص البرنامج من حساب العميل' },
-      { key: 'programs.view_licenses', label: 'عرض تفاصيل مفاتيح التراخيص', desc: 'الاطلاع على مفاتيح التفعيل ورخص POS' },
+      { key: 'programs.view_licenses', label: 'عرض تفاصيل مفاتيح التراخيص', desc: 'الاطلاع على مفاتيح التفعيل ورخص POS', legacyKey: 'canManageLicenses' },
       { key: 'programs.manage_licenses', label: 'إدارة التراخيص والتجديد', desc: 'تجديد فترات التراخيص وتعديل صلاحيتها' },
-      { key: 'programs.view_installations', label: 'عرض الأجهزة والمحطات المرخصة', desc: 'متابعة عدد المحطات والأجهزة المنصبة' }
+      { key: 'programs.view_installations', label: 'عرض الأجهزة والمحطات المرخصة', desc: 'متابعة عدد المحطات والأجهزة المنصبة' },
+      { key: 'programs.sync_version', label: 'تحديث وترقية إصدار البرنامج', desc: 'تنفيذ التحديث الموحد لإصدار برنامج العميل وتسجيله في السجل' },
+      { key: 'programs.view_explorer', label: 'استخدام مستكشف التراخيص والمنصات', desc: 'استعراض تفاصيل التراخيص والأجهزة المصنفة حسب المنصة والإصدار' },
+      { key: 'programs.export', label: 'تصدير تقرير التراخيص والبرامج (CSV)', desc: 'تصدير قائمة التراخيص والأجهزة المسجلة إلى ملف CSV' }
     ]
   },
   {
     id: 'issues',
     title: 'الدعم الفني والأعطال والتذاكر',
+    legacyGroup: 'الدعم الفني والأعطال (Technical Issues)',
     icon: '🐛',
     permissions: [
-      { key: 'issues.view', label: 'عرض البلاغات والمشاكل التقنية', desc: 'الاطلاع على قائمة المشاكل والتذاكر' },
+      { key: 'issues.view', label: 'عرض البلاغات والمشاكل التقنية', desc: 'الاطلاع على قائمة المشاكل والتذاكر', legacyKey: 'canManageIssues' },
       { key: 'issues.create', label: 'تسجيل بلاغ/مشكلة جديدة', desc: 'إنشاء تذكرة دعم فني أو بلاغ عطل' },
       { key: 'issues.edit', label: 'تعديل بيانات التذكرة', desc: 'تحديث وصف وتفاصيل المشكلة' },
       { key: 'issues.delete', label: 'حذف التذاكر التقنية', desc: 'مسح سجل التذكرة أو البلاغ نهائياً' },
@@ -158,9 +153,10 @@ export const PERMISSION_GROUPS = [
   {
     id: 'features',
     title: 'طلبات الميزات والتطوير',
+    legacyGroup: 'الميزات والمتطلبات (Features & Requirements)',
     icon: '💡',
     permissions: [
-      { key: 'features.view', label: 'عرض طلبات الميزات والمتطلبات', desc: 'استعراض مقترحات تطوير النظام' },
+      { key: 'features.view', label: 'عرض طلبات الميزات والمتطلبات', desc: 'استعراض مقترحات تطوير النظام', legacyKey: 'canManageRequirements' },
       { key: 'features.create', label: 'تسجيل ميزة/متطلب جديد', desc: 'إضافة طلب تطوير ميزة جديدة من العميل' },
       { key: 'features.edit', label: 'تعديل المتطلب والمواصفات', desc: 'تحديث مواصفات الميزة المطلوبة' },
       { key: 'features.delete', label: 'حذف متطلبات التطوير', desc: 'إلغاء وحذف طلب الميزة نهائياً' },
@@ -171,30 +167,62 @@ export const PERMISSION_GROUPS = [
   {
     id: 'contacts',
     title: 'سجلات التواصل والزيارات',
+    legacyGroup: 'سجلات التواصل (Contacts)',
     icon: '📞',
     permissions: [
-      { key: 'contacts.view_history', label: 'عرض سجل الاتصالات والمواعيد', desc: 'مراجعة المواعيد والاتصالات السابقة' },
+      { key: 'contacts.view_history', label: 'عرض سجل الاتصالات والمواعيد', desc: 'مراجعة المواعيد والاتصالات السابقة', legacyKey: 'canManageContacts' },
       { key: 'contacts.create_entry', label: 'تسجيل مكالمة أو زيارة', desc: 'إضافة مدخل تواصل جديد مع التاريخ' },
       { key: 'contacts.edit_entry', label: 'تعديل مدخل التواصل', desc: 'تعديل تفاصيل المكالمة أو الملاحظة' },
       { key: 'contacts.delete_entry', label: 'حذف سجل تواصل', desc: 'مسح سجل مكالمة أو موعد' }
     ]
   },
   {
+    id: 'tasks',
+    title: 'المهام والمتابعات اليومية',
+    legacyGroup: 'المهام والمتابعات (Tasks & Follow-ups)',
+    icon: '✅',
+    permissions: [
+      { key: 'tasks.view', label: 'عرض المهام والمتابعات', desc: 'الاطلاع على المهام اليومية والمتأخرة وحالات المتابعة' },
+      { key: 'tasks.create', label: 'إنشاء مهام متابعة جديدة', desc: 'إضافة مهام متابعة أو تحويل نتائج التواصل لمهام' },
+      { key: 'tasks.edit', label: 'تعديل المهام وتحديث حالتها', desc: 'تغيير حالة المهمة وتسجيل نتائج التنفيذ' },
+      { key: 'tasks.delete', label: 'حذف المهام', desc: 'إلغاء وحذف مهام المتابعة' },
+      { key: 'tasks.assign', label: 'إسناد المهام للموظفين والأقسام', desc: 'تعيين المهام وتوزيعها بين الأقسام والموظفين' }
+    ]
+  },
+  {
+    id: 'backlog',
+    title: 'قائمة Backlog التطوير المركزية',
+    legacyGroup: 'Backlog التطوير (Product Backlog)',
+    icon: '🧩',
+    permissions: [
+      { key: 'backlog.view', label: 'عرض Backlog التطوير المركزي', desc: 'الاطلاع على طلبات التطوير الموحدة وعدد العملاء المهتمين' },
+      { key: 'backlog.create', label: 'إنشاء عناصر Backlog موحدة', desc: 'تجميع وربط طلبات العملاء المتشابهة في عنصر تطوير واحد' },
+      { key: 'backlog.edit', label: 'تعديل أولوية ومسار Backlog', desc: 'تحديث حالة التطوير والمطور المسؤول' },
+      { key: 'backlog.delete', label: 'حذف عناصر Backlog', desc: 'حذف عنصر من قائمة التطوير المركزية' },
+      { key: 'backlog.manage', label: 'ترتيب وإدارة أولويات Backlog', desc: 'تنظيم خارطة التطوير واعتماد العناصر ذات الأولوية' }
+    ]
+  },
+  {
     id: 'analytics_reports',
-    title: 'لوحة القيادة والتقارير والتحليلات',
+    title: 'لوحة القيادة والتقارير والتحليلات والذكاء الاصطناعي',
+    legacyGroup: 'لوحة القيادة والتقارير (Dashboard & Reports)',
     icon: '📊',
     permissions: [
-      { key: 'dashboard.view', label: 'عرض لوحة القيادة والمؤشرات', desc: 'الاطلاع على الإحصائيات والمؤشرات العامة' },
-      { key: 'reports.view', label: 'استعراض التقارير الإحصائية', desc: 'عرض تقارير التوزيع الجغرافي والولايات' },
-      { key: 'reports.export', label: 'تصدير التقارير الإحصائية', desc: 'تصدير التقارير والرسوم البيانية' },
-      { key: 'analytics.view', label: 'استعراض التحليلات الذكية', desc: 'عرض المؤشرات التحليلية المتقدمة' },
+      { key: 'dashboard.view', label: 'عرض لوحة القيادة والمؤشرات', desc: 'الاطلاع على الإحصائيات والمؤشرات العامة', legacyKey: 'canViewDashboard' },
+      { key: 'reports.view', label: 'استعراض التقارير الإحصائية', desc: 'عرض التقارير التحليلية والإحصائية العامة' },
+      { key: 'reports.weekly', label: 'عرض وتوليد التقارير الأسبوعية والدورية', desc: 'الوصول إلى لوحة تقارير النشاط الأسبوعية والشهرية والسنوية وتوليدها' },
+      { key: 'reports.geo', label: 'استعراض التقرير الجغرافي الشامل للولايات', desc: 'فتح التقرير التفاعلي لتوزيع العملاء والمشاكل حسب كل ولاية' },
+      { key: 'reports.export', label: 'تصدير التقارير الإحصائية والدورية', desc: 'تصدير ونسخ التقارير بصيغ CSV و Markdown و JSON' },
+      { key: 'analytics.view', label: 'استعراض التحليلات الذكية والتنبيهات', desc: 'عرض المؤشرات التحليلية المتقدمة وتنبيهات المتابعة', legacyKey: 'canAccessAi' },
       { key: 'analytics.view_risks', label: 'تحليل مخاطر انقطاع العملاء', desc: 'مراقبة تقييمات الصحة ومخاطر فقدان العملاء' },
-      { key: 'analytics.view_insights', label: 'رؤى المساعد الذكي (AI Copilot)', desc: 'استخدام المساعد الصوتي والتحليلي الذكي' }
+      { key: 'analytics.view_insights', label: 'استخدام المساعد الذكي (AI Copilot)', desc: 'عرض وفتح المساعد التحليلي الذكي وتوليد الملخصات' },
+      { key: 'ai.execute_actions', label: 'تنفيذ أوامر CRM عبر المساعد الذكي', desc: 'السماح للمساعد الذكي بتنفيذ التنقل والإنشاء والتعديل والحذف' }
     ]
   },
   {
     id: 'search_filters',
     title: 'البحث الشامل والفلاتر المتقدمة',
+    legacyGroup: 'البحث والفلاتر (Search & Filters)',
     icon: '🔍',
     permissions: [
       { key: 'search.global', label: 'البحث الشامل في النظام', desc: 'البحث السريع في كافة البيانات' },
@@ -206,35 +234,39 @@ export const PERMISSION_GROUPS = [
   },
   {
     id: 'backups',
-    title: 'النسخ الاحتياطي وإدارة الأرشيف',
+    title: 'النسخ الاحتياطي والاستيراد والتصفية',
+    legacyGroup: 'النسخ الاحتياطي والأرشيف (Backups)',
     icon: '💾',
     permissions: [
-      { key: 'backup.view', label: 'عرض النسخ الاحتياطية وسجلات الأمان', desc: 'الاطلاع على قائمة النسخ وسجلات التدقيق' },
+      { key: 'backup.view', label: 'عرض النسخ الاحتياطية وسجلات الأمان', desc: 'الاطلاع على قائمة النسخ وسجلات التدقيق', legacyKey: 'canManageBackups' },
       { key: 'backup.create', label: 'إنشاء نسخ احتياطية يدوية', desc: 'أخذ لقطة فورية لقاعدة البيانات' },
       { key: 'backup.download', label: 'تحميل ملفات النسخ الاحتياطي', desc: 'تنزيل ملف .dum أو .json محلياً' },
-      { key: 'backup.restore', label: 'استرجاع واستيراد البيانات', desc: 'استعادة بيانات من نسخة سابقة' },
-      { key: 'backup.delete', label: 'حذف النسخ الاحتياطية', desc: 'تنظيف ومسح النسخ القديمة' }
+      { key: 'backup.restore', label: 'استرجاع البيانات من نسخة احتياطية', desc: 'استعادة بيانات من نسخة سابقة' },
+      { key: 'backup.delete', label: 'حذف النسخ الاحتياطية', desc: 'تنظيف ومسح النسخ القديمة' },
+      { key: 'data.import', label: 'استيراد ملفات البيانات (.json / .dum / .csv)', desc: 'رفع واستيراد قواعد بيانات وملفات عملاء خارجية للنظام' },
+      { key: 'system.purge', label: 'وحدة التصفية والمحو الشامل للبيانات (حساسة)', desc: 'محاكاة وتنفيذ محو أو تصفية قاعدة البيانات والسجلات السحابية' }
     ]
   },
   {
     id: 'admin_governance',
     title: 'إدارة المستخدمين والأقسام والحوكمة',
+    legacyGroup: 'المستخدمون والحوكمة (Governance)',
     icon: '👑',
     permissions: [
-      { key: 'users.view', label: 'عرض دليل الموظفين والمستخدمين', desc: 'الاطلاع على فريق العمل والمناصب' },
+      { key: 'users.view', label: 'عرض دليل الموظفين والمستخدمين', desc: 'الاطلاع على فريق العمل والمناصب', legacyKey: 'canManageEmployees' },
       { key: 'users.create', label: 'إضافة موظف/مستخدم جديد', desc: 'تسجيل حساب مستخدم جديد' },
       { key: 'users.edit', label: 'تعديل بيانات الموظفين والمناصب', desc: 'تحديث المنصب والمسمى والمسؤول المباشر' },
       { key: 'users.disable', label: 'تعطيل وتنشيط الحسابات', desc: 'إيقاف حساب موظف مؤقتاً أو إعادة تنشيطه' },
-      { key: 'users.delete', label: 'حذف حساب مستخدم (يتطلب كلمة سر المسؤول)', desc: 'مسح حساب موظف نهائياً مع التحقق الإلزامي من كلمة مرور المسؤول العام (Gérant)' },
+      { key: 'users.delete', label: 'حذف حساب مستخدم (يتطلب كلمة سر المسؤول)', desc: 'مسح حساب موظف نهائياً مع التحقق الإلزامي من كلمة مرور المسؤول العام (Gérant)', legacyKey: 'canDeleteEmployees' },
       { key: 'departments.view', label: 'استعراض هيكل الأقسام الأربعة', desc: 'الاطلاع على اختصاصات ومهام الأقسام' },
       { key: 'departments.create', label: 'إضافة قسم جديد', desc: 'استحداث قسم إداري جديد' },
       { key: 'departments.edit', label: 'تعديل مهام واختصاصات القسم', desc: 'تحديث المسؤوليات وتفاصيل القسم' },
       { key: 'departments.delete', label: 'حذف الأقسام', desc: 'حذف قسم إداري' },
       { key: 'permissions.view', label: 'عرض مصفوفة الصلاحيات', desc: 'الاطلاع على تفاصيل مصفوفة الصلاحيات الممنوحة' },
-      { key: 'permissions.assign', label: 'منح الصلاحيات للموظفين', desc: 'تفعيل صلاحيات إضافية للموظف' },
-      { key: 'permissions.revoke', label: 'سحب الصلاحيات من الموظفين', desc: 'تعطيل صلاحيات معينة لموظف' },
-      { key: 'settings.view', label: 'عرض إعدادات النظام', desc: 'استعراض تفضيلات النظام واللغات' },
-      { key: 'settings.edit', label: 'تعديل وضبط النظام', desc: 'تعديل الإعدادات العامة للنظام' },
+      { key: 'permissions.assign', label: 'منح الصلاحيات للموظفين', desc: 'تفعيل صلاحيات إضافية للموظف أو القسم' },
+      { key: 'permissions.revoke', label: 'سحب الصلاحيات من الموظفين', desc: 'تعطيل صلاحيات معينة لموظف أو القسم' },
+      { key: 'settings.view', label: 'عرض إعدادات النظام', desc: 'استعراض تفضيلات النظام واللغات والمظهر' },
+      { key: 'settings.edit', label: 'تعديل وضبط تفضيلات النظام', desc: 'تغيير اللغة والمظهر والإعدادات العامة للواجهة' },
       { key: 'account.view', label: 'عرض الملف الشخصي', desc: 'الاطلاع على بيانات الجلسة النشطة' },
       { key: 'account.change_password', label: 'تغيير كلمة المرور الشخصية', desc: 'تحديث كلمة المرور الشخصية للمستخدم' },
       { key: 'account.manage_sessions', label: 'إدارة الجلسات وتبديل المستخدمين', desc: 'التحكم في تسجيلات الدخول وبوابة التبديل' }
@@ -242,9 +274,11 @@ export const PERMISSION_GROUPS = [
   }
 ];
 
+export const ALL_PERMISSIONS = PERMISSION_GROUPS.flatMap(g => g.permissions.map(p => p.key));
+
 /**
- * Builds an explicit 70-key permissions map for a given department
- * Every single permission in ALL_PERMISSIONS is definitively true or false
+ * Builds an explicit complete permissions map for a given department.
+ * Every single permission in ALL_PERMISSIONS is definitively true or false.
  */
 export function buildDeptPermissions(deptId) {
   const base = {};
@@ -258,6 +292,7 @@ export function buildDeptPermissions(deptId) {
   grant([
     'dashboard.view', 'search.global', 'search.clients',
     'filters.advanced', 'filters.by_wilaya', 'filters.by_program',
+    'settings.view', 'settings.edit',
     'account.view', 'account.change_password', 'account.manage_sessions'
   ]);
 
@@ -268,9 +303,13 @@ export function buildDeptPermissions(deptId) {
     case 'Service Pré-vente':
       grant([
         'clients.view', 'clients.create', 'clients.edit', 'clients.view_sensitive',
-        'clients.manage_status', 'clients.view_timeline', 'clients.view_contact_history',
+        'clients.manage_status', 'clients.gps', 'clients.view_report',
+        'clients.view_timeline', 'clients.view_contact_history',
         'contacts.view_history', 'contacts.create_entry', 'contacts.edit_entry',
-        'features.view', 'features.create', 'analytics.view'
+        'features.view', 'features.create',
+        'tasks.view', 'tasks.create', 'tasks.edit',
+        'backlog.view',
+        'analytics.view'
       ]);
       break;
 
@@ -281,11 +320,16 @@ export function buildDeptPermissions(deptId) {
     case 'Service Commercial':
       grant([
         'clients.view', 'clients.create', 'clients.edit', 'clients.export',
-        'clients.view_sensitive', 'clients.manage_status', 'clients.view_timeline',
-        'clients.view_contact_history', 'programs.view', 'programs.create', 'programs.edit',
+        'clients.view_sensitive', 'clients.manage_status', 'clients.gps',
+        'clients.view_report', 'clients.view_timeline', 'clients.view_contact_history',
+        'programs.view', 'programs.create', 'programs.edit',
         'programs.view_licenses', 'programs.manage_licenses', 'programs.view_installations',
+        'programs.sync_version', 'programs.view_explorer', 'programs.export',
         'contacts.view_history', 'contacts.create_entry', 'contacts.edit_entry',
-        'reports.view', 'reports.export', 'analytics.view'
+        'reports.view', 'reports.weekly', 'reports.geo', 'reports.export',
+        'tasks.view', 'tasks.create', 'tasks.edit',
+        'backlog.view',
+        'analytics.view'
       ]);
       break;
 
@@ -295,12 +339,17 @@ export function buildDeptPermissions(deptId) {
     case 'Service Suivi':
       grant([
         'clients.view', 'clients.create', 'clients.edit', 'clients.view_sensitive',
-        'clients.manage_status', 'clients.view_timeline', 'clients.view_contact_history',
+        'clients.manage_status', 'clients.gps', 'clients.cleanup', 'clients.view_report',
+        'clients.view_timeline', 'clients.view_contact_history',
+        'timeline.view', 'timeline.export',
         'issues.view', 'issues.create', 'issues.edit', 'issues.change_status',
         'issues.change_priority', 'issues.change_type', 'issues.add_notes',
         'features.view', 'features.create', 'features.edit', 'features.change_status',
         'features.add_notes', 'contacts.view_history', 'contacts.create_entry',
-        'contacts.edit_entry', 'reports.view', 'analytics.view'
+        'contacts.edit_entry', 'reports.view', 'reports.weekly', 'reports.geo',
+        'tasks.view', 'tasks.create', 'tasks.edit', 'tasks.assign',
+        'backlog.view', 'backlog.create', 'backlog.edit',
+        'analytics.view', 'analytics.view_risks'
       ]);
       break;
 
@@ -311,13 +360,20 @@ export function buildDeptPermissions(deptId) {
     case 'تقني':
     case 'Service Technique':
       grant([
-        'clients.view', 'clients.edit', 'clients.view_sensitive', 'clients.view_timeline',
+        'clients.view', 'clients.edit', 'clients.view_sensitive',
+        'clients.view_timeline', 'clients.view_report',
+        'timeline.view', 'timeline.sync',
         'programs.view', 'programs.create', 'programs.edit', 'programs.delete',
         'programs.view_licenses', 'programs.manage_licenses', 'programs.view_installations',
+        'programs.sync_version', 'programs.view_explorer',
         'issues.view', 'issues.create', 'issues.edit', 'issues.delete', 'issues.change_status',
         'issues.change_priority', 'issues.change_type', 'issues.add_notes', 'issues.resolve',
         'issues.reopen', 'issues.close', 'features.view', 'features.create', 'features.edit',
-        'features.delete', 'features.change_status', 'features.add_notes', 'analytics.view'
+        'features.delete', 'features.change_status', 'features.add_notes',
+        'reports.weekly',
+        'tasks.view', 'tasks.create', 'tasks.edit',
+        'backlog.view', 'backlog.create', 'backlog.edit', 'backlog.manage',
+        'analytics.view', 'analytics.view_risks'
       ]);
       break;
 

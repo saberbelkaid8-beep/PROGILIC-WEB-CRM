@@ -19,6 +19,7 @@ let internalState = {
   gi: false,
   showAdvFil: false,
   showStaffManager: false,
+  staffPermQuery: '',
   showStaffPortal: true,
   fWilaya: '',
   fCommune: '',
@@ -57,6 +58,7 @@ let internalState = {
   cleanupMode: 'balanced',
   cleanupIsExecuting: false,
   tasks: [],
+  weeklyReportPeriodType: 'weekly',
   weeklyReportOffset: 0,
   weeklyReportData: null,
   weeklyReportHistory: [],
@@ -78,7 +80,7 @@ let internalState = {
     totalClients: 0,
     totalPrograms: 0,
     totalLicensedDevices: 0,
-    averageScore: 100,
+    averageScore: 0,
     totalOpenIssues: 0
   }
 };
@@ -351,6 +353,7 @@ export function resetTenantSessionState() {
     cleanupMode: 'balanced',
     cleanupIsExecuting: false,
     tasks: [],
+    weeklyReportPeriodType: 'weekly',
     weeklyReportOffset: 0,
     weeklyReportData: null,
     weeklyReportHistory: [],
@@ -369,7 +372,7 @@ export function resetTenantSessionState() {
       totalClients: 0,
       totalPrograms: 0,
       totalLicensedDevices: 0,
-      averageScore: 100,
+      averageScore: 0,
       totalOpenIssues: 0
     }
   });
@@ -436,8 +439,34 @@ export function setStaffUsers(users, tenantId) {
   const tid = tenantId || getActiveTenantId();
   const safeUsers = Array.isArray(users) ? users : [];
   staffUsers = safeUsers;
+  const patch = { staffUsers };
+
+  if (currentStaffUser && currentStaffUser.id) {
+    const matched = safeUsers.find(u => u.id === currentStaffUser.id);
+    if (matched) {
+      currentStaffUser = { ...matched };
+      patch.currentStaffUser = currentStaffUser;
+    }
+  }
+
+  if (currentUser && currentUser.isEmployee) {
+    const empId = currentUser.employeeId || currentUser.id;
+    const matchedEmp = safeUsers.find(u => u.id === empId);
+    if (matchedEmp) {
+      currentUser = Object.freeze({
+        ...currentUser,
+        permissions: { ...(matchedEmp.permissions || {}) },
+        department: matchedEmp.department,
+        position: matchedEmp.position,
+        status: matchedEmp.status,
+        displayName: matchedEmp.fullName || matchedEmp.name || currentUser.displayName
+      });
+      patch.currentUser = currentUser;
+    }
+  }
+
   // Strictly Online: No local staff list updates
-  updateState({ staffUsers });
+  updateState(patch);
 }
 
 export function setCurrentStaffUser(staff, tenantId) {
@@ -453,6 +482,10 @@ export function hasPermission(perm) {
     if (currentUser && (currentUser.role === 'gerant' || currentUser.email === 'admin@progilic.dz' || !currentUser.isEmployee)) {
       return true;
     }
+    return false;
+  }
+  // Disabled account immediately revokes all permissions
+  if (staff.status === 'معطل') {
     return false;
   }
   // The President / General Manager (Gérant) always possesses all permissions
@@ -476,6 +509,9 @@ export function hasPermission(perm) {
     'clients.delete': 'canDeleteClients',
     'clients.export': 'canExportData',
     'clients.manage_status': 'canEditClients',
+    'clients.gps': 'canEditClients',
+    'clients.cleanup': 'canEditClients',
+    'clients.view_report': 'canViewDashboard',
     'programs.view': 'canManagePrograms',
     'programs.create': 'canManagePrograms',
     'programs.edit': 'canManagePrograms',
@@ -483,6 +519,9 @@ export function hasPermission(perm) {
     'programs.manage_licenses': 'canManageLicenses',
     'programs.view_licenses': 'canManageLicenses',
     'programs.view_installations': 'canManagePrograms',
+    'programs.sync_version': 'canManagePrograms',
+    'programs.view_explorer': 'canManagePrograms',
+    'programs.export': 'canExportData',
     'issues.view': 'canManageIssues',
     'issues.create': 'canManageIssues',
     'issues.edit': 'canManageIssues',
@@ -500,6 +539,8 @@ export function hasPermission(perm) {
     'contacts.delete_entry': 'canManageContacts',
     'dashboard.view': 'canViewDashboard',
     'reports.view': 'canViewDashboard',
+    'reports.weekly': 'canViewDashboard',
+    'reports.geo': 'canViewDashboard',
     'reports.export': 'canExportData',
     'analytics.view': 'canAccessAi',
     'users.view': 'canManageEmployees',
@@ -518,7 +559,8 @@ export function hasPermission(perm) {
     'backup.create': 'canManageBackups',
     'backup.download': 'canManageBackups',
     'backup.restore': 'canManageBackups',
-    'backup.delete': 'canManageBackups'
+    'backup.delete': 'canManageBackups',
+    'data.import': 'canManageBackups'
   };
 
   const camelToDot = {

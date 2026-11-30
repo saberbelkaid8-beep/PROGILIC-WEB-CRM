@@ -221,21 +221,25 @@ export function renderGlobalTimeline() {
         </div>
         <div style="flex:1"></div>
         <div class="tl-actions">
-          <button class="db-btn" onclick="syncAllCrmServicesAction()" title="${t('مزامنة ورفع كافة خدمات وتراخيص الـ CRM الحالية إلى المخطط الزمني السحابي')}">
-            ${ic('zap', 15)} <span>${t('مزامنة كل خدمات الـ CRM')}</span>
-          </button>
+          ${hasPermission('timeline.sync') ? `
+            <button class="db-btn" onclick="syncAllCrmServicesAction()" title="${t('مزامنة ورفع كافة خدمات وتراخيص الـ CRM الحالية إلى المخطط الزمني السحابي')}">
+              ${ic('zap', 15)} <span>${t('مزامنة كل خدمات الـ CRM')}</span>
+            </button>
+          ` : ''}
           <button class="db-btn ghost" onclick="refreshGlobalTimeline()" title="${t('تحديث السجل')}">
             ${ic('refresh', 15)} <span>${t('تحديث')}</span>
           </button>
-          <button class="db-btn ghost" onclick="exportGlobalTimelineCSV()" title="${t('تصدير كـ CSV')}">
-            ${ic('download', 15)} <span>${t('تصدير CSV')}</span>
-          </button>
-          <button class="db-btn ghost" onclick="exportGlobalTimelineMarkdown()" title="${t('تصدير كملف Markdown (.md)')}">
-            ${ic('file', 15)} <span>${t('تصدير Markdown (.md)')}</span>
-          </button>
-          <button class="db-btn ghost" onclick="exportClientNamesMarkdown()" title="${t('تصدير أسماء العملاء فقط (.md)')}">
-            ${ic('users', 15)} <span>${t('أسماء العملاء (.md)')}</span>
-          </button>
+          ${hasPermission('timeline.export') ? `
+            <button class="db-btn ghost" onclick="exportGlobalTimelineCSV()" title="${t('تصدير كـ CSV')}">
+              ${ic('download', 15)} <span>${t('تصدير CSV')}</span>
+            </button>
+            <button class="db-btn ghost" onclick="exportGlobalTimelineMarkdown()" title="${t('تصدير كملف Markdown (.md)')}">
+              ${ic('file', 15)} <span>${t('تصدير Markdown (.md)')}</span>
+            </button>
+            <button class="db-btn ghost" onclick="exportClientNamesMarkdown()" title="${t('تصدير أسماء العملاء فقط (.md)')}">
+              ${ic('users', 15)} <span>${t('أسماء العملاء (.md)')}</span>
+            </button>
+          ` : ''}
         </div>
       </div>
 
@@ -444,12 +448,17 @@ export function renderGlobalTimeline() {
                               <span>·</span>
                               <span>${fullDateStr}</span>
                             </div>
-                            ${a.clientId ? `
+                            ${a.clientId ? (hasPermission('clients.view') ? `
                               <button class="tl-client-link" onclick="selClient(${a.clientId})" title="${t('فتح ملف العميل')}">
                                 ${ic('building', 13)}
                                 <span>${esc(a.clientName || ('عميل #' + a.clientId))}</span>
                               </button>
-                            ` : ''}
+                            ` : `
+                              <span class="tl-client-link" style="cursor:default;opacity:0.8">
+                                ${ic('building', 13)}
+                                <span>${esc(a.clientName || ('عميل #' + a.clientId))}</span>
+                              </span>
+                            `) : ''}
                           </div>
                         </div>
 

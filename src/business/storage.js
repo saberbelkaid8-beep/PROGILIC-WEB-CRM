@@ -1,4 +1,4 @@
-import { td, getProgramStats } from '../utils/index.js';
+import { td, getProgramStats, isOpenIssueStatus, isClosedIssueStatus, normalizeIssuePriority } from '../utils/index.js';
 import { showToast } from '../utils/toast.js';
 import { showConfirm } from '../utils/confirm.js';
 import { t } from '../utils/i18n.js';
@@ -228,7 +228,7 @@ export function sanitizeContact(ch) {
 }
 
 export function sanitizeClient(c) {
-  return {
+  const sanitized = {
     id: c.id,
     fullName: c.fullName || '',
     phone: c.phone || '',
@@ -243,12 +243,16 @@ export function sanitizeClient(c) {
     lastContact: c.lastContact || '',
     notes: c.notes || '',
     gps: c.gps || { lat: null, lng: null },
-    score: c.score || 100,
     programs: (c.programs || []).map(sanitizeProgram),
     issues: (c.issues || []).map(sanitizeIssue),
     requirements: (c.requirements || []).map(sanitizeReq),
     contactHistory: (c.contactHistory || []).map(sanitizeContact)
   };
+  const hasExplicitScore = c.score !== undefined && c.score !== null && !Number.isNaN(Number(c.score));
+  sanitized.score = hasExplicitScore
+    ? Number(c.score)
+    : computeScore({ ...sanitized, _subcollectionsLoaded: true }).total;
+  return sanitized;
 }
 
 let reconciledClientsWithActivities = new Set();
@@ -751,8 +755,21 @@ export function hydrateAllClientSubcollections(userId = null, options = {}) {
             return d && d > latest ? d : latest;
           }, liveTarget.lastContact || '');
 
-          const openIssuesCount = issues.filter(iss => iss && (iss.status === 'مفتوح' || iss.status === 'قيد المعالجة' || iss.status === 'جديد')).length;
-          const requirementsCount = requirements.length;
+          const openIssues = issues.filter(iss => iss && isOpenIssueStatus(iss.status));
+          const issuesByPriority = {
+            عاجل: openIssues.filter(iss => normalizeIssuePriority(iss.priority) === 'عاجل').length,
+            عالية: openIssues.filter(iss => iss.priority === 'عالية').length,
+            متوسطة: openIssues.filter(iss => iss.priority === 'متوسطة').length,
+            منخفضة: openIssues.filter(iss => iss.priority === 'منخفضة' || !iss.priority).length
+          };
+          const urgentIssuesCount = (issuesByPriority.عاجل || 0) + (issuesByPriority.عالية || 0);
+          const solvedIssuesCount = issues.filter(iss => iss && isClosedIssueStatus(iss.status)).length;
+          const reqsByStatus = {
+            مقترح: requirements.filter(r => r && (r.status === 'مقترح' || !r.status)).length,
+            'قيد الدراسة': requirements.filter(r => r && r.status === 'قيد الدراسة').length,
+            مخطط: requirements.filter(r => r && r.status === 'مخطط').length,
+            منفذ: requirements.filter(r => r && r.status === 'منفذ').length
+          };
 
           reconciledClientsWithActivities.add(`${liveTarget.id}:${activitiesLoaded ? 'full' : 'partial'}`);
 
@@ -768,8 +785,13 @@ export function hydrateAllClientSubcollections(userId = null, options = {}) {
               requirements,
               contactHistory,
               lastContact: latestContact || liveTarget.lastContact || '',
-              openIssuesCount,
-              requirementsCount,
+              openIssuesCount: openIssues.length,
+              solvedIssuesCount,
+              urgentIssuesCount,
+              issuesByPriority,
+              requirementsCount: requirements.length,
+              reqsByStatus,
+              contactsCount: contactHistory.length,
               _subcollectionsLoaded: true
             },
             reconciled
@@ -1013,8 +1035,16 @@ function normalizeClientSummary(docSnap, existingClient = null, preserveSubcolle
         installationsCount: existingClient.programs.reduce((s, p) => s + (Number(p?.installationsCount) || 1), 0),
         programNames: existingClient.programs.map(p => p?.programName).filter(Boolean),
         issues: existingClient.issues,
+        openIssuesCount: existingOpenIssuesCount,
+        solvedIssuesCount: existingSolvedIssuesCount,
+        issuesByPriority: existingClient.issuesByPriority || base.issuesByPriority,
+        urgentIssuesCount: existingClient.urgentIssuesCount !== undefined ? existingClient.urgentIssuesCount : base.urgentIssuesCount,
         requirements: existingClient.requirements,
+        requirementsCount: existingReqCount,
+        reqsByStatus: existingClient.reqsByStatus || base.reqsByStatus,
         contactHistory: existingClient.contactHistory,
+        contactsCount: existingContactsCount,
+        lastContact: existingClient.lastContact || base.lastContact || '',
         score: existingClient.score !== undefined ? existingClient.score : base.score,
         _subcollectionsLoaded: true
       };
@@ -1055,7 +1085,10 @@ export function startRealtimeSync(userId) {
     if (snapshot.exists()) {
       const data = snapshot.data();
       const nextNid = data.nid || 100;
-      const nextStats = data.stats || {};
+      const currentList = Array.isArray(clients) ? clients : [];
+      const nextStats = (hasClientsSnapshot && currentList.length > 0)
+        ? computeStats(currentList).stats
+        : (data.stats || {});
       const nextConnState = navigator?.onLine === false
         ? 'offline'
         : (fromCache ? 'cached-stale' : 'live');
@@ -1182,12 +1215,14 @@ export function startRealtimeSync(userId) {
       ? 'offline'
       : (fromCache ? 'cached-stale' : 'live');
 
+    const liveStats = computeStats(nextClients).stats;
     batch(() => {
       setSyncing(false);
       if (clientsChanged) {
         setClients(nextClients);
       }
       updateState({
+        stats: liveStats,
         clientsFromCache: fromCache,
         hasConfirmedServerSync: !fromCache || S.hasConfirmedServerSync,
         dataIsStale: fromCache,
@@ -1202,7 +1237,7 @@ export function startRealtimeSync(userId) {
       setSaveError(false);
     });
 
-    // Never run eager 4xN fleet hydration on huge accounts; keep dashboard subcollections hydrated for small/active changes.
+    // Keep dashboard subcollections hydrated for active accounts (quota-guarded).
     if (!fromCache && !_quotaBlocked && !globalThis?.__progilicFirestoreQuotaExceeded) {
       const hasLegacyInlineUnbackfilled = nextClients.some(c => {
         const inlineProgs = Array.isArray(c?.programs) ? c.programs.filter(Boolean) : [];
@@ -1213,7 +1248,7 @@ export function startRealtimeSync(userId) {
       } else if (
         S.view === 'dashboard' &&
         nextClients.length > 0 &&
-        nextClients.length <= 50 &&
+        nextClients.length <= 250 &&
         nextClients.some(c => c && !c._subcollectionsLoaded)
       ) {
         hydrateAllClientSubcollections(userId).catch(console.warn);
@@ -1554,7 +1589,7 @@ async function doLoadDataFromFirestore(user) {
           totalClients: 0,
           totalPrograms: 0,
           totalLicensedDevices: 0,
-          averageScore: 100,
+          averageScore: 0,
           totalOpenIssues: 0
         };
         try {
@@ -1753,7 +1788,7 @@ export function exportToCSV(){
     
     clients.forEach(c=>{
       const ps=getProgramStats(c);
-      const oi=(c.issues||[]).filter(i=>i.status==='مفتوح'||i.status==='قيد المعالجة').length;
+      const oi=(c.issues||[]).filter(i=>isOpenIssueStatus(i.status)).length;
       const sc=computeScore(c).total;
       
       const row=[
@@ -2040,7 +2075,7 @@ export function parseDumpOrJson(rawText) {
 
 export function importData(file){
   if(!file)return;
-  if (!hasPermission('backup.restore') && !isGerant()) {
+  if (!hasPermission('data.import') && !hasPermission('backup.restore') && !isGerant()) {
     showToast(t('⚠️ لا تملك صلاحية استيراد واسترجاع البيانات. يتم ضبط الصلاحيات من طرف الرئيس (Gérant).'), 'error');
     return;
   }
@@ -2128,6 +2163,10 @@ export function triggerImportDumOrJson(){
 }
 
 export async function clearAllData(){
+  if (!isGerant() && !hasPermission('system.purge')) {
+    showToast(t('⚠️ لا تملك صلاحية مسح جميع بيانات النظام.'), 'error');
+    return;
+  }
   const msg1 = S.lang === 'fr'
     ? '⚠️ Êtes-vous certain de vouloir supprimer définitivement toutes les données ?\nCette action est irréversible.'
     : (S.lang === 'en'
@@ -2156,7 +2195,7 @@ export async function clearAllData(){
       totalClients: 0,
       totalPrograms: 0,
       totalLicensedDevices: 0,
-      averageScore: 100,
+      averageScore: 0,
       totalOpenIssues: 0
     };
 

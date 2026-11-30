@@ -91,6 +91,10 @@ function getTimelineEventSvg(type) {
     case ActivityType.REQUIREMENT_ADDED:
     case ActivityType.REQUIREMENT_EDITED: return { icon: 'bulb', tone: 'var(--purple)' };
     case ActivityType.CONTACT_ADDED: return { icon: 'phone', tone: 'var(--sys-blue)' };
+    case ActivityType.TASK_ADDED: return { icon: 'clock', tone: 'var(--sys-blue)' };
+    case ActivityType.TASK_UPDATED: return { icon: 'edit', tone: 'var(--w)' };
+    case ActivityType.TASK_COMPLETED: return { icon: 'check', tone: 'var(--g)' };
+    case ActivityType.TASK_DELETED: return { icon: 'trash', tone: 'var(--r)' };
     case ActivityType.BACKUP_CREATED: return { icon: 'database', tone: 'var(--purple)' };
     case ActivityType.BACKUP_RESTORED: return { icon: 'refresh', tone: 'var(--w)' };
     case ActivityType.DATA_IMPORTED: return { icon: 'upload', tone: 'var(--g)' };
@@ -267,7 +271,7 @@ export function renderList() {
           <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
             ${cnt > 0 ? `<button class="btn btn-outline btn-sm" onclick="clearAdvFil()">${t('مسح الفلاتر')}</button>` : ''}
             ${hasPermission('clients.create') ? `<button class="btn btn-primary btn-sm" onclick="openModal('addClient')">${t('إضافة عميل جديد')}</button>` : ''}
-            ${isGerant() || hasPermission('backup.restore') ? `
+            ${isGerant() || hasPermission('data.import') || hasPermission('backup.restore') ? `
               <label class="btn btn-outline btn-sm" style="cursor:pointer;margin:0" title="${t('استيراد ملف .dum أو .json')}">
                 ${vIc('upload', 14)}
                 <span>${t('استيراد (.dum / .json)')}</span>
@@ -381,11 +385,13 @@ export function renderDetail() {
           </div>
           <div class="ch-acts">
             ${sBdg(c.status)}
-            ${(hasPermission('clients.edit') || hasPermission('canEditClients')) ? `
+            ${(hasPermission('clients.manage_status') || hasPermission('clients.edit') || hasPermission('canEditClients')) ? `
               <button class="btn ${isConfirmedClientStatus(c.status) ? 'btn-outline' : 'btn-success-soft'} btn-sm" onclick="toggleClientConfirmationStatus(${c.id})">
                 ${vIc(isConfirmedClientStatus(c.status) ? 'x' : 'check', 14)}
                 <span>${isConfirmedClientStatus(c.status) ? t('تحويل لغير مؤكد') : t('تأكيد العميل')}</span>
               </button>
+            ` : ''}
+            ${(hasPermission('clients.edit') || hasPermission('canEditClients')) ? `
               <button class="btn btn-outline btn-sm" onclick="openModal('editClient')">${vIc('edit', 14)} <span>${t('تعديل')}</span></button>
             ` : ''}
           </div>
@@ -415,7 +421,7 @@ export function renderDetail() {
         ${hasPermission('features.view') ? `<button class="tabBtn${S.tab === 'requirements' ? ' on' : ''}" onclick="setTab('requirements')">${vIc('bulb', 14)} <span>${t('المتطلبات')}</span> <span class="tab-count num">${cRequirements.length}</span></button>` : ''}
         ${hasPermission('contacts.view_history') ? `<button class="tabBtn${S.tab === 'contacts' ? ' on' : ''}" onclick="setTab('contacts')">${vIc('phone', 14)} <span>${t('التواصل')}</span> <span class="tab-count num">${(c.contactHistory || []).length}</span></button>` : ''}
         ${hasPermission('clients.view_timeline') ? `<button class="tabBtn${S.tab === 'timeline' ? ' on' : ''}" onclick="setTab('timeline')">${vIc('clock', 14)} <span>${t('الخط الزمني')}</span></button>` : ''}
-        ${hasPermission('reports.view') ? `<button class="tabBtn${S.tab === 'report' ? ' on' : ''}" onclick="setTab('report')">${vIc('file', 14)} <span>${t('التقرير')}</span></button>` : ''}
+        ${hasPermission('clients.view_report') || hasPermission('reports.view') ? `<button class="tabBtn${S.tab === 'report' ? ' on' : ''}" onclick="setTab('report')">${vIc('file', 14)} <span>${t('التقرير')}</span></button>` : ''}
         ${hasPermission('analytics.view') ? `<button class="tabBtn${S.tab === 'intelligence' ? ' on' : ''}" onclick="setTab('intelligence')">${vIc('cpu', 14)} <span>${t('الذكاء')}</span></button>` : ''}
       </div>
 
@@ -426,7 +432,7 @@ export function renderDetail() {
         ${S.tab === 'requirements' && hasPermission('features.view') ? renderReqs(c) : ''}
         ${S.tab === 'contacts' && hasPermission('contacts.view_history') ? renderContacts(c) : ''}
         ${S.tab === 'timeline' && hasPermission('clients.view_timeline') ? renderTimeline(c) : ''}
-        ${S.tab === 'report' && hasPermission('reports.view') ? renderReport(c) : ''}
+        ${S.tab === 'report' && (hasPermission('clients.view_report') || hasPermission('reports.view')) ? renderReport(c) : ''}
         ${S.tab === 'intelligence' && hasPermission('analytics.view') ? renderIntelligence(c) : ''}
       </div>
     </div>
@@ -434,9 +440,11 @@ export function renderDetail() {
 }
 
 function renderOverview(c) {
+  const canGps = hasPermission('clients.gps') || hasPermission('clients.edit') || hasPermission('canEditClients');
+  const canEditClient = hasPermission('clients.edit') || hasPermission('canEditClients');
   const gpsSection = c.gps && c.gps.lat
-    ? `<div class="gps-row">${vIc('pin', 16)}<span class="gps-coords num">${c.gps.lat}, ${c.gps.lng}</span><button class="btn btn-blue-soft btn-xs" onclick="captureGPS()">${S.lang === 'fr' ? 'Mettre à jour GPS' : S.lang === 'en' ? 'Update GPS' : 'تحديث GPS'}</button></div>`
-    : `<button class="btn btn-blue-soft btn-sm" style="margin-top:12px;width:100%" onclick="captureGPS()">${vIc('pin', 14)} <span>${S.lang === 'fr' ? 'Définir position GPS' : S.lang === 'en' ? 'Set GPS Location' : 'تحديد الموقع بـ GPS'}</span></button>`;
+    ? `<div class="gps-row">${vIc('pin', 16)}<span class="gps-coords num">${c.gps.lat}, ${c.gps.lng}</span>${canGps ? `<button class="btn btn-blue-soft btn-xs" onclick="captureGPS()">${S.lang === 'fr' ? 'Mettre à jour GPS' : S.lang === 'en' ? 'Update GPS' : 'تحديث GPS'}</button>` : ''}</div>`
+    : (canGps ? `<button class="btn btn-blue-soft btn-sm" style="margin-top:12px;width:100%" onclick="captureGPS()">${vIc('pin', 14)} <span>${S.lang === 'fr' ? 'Définir position GPS' : S.lang === 'en' ? 'Set GPS Location' : 'تحديد الموقع بـ GPS'}</span></button>` : '');
 
   const hasBiz = c.businessType || c.businessField;
   const bizCard = hasBiz
@@ -448,10 +456,10 @@ function renderOverview(c) {
         </div>
         <span class="biz-badge">${S.lang === 'fr' ? 'Fiche activité' : S.lang === 'en' ? 'Business Profile' : 'ملف النشاط'}</span>
       </div>`
-    : `<div class="biz-profile" style="cursor:pointer" onclick="openModal('editClient')">
+    : `<div class="biz-profile" ${canEditClient ? `style="cursor:pointer" onclick="openModal('editClient')"` : ''}>
         <div class="biz-icon">${vIc('building', 20)}</div>
-        <div class="biz-info"><div class="biz-empty">${S.lang === 'fr' ? 'Activité non définie — cliquez pour ajouter' : S.lang === 'en' ? 'No activity defined — click to set' : 'لم يُحدد النشاط التجاري — اضغط لإضافته'}</div></div>
-        <span class="biz-badge">+ ${t('إضافة')}</span>
+        <div class="biz-info"><div class="biz-empty">${S.lang === 'fr' ? 'Activité non définie' : S.lang === 'en' ? 'No activity defined' : 'لم يُحدد النشاط التجاري'}</div></div>
+        ${canEditClient ? `<span class="biz-badge">+ ${t('إضافة')}</span>` : ''}
       </div>`;
 
   const an = generateAutoNote(c);
@@ -488,7 +496,7 @@ function renderOverview(c) {
       <div class="iitem"><div class="ilbl">${t('توزيع الفئات والمنصات')}</div><div class="ival ${cb.groupedSummary.length ? '' : 'muted'}">${categoriesOverview}</div></div>
       <div class="iitem"><div class="ilbl">${t('تاريخ البداية')}</div><div class="ival num">${fmtD(c.startDate)}</div></div>
       <div class="iitem"><div class="ilbl">${t('نوع الترخيص')}</div><div class="ival" style="color:var(--brand);font-weight:700">${t('مدى الحياة (Licence à vie)')}</div></div>
-      <div class="iitem"><div class="ilbl">${t('آخر تواصل')}</div><div class="ival"><span class="last-contact-clickable num" onclick="setTab('contacts')" title="${t('عرض التفاصيل')}">${fmtD(c.lastContact) || '—'}</span></div></div>
+      <div class="iitem"><div class="ilbl">${t('آخر تواصل')}</div><div class="ival"><span class="${hasPermission('contacts.view_history') ? 'last-contact-clickable ' : ''}num" ${hasPermission('contacts.view_history') ? `onclick="setTab('contacts')" title="${t('عرض التفاصيل')}"` : ''}>${fmtD(c.lastContact) || '—'}</span></div></div>
     </div>
 
     ${gpsSection}
@@ -598,6 +606,7 @@ function renderPrograms(c) {
   const cb = getClientCategoryBreakdown(c);
   const progs = c.programs || [];
   const canEdit = hasPermission('programs.edit');
+  const canSyncVer = hasPermission('programs.sync_version') || canEdit;
   return `
     <div class="prog-summary">
       <div class="ps-item ps-active"><div class="ps-val num">${ps.total}</div><div class="ps-lbl">${t('إجمالي البرامج')}</div></div>
@@ -607,7 +616,7 @@ function renderPrograms(c) {
     <div class="pane-hdr">
       <span class="pane-title">${t('قائمة البرامج والتراخيص')}</span>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
-        ${canEdit && progs.length > 0 ? `<button class="btn btn-outline btn-sm" onclick="openModal('syncProgramVersion')">${vIc('refresh', 14)} <span>${t('تحديث إصدار برنامج')}</span></button>` : ''}
+        ${canSyncVer && progs.length > 0 ? `<button class="btn btn-outline btn-sm" onclick="openModal('syncProgramVersion')">${vIc('refresh', 14)} <span>${t('تحديث إصدار برنامج')}</span></button>` : ''}
         ${hasPermission('programs.create') ? `<button class="btn btn-primary btn-sm" onclick="openModal('addProgram')">${vIc('plus', 14)} <span>${t('برنامج جديد')}</span></button>` : ''}
       </div>
     </div>
@@ -753,7 +762,7 @@ function renderReport(c) {
         </div>
         <div class="rh-meta">
           <span class="rh-mi">${vIc('pin', 13)} <span>${esc(c.wilaya) || '—'}</span></span>
-          <span class="rh-mi" dir="ltr">${vIc('phone', 13)} <span class="num">${esc(c.phone) || '—'}</span></span>
+          <span class="rh-mi" dir="ltr">${vIc('phone', 13)} <span class="num">${hasPermission('clients.view_sensitive') ? (esc(c.phone) || '—') : (c.phone ? '0550•• ••••' : '—')}</span></span>
           <span class="rh-mi">${vIc('briefcase', 13)} <span>${esc(c.businessType) || '—'}</span></span>
           <span class="rh-mi">${vIc('cal', 13)} <span>${t('تاريخ التقرير:')} ${new Date().toLocaleDateString(locale, { day: 'numeric', month: 'long', year: 'numeric' })}</span></span>
         </div>
@@ -877,7 +886,7 @@ function renderReport(c) {
         ${actions.map(a => `<div class="rep-action ${a.cls}"><span class="rep-action-icon">${vIc(a.icon, 15)}</span><span>${esc(a.text)}</span></div>`).join('')}
       </div>
 
-      <button class="btn btn-outline rep-print" onclick="window.print()">${vIc('printer', 14)} <span>طباعة / تصدير PDF</span></button>
+      ${hasPermission('reports.export') ? `<button class="btn btn-outline rep-print" onclick="window.print()">${vIc('printer', 14)} <span>${t('طباعة / تصدير PDF')}</span></button>` : ''}
     </div>
   `;
 }
@@ -984,6 +993,8 @@ function renderIntelligence(c) {
 }
 
 export function renderGlobalIntelligence() {
+  if (!hasPermission('analytics.view')) return '';
+  const canOpenClient = hasPermission('clients.view');
   const gs = computeGlobalStats();
   const alerts = computeAlerts();
   const crossIssues = gs.crossIssues;
@@ -1009,7 +1020,7 @@ export function renderGlobalIntelligence() {
           <div class="gi-sec">
             <div class="gi-sec-title">${t('تذاكر متجاوزة لوقت الاستجابة (SLA)')}</div>
             ${gs.slaBreachedIssues.slice(0, 5).map(iss => `
-              <div class="gi-card" style="border-color:rgba(255,159,10,0.35);background:rgba(255,159,10,0.06);cursor:pointer" onclick="S.gi=false;selClient(${iss.clientId})">
+              <div class="gi-card" style="border-color:rgba(255,159,10,0.35);background:rgba(255,159,10,0.06);${canOpenClient ? 'cursor:pointer' : ''}" ${canOpenClient ? `onclick="S.gi=false;selClient(${iss.clientId})"` : ''}>
                 <div class="gi-card-title">
                   ${vIc('clock', 14)}
                   <span class="bdg bdg-y">${esc(iss.priority || 'متوسطة')}</span>
@@ -1025,7 +1036,7 @@ export function renderGlobalIntelligence() {
           <div class="gi-sec">
             <div class="gi-sec-title">${t('أبرز العملاء وتراخيصهم')}</div>
             ${gs.topClients.map(item => `
-              <div class="gi-card" style="cursor:pointer" onclick="S.gi=false;selClient(${item.client.id})">
+              <div class="gi-card" style="${canOpenClient ? 'cursor:pointer' : ''}" ${canOpenClient ? `onclick="S.gi=false;selClient(${item.client.id})"` : ''}>
                 <div class="gi-card-title">
                   ${vIc('package', 14)}
                   <span class="bdg bdg-b num">${item.devicesCount} ${t('جهاز')}</span>
@@ -1061,7 +1072,7 @@ export function renderGlobalIntelligence() {
           <div class="gi-sec">
             <div class="gi-sec-title">فرص ميزات محتملة (من المشاكل)</div>
             ${gs.featureOpps.slice(0, 5).map(f => `
-              <div class="gi-card" style="cursor:pointer" onclick="S.gi=false;selClient(${f.clientId})">
+              <div class="gi-card" style="${canOpenClient ? 'cursor:pointer' : ''}" ${canOpenClient ? `onclick="S.gi=false;selClient(${f.clientId})"` : ''}>
                 <div class="gi-card-title">${vIc('bulb', 14)} <span>${esc(f.title)}</span></div>
                 <div class="gi-card-body">العميل: ${esc(f.clientName)} — تكرار: <span class="num">${f.repeatCount}</span> مرة — مصدر: ${esc(f.source)}</div>
               </div>
@@ -1073,7 +1084,7 @@ export function renderGlobalIntelligence() {
           <div class="gi-sec">
             <div class="gi-sec-title">أهم المتطلبات (مرتبة بالتأثير والأولوية)</div>
             ${gs.topReqs.map(r => `
-              <div class="gi-card" style="cursor:pointer" onclick="S.gi=false;selClient(${r.clientId})">
+              <div class="gi-card" style="${canOpenClient ? 'cursor:pointer' : ''}" ${canOpenClient ? `onclick="S.gi=false;selClient(${r.clientId})"` : ''}>
                 <div class="gi-card-title">${esc(r.title)}</div>
                 <div class="gi-card-body">${esc(r.clientName)} — ${esc(r.type)} — تأثير ${esc(r.impact)} — ${esc(r.status)}</div>
               </div>

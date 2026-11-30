@@ -13,6 +13,7 @@ import {
   buildWeeklyClientReport,
   formatWeeklyReportCSV,
   formatWeeklyReportMarkdown,
+  getPeriodBounds,
   getWeekBounds,
   getWeeklyReportFingerprint
 } from '../weeklyReportService.js';
@@ -63,7 +64,8 @@ function computeCrmWeeklyInputSig(tenantId) {
     .filter(Boolean)
     .map(tk => `${tk.id}:${tk.status || ''}:${tk.updatedAt || ''}:${tk.completedAt || ''}`)
     .join('|');
-  return `${tenantId || ''}|${Number(S.weeklyReportOffset) || 0}|${S.dbWilaya || 'all'}|${clientSig}|${actSig}|${taskSig}`;
+  const periodType = S.weeklyReportPeriodType || 'weekly';
+  return `${tenantId || ''}|${periodType}|${Number(S.weeklyReportOffset) || 0}|${S.dbWilaya || 'all'}|${clientSig}|${actSig}|${taskSig}`;
 }
 
 export function resetWeeklyReportAutoSyncState() {
@@ -78,13 +80,15 @@ export function resetWeeklyReportAutoSyncState() {
   _syncedFingerprints.clear();
 }
 
-export function getActiveReport(offset = S.weeklyReportOffset || 0) {
+export function getActiveReport(offset = S.weeklyReportOffset || 0, periodType = S.weeklyReportPeriodType || 'weekly') {
   const safeOffset = Number(offset) || 0;
+  const safeType = (periodType === 'monthly' || periodType === 'yearly') ? periodType : 'weekly';
   const wilayaScope = S.dbWilaya || 'all';
   if (
     S.weeklyReportMode === 'snapshot' &&
     S.weeklyReportData &&
-    Number(S.weeklyReportData.weekOffset) === safeOffset &&
+    (S.weeklyReportData.periodType || 'weekly') === safeType &&
+    Number(S.weeklyReportData.weekOffset ?? S.weeklyReportData.offset) === safeOffset &&
     (S.weeklyReportData.wilayaScope || 'all') === wilayaScope
   ) {
     return S.weeklyReportData;
@@ -93,6 +97,8 @@ export function getActiveReport(offset = S.weeklyReportOffset || 0) {
     clients,
     activities: S.globalActivities || [],
     tasks: S.tasks || [],
+    periodType: safeType,
+    offset: safeOffset,
     weekOffset: safeOffset,
     wilaya: wilayaScope,
     source: 'live-sync',
@@ -108,7 +114,7 @@ export async function flushWeeklyReportAutoSync(options = {}) {
   if (!tenantId || !currentUser || !isOnline || S.isOnline === false || quotaExceeded) {
     return null;
   }
-  if (!hasPermission('dashboard.view') && !hasPermission('reports.view')) {
+  if (!hasPermission('reports.weekly') && !hasPermission('reports.view') && !hasPermission('dashboard.view')) {
     return null;
   }
   if (S.weeklyReportMode === 'snapshot' || S.weeklyReportLoading) {
@@ -119,6 +125,7 @@ export async function flushWeeklyReportAutoSync(options = {}) {
     return null;
   }
 
+  const periodType = options.periodType || S.weeklyReportPeriodType || 'weekly';
   const weekOffset = options.weekOffset !== undefined
     ? Number(options.weekOffset) || 0
     : (Number(S.weeklyReportOffset) || 0);
@@ -128,6 +135,8 @@ export async function flushWeeklyReportAutoSync(options = {}) {
     clients,
     activities: S.globalActivities || [],
     tasks: S.tasks || [],
+    periodType,
+    offset: weekOffset,
     weekOffset,
     wilaya: wilayaScope,
     source: 'auto-sync',
@@ -224,23 +233,27 @@ export function initWeeklyReportRealtimeAutoSync() {
 }
 
 export async function generateWeeklyReport(options = {}) {
-  if (!hasPermission('dashboard.view') && !hasPermission('reports.view')) {
-    showToast(t('ليس لديك صلاحية توليد التقارير الأسبوعية'), 'error');
+  if (!hasPermission('reports.weekly') && !hasPermission('reports.view')) {
+    if (!options.silent) {
+      showToast(t('⚠️ لا تملك صلاحية توليد أو عرض التقرير الأسبوعي.'), 'error');
+    }
     return null;
   }
 
+  const periodType = options.periodType || S.weeklyReportPeriodType || 'weekly';
   const weekOffset = options.weekOffset !== undefined
     ? Number(options.weekOffset) || 0
     : (Number(S.weeklyReportOffset) || 0);
   const saveToFirestore = options.saveToFirestore !== false;
 
+  S.weeklyReportPeriodType = periodType;
   S.weeklyReportOffset = weekOffset;
   S.weeklyReportMode = 'live';
   S.weeklyReportLoading = true;
   S.weeklyReportError = null;
   R();
 
-  const bounds = getWeekBounds(weekOffset);
+  const bounds = getPeriodBounds(periodType, weekOffset);
   const tenantId = getActiveTenantId();
   const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
   const quotaExceeded = typeof globalThis !== 'undefined' && Boolean(globalThis.__progilicFirestoreQuotaExceeded);
@@ -258,8 +271,8 @@ export async function generateWeeklyReport(options = {}) {
         await hydrateAllClientSubcollections(tenantId);
       }
 
-      const startIso = bounds.prevWeekStart.toISOString();
-      const endIso = bounds.weekEndExclusive.toISOString();
+      const startIso = bounds.prevPeriodStart.toISOString();
+      const endIso = bounds.periodEndExclusive.toISOString();
       const fetchedActivities = await getTenantActivitiesInRange(tenantId, startIso, endIso, 600);
       if (Array.isArray(fetchedActivities) && fetchedActivities.length > 0) {
         mergedActivities = mergeActivityLists(mergedActivities, fetchedActivities);
@@ -276,6 +289,8 @@ export async function generateWeeklyReport(options = {}) {
       clients,
       activities: mergedActivities,
       tasks: S.tasks || [],
+      periodType,
+      offset: weekOffset,
       weekOffset,
       wilaya: S.dbWilaya || 'all',
       source,
@@ -306,18 +321,21 @@ export async function generateWeeklyReport(options = {}) {
     R();
 
     if (!options.silent) {
-      showToast(t('تم توليد التقرير الأسبوعي من بيانات Firestore بنجاح'));
+      const typeLabel = periodType === 'monthly' ? t('الشهري') : (periodType === 'yearly' ? t('السنوي') : t('الأسبوعي'));
+      showToast(`${t('تم توليد التقرير')} ${typeLabel} ${t('من بيانات Firestore بنجاح')}`);
     }
     return report;
   } catch (error) {
     console.error('[WeeklyReport] Generation failed:', error);
     S.weeklyReportLoading = false;
-    S.weeklyReportError = error?.message || t('تعذر جلب بيانات التقرير الأسبوعي من Firestore');
+    S.weeklyReportError = error?.message || t('تعذر جلب بيانات التقرير من Firestore');
     if (clients.length > 0 || mergedActivities.length > 0) {
       S.weeklyReportData = buildWeeklyClientReport({
         clients,
         activities: mergedActivities,
         tasks: S.tasks || [],
+        periodType,
+        offset: weekOffset,
         weekOffset,
         wilaya: S.dbWilaya || 'all',
         source: 'fallback-cache',
@@ -349,6 +367,10 @@ export async function loadSavedWeeklyReports() {
 }
 
 export function setWeeklyReportRange(offset) {
+  if (!hasPermission('reports.weekly') && !hasPermission('reports.view')) {
+    showToast(t('⚠️ لا تملك صلاحية عرض التقرير الأسبوعي للعملاء.'), 'error');
+    return;
+  }
   const safeOffset = Number(offset) || 0;
   S.weeklyReportOffset = safeOffset;
   S.weeklyReportMode = 'live';
@@ -357,11 +379,38 @@ export function setWeeklyReportRange(offset) {
     clients,
     activities: S.globalActivities || [],
     tasks: S.tasks || [],
+    periodType: S.weeklyReportPeriodType || 'weekly',
+    offset: safeOffset,
     weekOffset: safeOffset,
     wilaya: S.dbWilaya || 'all',
     source: 'live-sync',
     generatedBy: getActorDisplayName()
   });
+  R();
+}
+
+export function setWeeklyReportPeriodType(periodType) {
+  if (!hasPermission('reports.weekly') && !hasPermission('reports.view')) {
+    showToast(t('⚠️ لا تملك صلاحية عرض التقرير الأسبوعي للعملاء.'), 'error');
+    return;
+  }
+  const safeType = (periodType === 'monthly' || periodType === 'yearly') ? periodType : 'weekly';
+  if (S.weeklyReportPeriodType === safeType && S.weeklyReportMode === 'live' && S.weeklyReportData) return;
+  S.weeklyReportPeriodType = safeType;
+  S.weeklyReportOffset = 0;
+  S.weeklyReportMode = 'live';
+  S.weeklyReportData = buildWeeklyClientReport({
+    clients,
+    activities: S.globalActivities || [],
+    tasks: S.tasks || [],
+    periodType: safeType,
+    offset: 0,
+    weekOffset: 0,
+    wilaya: S.dbWilaya || 'all',
+    source: 'live-sync',
+    generatedBy: getActorDisplayName()
+  });
+  S.weeklyReportError = null;
   R();
 }
 
@@ -373,13 +422,20 @@ export function returnToLiveWeeklyReport() {
 }
 
 export function selectSavedWeeklyReport(reportId) {
+  if (!hasPermission('reports.weekly') && !hasPermission('reports.view')) {
+    showToast(t('⚠️ لا تملك صلاحية عرض التقرير الأسبوعي للعملاء.'), 'error');
+    return;
+  }
   if (!reportId) {
     returnToLiveWeeklyReport();
     return;
   }
   const match = (S.weeklyReportHistory || []).find(r => r && r.id === reportId);
   if (!match) return;
-  S.weeklyReportOffset = Number(match.weekOffset) || 0;
+  if (match.periodType) {
+    S.weeklyReportPeriodType = match.periodType;
+  }
+  S.weeklyReportOffset = Number(match.weekOffset ?? match.offset) || 0;
   S.weeklyReportMode = 'snapshot';
   S.weeklyReportData = match;
   S.weeklyReportError = null;
@@ -387,6 +443,10 @@ export function selectSavedWeeklyReport(reportId) {
 }
 
 export async function copyWeeklyReportSummary() {
+  if (!hasPermission('reports.export')) {
+    showToast(t('⚠️ لا تملك صلاحية تصدير أو نسخ التقارير.'), 'error');
+    return;
+  }
   const report = getActiveReport();
   const md = formatWeeklyReportMarkdown(report, S.lang || 'ar');
   try {
@@ -401,6 +461,10 @@ export async function copyWeeklyReportSummary() {
 }
 
 export function exportWeeklyReportMarkdown() {
+  if (!hasPermission('reports.export')) {
+    showToast(t('⚠️ لا تملك صلاحية تصدير التقارير.'), 'error');
+    return;
+  }
   const report = getActiveReport();
   const md = formatWeeklyReportMarkdown(report, S.lang || 'ar');
   const blob = new Blob([md], { type: 'text/markdown;charset=utf-8;' });
@@ -416,6 +480,10 @@ export function exportWeeklyReportMarkdown() {
 }
 
 export function exportWeeklyReportCSV() {
+  if (!hasPermission('reports.export')) {
+    showToast(t('⚠️ لا تملك صلاحية تصدير التقارير.'), 'error');
+    return;
+  }
   const report = getActiveReport();
   const csv = formatWeeklyReportCSV(report);
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });

@@ -2,8 +2,9 @@ import { S, clients, setClients, updateState, currentUser, setCurrentUser, hasPe
 import { persist, loadClientSubcollectionsIfNeeded, commitOnlineMutation } from '../storage.js';
 import { R } from '../../presentation/render-core.js';
 import { logActivity, ActivityType, getTimeline } from '../timelineService.js';
-import { gv, gc2, gc, gn, td } from '../../utils/index.js';
+import { gv, gc2, gc, gn, td, isOpenIssueStatus, isClosedIssueStatus, normalizeIssuePriority } from '../../utils/index.js';
 import { autoDetectFeatureOpp, computeScore } from '../intelligence.js';
+import { computeStats } from '../mergeDatabase.js';
 import { showToast } from '../../utils/toast.js';
 import { showConfirm, showPrompt } from '../../utils/confirm.js';
 import { t } from '../../utils/i18n.js';
@@ -19,9 +20,9 @@ function ensureOnlineForMutation() {
 
 function computeIssueSummaries(issuesList = []) {
   const safe = Array.isArray(issuesList) ? issuesList.filter(Boolean) : [];
-  const open = safe.filter(i => i.status === 'مفتوح' || i.status === 'قيد المعالجة' || i.status === 'جديد');
+  const open = safe.filter(i => isOpenIssueStatus(i.status));
   const issuesByPriority = {
-    عاجل: open.filter(i => i.priority === 'عاجل' || i.priority === 'عاجلة').length,
+    عاجل: open.filter(i => normalizeIssuePriority(i.priority) === 'عاجل').length,
     عالية: open.filter(i => i.priority === 'عالية').length,
     متوسطة: open.filter(i => i.priority === 'متوسطة').length,
     منخفضة: open.filter(i => i.priority === 'منخفضة' || !i.priority).length
@@ -29,7 +30,7 @@ function computeIssueSummaries(issuesList = []) {
   return {
     openIssuesCount: open.length,
     urgentIssuesCount: (issuesByPriority.عاجل || 0) + (issuesByPriority.عالية || 0),
-    solvedIssuesCount: safe.filter(i => i.status === 'محلول' || i.status === 'مغلق').length,
+    solvedIssuesCount: safe.filter(i => isClosedIssueStatus(i.status)).length,
     issuesByPriority
   };
 }
@@ -64,7 +65,22 @@ export async function saveContact() {
   const entry = { id: entryId, date, note: note.trim() };
   const updatedHistory = [...currentHistory, entry];
   const latest = updatedHistory.reduce((m, h) => h.date > m ? h.date : m, '') || c.lastContact || '';
-  const nextScore = computeScore({ ...c, contactHistory: updatedHistory, lastContact: latest }).total;
+  const nextScore = computeScore({
+    ...c,
+    contactHistory: updatedHistory,
+    lastContact: latest,
+    _subcollectionsLoaded: true
+  }).total;
+
+  const previewClients = clients.map(x => x && x.id === c.id ? {
+    ...x,
+    contactHistory: updatedHistory,
+    lastContact: latest,
+    contactsCount: updatedHistory.length,
+    score: nextScore,
+    _subcollectionsLoaded: true
+  } : x);
+  const { stats: nextStats } = computeStats(previewClients);
 
   let ack = null;
   try {
@@ -78,7 +94,7 @@ export async function saveContact() {
         contactsCount: updatedHistory.length,
         score: nextScore
       },
-      stats: S.stats,
+      stats: nextStats,
       concurrency: {
         baseVersion: Number(c.version || 0),
         expectedItemVersion: null,
@@ -96,6 +112,7 @@ export async function saveContact() {
   const syncedEntry = ack?.itemVersion ? { ...entry, version: ack.itemVersion } : entry;
   const finalHistory = [...currentHistory, syncedEntry];
 
+  S.stats = nextStats;
   setClients(clients.map(x => x && x.id === c.id ? {
     ...x,
     contactHistory: finalHistory,
@@ -106,8 +123,19 @@ export async function saveContact() {
     _dirtyLocal: isQueued
   } : x));
 
-  logActivity(c.id, ActivityType.CONTACT_ADDED, "تسجيل تواصل", `تم تسجيل تواصل جديد بتاريخ ${entry.date}. الملاحظة: "${entry.note}".`, isQueued ? 'local' : 'online-crm')
-    .catch(err => console.error(err));
+  logActivity(
+    c.id,
+    ActivityType.CONTACT_ADDED,
+    "تسجيل تواصل",
+    `تم تسجيل تواصل جديد بتاريخ ${entry.date}. الملاحظة: "${entry.note}".`,
+    isQueued ? 'local' : 'online-crm',
+    {
+      activityId: `act_contact_${c.id}_${entry.id}`,
+      contactId: entry.id,
+      clientName: c.fullName,
+      date: entry.date
+    }
+  ).catch(err => console.error(err));
   
   if (isQueued) {
     showToast(t('تم حفظ سجل التواصل محلياً وسيُزامن تلقائياً عند عودة الاتصال.'), 'warning');
@@ -136,7 +164,22 @@ export async function delContact(cid, hid) {
   const chToDelete = (c.contactHistory || []).find(h => h.id === hid);
   const nextHistory = (c.contactHistory || []).filter(h => h.id !== hid);
   const latest = nextHistory.reduce((m, h) => h.date > m ? h.date : m, '') || '';
-  const nextScore = computeScore({ ...c, contactHistory: nextHistory, lastContact: latest }).total;
+  const nextScore = computeScore({
+    ...c,
+    contactHistory: nextHistory,
+    lastContact: latest,
+    _subcollectionsLoaded: true
+  }).total;
+
+  const previewClients = clients.map(x => x && x.id === cid ? {
+    ...x,
+    contactHistory: nextHistory,
+    lastContact: latest,
+    contactsCount: nextHistory.length,
+    score: nextScore,
+    _subcollectionsLoaded: true
+  } : x);
+  const { stats: nextStats } = computeStats(previewClients);
 
   let ack = null;
   try {
@@ -149,7 +192,7 @@ export async function delContact(cid, hid) {
         contactsCount: nextHistory.length,
         score: nextScore
       },
-      stats: S.stats,
+      stats: nextStats,
       concurrency: {
         baseVersion: Number(c.version || 0),
         expectedItemVersion: chToDelete ? Number(chToDelete.version || 1) : null,
@@ -164,6 +207,7 @@ export async function delContact(cid, hid) {
   }
 
   const isQueued = Boolean(ack?.queued);
+  S.stats = nextStats;
   setClients(clients.map(x => x && x.id === cid ? {
     ...x,
     contactHistory: nextHistory,
@@ -175,8 +219,17 @@ export async function delContact(cid, hid) {
   } : x));
 
   const dateStr = chToDelete ? chToDelete.date : '';
-  logActivity(cid, ActivityType.CONTACT_DELETED, "حذف سجل تواصل", `تم إزالة سجل تواصل بتاريخ ${dateStr} من أرشيف العميل.`, isQueued ? 'local' : 'online-crm')
-    .catch(err => console.error(err));
+  logActivity(
+    cid,
+    ActivityType.CONTACT_DELETED,
+    "حذف سجل تواصل",
+    `تم إزالة سجل تواصل بتاريخ ${dateStr} من أرشيف العميل.`,
+    isQueued ? 'local' : 'online-crm',
+    {
+      clientName: c.fullName,
+      contactId: hid
+    }
+  ).catch(err => console.error(err));
   
   if (isQueued) {
     showToast(t('تم تسجيل الحذف محلياً وسيُزامن تلقائياً عند عودة الاتصال.'), 'warning');
@@ -188,9 +241,25 @@ export async function delContact(cid, hid) {
 
 // 2. Navigation Actions
 
-export function editIssue(cid, iid) { S.modal = 'editIssue'; S.form = { eid: iid }; R(); }
+export function editIssue(cid, iid) {
+  if (!hasPermission('issues.edit')) {
+    showToast(t('⚠️ لا تملك صلاحية تعديل المشاكل والتذاكر.'), 'error');
+    return;
+  }
+  S.modal = 'editIssue';
+  S.form = { eid: iid };
+  R();
+}
 
-export function editReq(cid, rid) { S.modal = 'editReq'; S.form = { eid: rid }; R(); }
+export function editReq(cid, rid) {
+  if (!hasPermission('features.edit')) {
+    showToast(t('⚠️ لا تملك صلاحية تعديل المتطلبات والطلبات.'), 'error');
+    return;
+  }
+  S.modal = 'editReq';
+  S.form = { eid: rid };
+  R();
+}
 
 export function autoFillConf() {
   const src = gv('fi_src'); const type = gv('fi_ty');
@@ -225,32 +294,78 @@ export async function saveIssue(editId) {
   const type = gv('fi_ty') || 'خطأ تقني';
   const confEl = document.getElementById('fi_co');
   const confidence = confEl ? parseInt(confEl.value) || 50 : 50;
-  
+  const statusVal = gv('fi_s') || 'مفتوح';
+
+  const existingIssues = Array.isArray(c.issues) ? c.issues : [];
+  let nextIssues = [...existingIssues];
+  let existingItemVersion = null;
+  let prevIssue = null;
+
+  if (eid !== null) {
+    const idx = nextIssues.findIndex(x => x.id === eid);
+    if (idx > -1) {
+      prevIssue = nextIssues[idx];
+      existingItemVersion = Number(prevIssue.version || 1);
+    }
+  }
+
+  let effectiveStatus = statusVal;
+  if (prevIssue && statusVal !== prevIssue.status) {
+    const wasClosed = isClosedIssueStatus(prevIssue.status);
+    const willBeClosed = isClosedIssueStatus(statusVal);
+    if (wasClosed && !willBeClosed) {
+      if (!hasPermission('issues.reopen')) {
+        showToast(t('⚠️ لا تملك صلاحية إعادة فتح التذاكر المغلقة أو المحلولة.'), 'error');
+        return;
+      }
+    } else if (statusVal === 'محلول') {
+      if (!hasPermission('issues.resolve') && !hasPermission('issues.change_status')) {
+        showToast(t('⚠️ لا تملك صلاحية تعيين المشكلة كمحلولة.'), 'error');
+        return;
+      }
+    } else if (statusVal === 'مغلق') {
+      if (!hasPermission('issues.close') && !hasPermission('issues.change_status')) {
+        showToast(t('⚠️ لا تملك صلاحية إغلاق تذاكر المشاكل.'), 'error');
+        return;
+      }
+    } else if (!hasPermission('issues.change_status')) {
+      showToast(t('⚠️ لا تملك صلاحية تغيير حالة تذكرة المشكلة.'), 'error');
+      return;
+    }
+  }
+
+  const effectivePriority = (prevIssue && !hasPermission('issues.change_priority'))
+    ? (prevIssue.priority || 'متوسطة')
+    : normalizeIssuePriority(gv('fi_p') || 'متوسطة');
+  const effectiveType = (prevIssue && !hasPermission('issues.change_type'))
+    ? (prevIssue.type || 'خطأ تقني')
+    : type;
+  const effectiveNotes = (prevIssue && !hasPermission('issues.add_notes'))
+    ? (prevIssue.notes || '')
+    : gv('fi_no');
+  const effectiveSolution = (prevIssue && !hasPermission('issues.add_notes') && !hasPermission('issues.resolve'))
+    ? (prevIssue.solution || '')
+    : (gv('fi_sol') || '');
+
   const d = {
     title,
-    type,
-    priority: gv('fi_p') || 'متوسطة',
-    status: gv('fi_s') || 'مفتوح',
+    type: effectiveType,
+    priority: effectivePriority,
+    status: effectiveStatus,
     repeatCount: rc,
     featureOpp: gc2('fi_fo'),
     source: src,
     confidence,
     date: gv('fi_d') || td(),
-    notes: gv('fi_no'),
-    solution: gv('fi_sol') || ''
+    notes: effectiveNotes,
+    solution: effectiveSolution,
+    resolvedDate: isClosedIssueStatus(effectiveStatus) ? (prevIssue?.resolvedDate || td()) : ''
   };
   if (rc >= 3 && src !== 'سوء استخدام') d.featureOpp = true;
-
-  const existingIssues = Array.isArray(c.issues) ? c.issues : [];
-  let nextIssues = [...existingIssues];
-  const stats = { ...(S.stats || {}) };
-  const oldOpenCount = existingIssues.filter(i => i.status === 'مفتوح' || i.status === 'قيد المعالجة' || i.status === 'جديد').length;
-  let existingItemVersion = null;
 
   if (eid !== null) {
     const i = nextIssues.findIndex(x => x.id === eid);
     if (i > -1) {
-      existingItemVersion = Number(nextIssues[i].version || 1);
       d.id = eid;
       nextIssues[i] = { ...nextIssues[i], ...d };
     }
@@ -260,8 +375,15 @@ export async function saveIssue(editId) {
   }
 
   const summary = computeIssueSummaries(nextIssues);
-  stats.totalOpenIssues = Math.max(0, (stats.totalOpenIssues || 0) + (summary.openIssuesCount - oldOpenCount));
-  const nextScore = computeScore({ ...c, issues: nextIssues }).total;
+  const nextScore = computeScore({ ...c, issues: nextIssues, _subcollectionsLoaded: true }).total;
+  const previewClients = clients.map(x => x && x.id === c.id ? {
+    ...x,
+    issues: nextIssues,
+    ...summary,
+    score: nextScore,
+    _subcollectionsLoaded: true
+  } : x);
+  const { stats } = computeStats(previewClients);
 
   let ack = null;
   try {
@@ -304,11 +426,40 @@ export async function saveIssue(editId) {
   } : x));
 
   if (eid !== null) {
-    logActivity(c.id, ActivityType.ISSUE_EDITED, "تعديل تذكرة مشكلة", `تم تعديل تذكرة المشكلة: "${d.title}".`, isQueued ? 'local' : 'online-crm')
-      .catch(err => console.error(err));
+    const transitionedToResolved = !isClosedIssueStatus(prevIssue?.status) && isClosedIssueStatus(d.status);
+    logActivity(
+      c.id,
+      transitionedToResolved ? ActivityType.ISSUE_RESOLVED : ActivityType.ISSUE_EDITED,
+      transitionedToResolved ? "حل تذكرة مشكلة" : "تعديل تذكرة مشكلة",
+      transitionedToResolved
+        ? `تم وضع علامة "${d.status}" على المشكلة: "${d.title}".`
+        : `تم تعديل تذكرة المشكلة: "${d.title}".`,
+      isQueued ? 'local' : 'online-crm',
+      {
+        activityId: transitionedToResolved ? `act_issue_resolved_${c.id}_${d.id}` : undefined,
+        issueId: d.id,
+        clientName: c.fullName,
+        title: d.title,
+        priority: d.priority,
+        status: d.status
+      }
+    ).catch(err => console.error(err));
   } else {
-    logActivity(c.id, ActivityType.ISSUE_ADDED, "تسجيل مشكلة جديدة", `تم تسجيل مشكلة بعنوان: "${d.title}" وبأولوية (${d.priority}).`, isQueued ? 'local' : 'online-crm')
-      .catch(err => console.error(err));
+    logActivity(
+      c.id,
+      ActivityType.ISSUE_ADDED,
+      "تسجيل مشكلة جديدة",
+      `تم تسجيل مشكلة بعنوان: "${d.title}" وبأولوية (${d.priority}).`,
+      isQueued ? 'local' : 'online-crm',
+      {
+        activityId: `act_issue_${c.id}_${d.id}`,
+        issueId: d.id,
+        clientName: c.fullName,
+        title: d.title,
+        priority: d.priority,
+        status: d.status
+      }
+    ).catch(err => console.error(err));
   }
 
   if (isQueued) {
@@ -343,11 +494,16 @@ export async function markSolved(cid, iid) {
   const updatedIssue = { ...iss, status: 'محلول', solution: sol || t('تم الحل'), resolvedDate: td() };
   let nextIssues = c.issues.map(i => i.id === iid ? updatedIssue : i);
   const summary = computeIssueSummaries(nextIssues);
-  const oldSummary = computeIssueSummaries(c.issues || []);
+  const nextScore = computeScore({ ...c, issues: nextIssues, _subcollectionsLoaded: true }).total;
 
-  const stats = { ...(S.stats || {}) };
-  stats.totalOpenIssues = Math.max(0, (stats.totalOpenIssues || 0) + (summary.openIssuesCount - oldSummary.openIssuesCount));
-  const nextScore = computeScore({ ...c, issues: nextIssues }).total;
+  const previewClients = clients.map(x => x && x.id === cid ? {
+    ...x,
+    issues: nextIssues,
+    ...summary,
+    score: nextScore,
+    _subcollectionsLoaded: true
+  } : x);
+  const { stats } = computeStats(previewClients);
 
   let ack = null;
   try {
@@ -389,8 +545,19 @@ export async function markSolved(cid, iid) {
     _dirtyLocal: isQueued
   } : x));
 
-  logActivity(cid, ActivityType.ISSUE_RESOLVED, "حل تذكرة مشكلة", `تم وضع علامة "محلول" على المشكلة: "${iss.title}". وصف الحل: "${sol || 'تم تقديم الدعم وحل المشكلة.'}"`, isQueued ? 'local' : 'online-crm')
-    .catch(err => console.error(err));
+  logActivity(
+    cid,
+    ActivityType.ISSUE_RESOLVED,
+    "حل تذكرة مشكلة",
+    `تم وضع علامة "محلول" على المشكلة: "${iss.title}". وصف الحل: "${sol || 'تم تقديم الدعم وحل المشكلة.'}"`,
+    isQueued ? 'local' : 'online-crm',
+    {
+      activityId: `act_issue_resolved_${cid}_${iid}`,
+      issueId: iid,
+      clientName: c.fullName,
+      title: iss.title
+    }
+  ).catch(err => console.error(err));
 
   if (isQueued) {
     showToast(t('تم حفظ الحل محلياً وسيُزامن تلقائياً عند عودة الاتصال.'), 'warning');
@@ -420,11 +587,16 @@ export async function delIssue(cid, iid) {
 
   const nextIssues = (c.issues || []).filter(i => i.id !== iid);
   const summary = computeIssueSummaries(nextIssues);
-  const oldSummary = computeIssueSummaries(c.issues || []);
+  const nextScore = computeScore({ ...c, issues: nextIssues, _subcollectionsLoaded: true }).total;
 
-  const stats = { ...(S.stats || {}) };
-  stats.totalOpenIssues = Math.max(0, (stats.totalOpenIssues || 0) + (summary.openIssuesCount - oldSummary.openIssuesCount));
-  const nextScore = computeScore({ ...c, issues: nextIssues }).total;
+  const previewClients = clients.map(x => x && x.id === cid ? {
+    ...x,
+    issues: nextIssues,
+    ...summary,
+    score: nextScore,
+    _subcollectionsLoaded: true
+  } : x);
+  const { stats } = computeStats(previewClients);
 
   let ack = null;
   try {
@@ -461,8 +633,18 @@ export async function delIssue(cid, iid) {
     _dirtyLocal: isQueued
   } : x));
 
-  logActivity(cid, ActivityType.ISSUE_DELETED, "حذف تذكرة مشكلة", `تم إزالة تذكرة المشكلة نهائياً: "${issToDelete.title}".`, isQueued ? 'local' : 'online-crm')
-    .catch(err => console.error(err));
+  logActivity(
+    cid,
+    ActivityType.ISSUE_DELETED,
+    "حذف تذكرة مشكلة",
+    `تم إزالة تذكرة المشكلة نهائياً: "${issToDelete.title}".`,
+    isQueued ? 'local' : 'online-crm',
+    {
+      issueId: iid,
+      clientName: c.fullName,
+      title: issToDelete.title
+    }
+  ).catch(err => console.error(err));
 
   if (isQueued) {
     showToast(t('تم تسجيل الحذف محلياً وسيُزامن تلقائياً عند عودة الاتصال.'), 'warning');
@@ -488,23 +670,37 @@ export async function saveReq(editId) {
   if (!ensureOnlineForMutation()) return;
 
   const c = gc(); if (!c) return;
+  const existingReqs = Array.isArray(c.requirements) ? c.requirements : [];
+  let nextReqs = [...existingReqs];
+  let existingItemVersion = null;
+  let prevReq = null;
+  if (eid !== null) {
+    const idx = nextReqs.findIndex(x => x.id === eid);
+    if (idx > -1) {
+      prevReq = nextReqs[idx];
+      existingItemVersion = Number(prevReq.version || 1);
+    }
+  }
+
+  const nextReqStatus = gv('fr_s') || 'مقترح';
+  if (prevReq && nextReqStatus !== (prevReq.status || 'مقترح') && !hasPermission('features.change_status')) {
+    showToast(t('⚠️ لا تملك صلاحية تغيير حالة طلبات التطوير.'), 'error');
+    return;
+  }
+
   const d = {
     title,
     type: gv('fr_ty') || 'ميزة جديدة',
     priority: gv('fr_p') || 'متوسطة',
-    status: gv('fr_s') || 'مقترح',
+    status: nextReqStatus,
     impact: gv('fr_im') || 'متوسط',
     date: gv('fr_d') || td(),
-    notes: gv('fr_no')
+    notes: (prevReq && !hasPermission('features.add_notes')) ? (prevReq.notes || '') : gv('fr_no')
   };
 
-  const existingReqs = Array.isArray(c.requirements) ? c.requirements : [];
-  let nextReqs = [...existingReqs];
-  let existingItemVersion = null;
   if (eid !== null) {
     const i = nextReqs.findIndex(x => x.id === eid);
     if (i > -1) {
-      existingItemVersion = Number(nextReqs[i].version || 1);
       d.id = eid;
       nextReqs[i] = { ...nextReqs[i], ...d };
     }
@@ -514,7 +710,15 @@ export async function saveReq(editId) {
   }
 
   const reqSummary = computeReqSummaries(nextReqs);
-  const nextScore = computeScore({ ...c, requirements: nextReqs }).total;
+  const nextScore = computeScore({ ...c, requirements: nextReqs, _subcollectionsLoaded: true }).total;
+  const previewClients = clients.map(x => x && x.id === c.id ? {
+    ...x,
+    requirements: nextReqs,
+    ...reqSummary,
+    score: nextScore,
+    _subcollectionsLoaded: true
+  } : x);
+  const { stats: nextStats } = computeStats(previewClients);
 
   let ack = null;
   try {
@@ -527,7 +731,7 @@ export async function saveReq(editId) {
         ...reqSummary,
         score: nextScore
       },
-      stats: S.stats,
+      stats: nextStats,
       concurrency: {
         baseVersion: Number(c.version || 0),
         expectedItemVersion: eid !== null ? existingItemVersion : null,
@@ -546,6 +750,7 @@ export async function saveReq(editId) {
     nextReqs = nextReqs.map(x => (x.id === d.id ? { ...x, version: ack.itemVersion } : x));
   }
 
+  S.stats = nextStats;
   setClients(clients.map(x => x && x.id === c.id ? {
     ...x,
     requirements: nextReqs,
@@ -556,11 +761,36 @@ export async function saveReq(editId) {
   } : x));
 
   if (eid !== null) {
-    logActivity(c.id, ActivityType.REQUIREMENT_EDITED, "تعديل طلب ميزة", `تم تحديث متطلب الميزة: "${d.title}".`, isQueued ? 'local' : 'online-crm')
-      .catch(err => console.error(err));
+    logActivity(
+      c.id,
+      ActivityType.REQUIREMENT_EDITED,
+      "تعديل طلب ميزة",
+      `تم تحديث متطلب الميزة: "${d.title}".`,
+      isQueued ? 'local' : 'online-crm',
+      {
+        reqId: d.id,
+        clientName: c.fullName,
+        title: d.title,
+        status: d.status,
+        impact: d.impact
+      }
+    ).catch(err => console.error(err));
   } else {
-    logActivity(c.id, ActivityType.REQUIREMENT_ADDED, "تسجيل متطلب جديد", `تم تسجيل متطلب ميزة جديد: "${d.title}" بتأثير (${d.impact}).`, isQueued ? 'local' : 'online-crm')
-      .catch(err => console.error(err));
+    logActivity(
+      c.id,
+      ActivityType.REQUIREMENT_ADDED,
+      "تسجيل متطلب جديد",
+      `تم تسجيل متطلب ميزة جديد: "${d.title}" بتأثير (${d.impact}).`,
+      isQueued ? 'local' : 'online-crm',
+      {
+        activityId: `act_req_${c.id}_${d.id}`,
+        reqId: d.id,
+        clientName: c.fullName,
+        title: d.title,
+        status: d.status,
+        impact: d.impact
+      }
+    ).catch(err => console.error(err));
   }
 
   if (isQueued) {
@@ -589,7 +819,16 @@ export async function delReq(cid, rid) {
   const reqToDelete = (c.requirements || []).find(r => r.id === rid);
   const nextReqs = (c.requirements || []).filter(r => r.id !== rid);
   const reqSummary = computeReqSummaries(nextReqs);
-  const nextScore = computeScore({ ...c, requirements: nextReqs }).total;
+  const nextScore = computeScore({ ...c, requirements: nextReqs, _subcollectionsLoaded: true }).total;
+
+  const previewClients = clients.map(x => x && x.id === cid ? {
+    ...x,
+    requirements: nextReqs,
+    ...reqSummary,
+    score: nextScore,
+    _subcollectionsLoaded: true
+  } : x);
+  const { stats: nextStats } = computeStats(previewClients);
 
   let ack = null;
   try {
@@ -601,7 +840,7 @@ export async function delReq(cid, rid) {
         ...reqSummary,
         score: nextScore
       },
-      stats: S.stats,
+      stats: nextStats,
       concurrency: {
         baseVersion: Number(c.version || 0),
         expectedItemVersion: reqToDelete ? Number(reqToDelete.version || 1) : null,
@@ -616,6 +855,7 @@ export async function delReq(cid, rid) {
   }
 
   const isQueued = Boolean(ack?.queued);
+  S.stats = nextStats;
   setClients(clients.map(x => x && x.id === cid ? {
     ...x,
     requirements: nextReqs,
@@ -625,8 +865,18 @@ export async function delReq(cid, rid) {
     _dirtyLocal: isQueued
   } : x));
 
-  logActivity(cid, ActivityType.REQUIREMENT_DELETED, "حذف طلب متطلب", `تم إزالة طلب المتطلب "${reqToDelete?.title || ''}" من حساب العميل.`, isQueued ? 'local' : 'online-crm')
-    .catch(err => console.error(err));
+  logActivity(
+    cid,
+    ActivityType.REQUIREMENT_DELETED,
+    "حذف طلب متطلب",
+    `تم إزالة طلب المتطلب "${reqToDelete?.title || ''}" من حساب العميل.`,
+    isQueued ? 'local' : 'online-crm',
+    {
+      reqId: rid,
+      clientName: c.fullName,
+      title: reqToDelete?.title || ''
+    }
+  ).catch(err => console.error(err));
 
   if (isQueued) {
     showToast(t('تم تسجيل الحذف محلياً وسيُزامن تلقائياً عند عودة الاتصال.'), 'warning');

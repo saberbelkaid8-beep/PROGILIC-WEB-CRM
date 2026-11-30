@@ -24,8 +24,11 @@ import {
   buildWeeklyClientReport,
   formatWeeklyReportCSV,
   formatWeeklyReportMarkdown,
+  getMonthBounds,
+  getPeriodBounds,
   getWeekBounds,
-  getWeeklyReportFingerprint
+  getWeeklyReportFingerprint,
+  getYearBounds
 } from '../../src/business/weeklyReportService.js';
 import {
   flushWeeklyReportAutoSync,
@@ -35,6 +38,7 @@ import {
   returnToLiveWeeklyReport,
   scheduleWeeklyReportAutoSync,
   selectSavedWeeklyReport,
+  setWeeklyReportPeriodType,
   setWeeklyReportRange
 } from '../../src/business/actions/weeklyReportActions.js';
 import {
@@ -545,5 +549,159 @@ describe('Weekly Client Activity Summary Report', () => {
     await vi.advanceTimersByTimeAsync(600);
     expect(saveTenantWeeklyReport).toHaveBeenCalledTimes(2);
     vi.useRealTimers();
+  });
+
+  it('computes monthly and yearly bounds and previous period comparisons accurately', () => {
+    // refDate = 2026-11-26 (November 2026)
+    const monthCurr = getMonthBounds(0, refDate);
+    expect(monthCurr.periodStartYmd).toBe('2026-11-01');
+    expect(monthCurr.periodEndYmd).toBe('2026-11-30');
+    expect(monthCurr.prevPeriodStartYmd).toBe('2026-10-01');
+    expect(monthCurr.prevPeriodEndYmd).toBe('2026-10-31');
+    expect(monthCurr.weekStartYmd).toBe('2026-11-01');
+
+    const monthPrev = getMonthBounds(-1, refDate);
+    expect(monthPrev.periodStartYmd).toBe('2026-10-01');
+    expect(monthPrev.periodEndYmd).toBe('2026-10-31');
+
+    const yearCurr = getYearBounds(0, refDate);
+    expect(yearCurr.periodStartYmd).toBe('2026-01-01');
+    expect(yearCurr.periodEndYmd).toBe('2026-12-31');
+    expect(yearCurr.prevPeriodStartYmd).toBe('2025-01-01');
+    expect(yearCurr.prevPeriodEndYmd).toBe('2025-12-31');
+
+    const yearPrev = getYearBounds(-1, refDate);
+    expect(yearPrev.periodStartYmd).toBe('2025-01-01');
+    expect(yearPrev.periodEndYmd).toBe('2025-12-31');
+
+    // Test getPeriodBounds dispatcher
+    expect(getPeriodBounds('weekly', 0, refDate).periodStartYmd).toBe('2026-11-22');
+    expect(getPeriodBounds('monthly', 0, refDate).periodStartYmd).toBe('2026-11-01');
+    expect(getPeriodBounds('yearly', 0, refDate).periodStartYmd).toBe('2026-01-01');
+  });
+
+  it('builds a monthly report with 4-5 weekly breakdown slots and real CRM events', () => {
+    const clients = [
+      {
+        id: 301,
+        fullName: 'مجمع الأوراس',
+        company: 'Aures Group',
+        wilaya: 'باتنة',
+        status: 'مؤكد',
+        startDate: '2026-11-03',
+        contacts: [
+          { id: 'c1', type: 'مكالمة هاتفية', date: '2026-11-04 10:00', employeeName: 'سارة' },
+          { id: 'c2', type: 'زيارة ميدانية', date: '2026-11-18 14:00', employeeName: 'أحمد' }
+        ],
+        issues: [
+          { id: 'i1', title: 'عطل في الشبكة', status: 'مغلقة', createdAt: '2026-11-10', resolvedDate: '2026-11-12' }
+        ]
+      }
+    ];
+
+    const report = buildWeeklyClientReport({
+      clients,
+      activities: [],
+      tasks: [],
+      periodType: 'monthly',
+      offset: 0,
+      referenceDate: refDate
+    });
+
+    expect(report.periodType).toBe('monthly');
+    expect(report.periodStart).toBe('2026-11-01');
+    expect(report.periodEnd).toBe('2026-11-30');
+    // November has 30 days -> 5 week intervals
+    expect(report.dailyBreakdown.length).toBeGreaterThanOrEqual(4);
+    expect(report.summary.totalEvents).toBe(5); // 1 new client + 2 contacts + 1 opened issue + 1 resolved issue
+    expect(report.summary.activeClientsCount).toBe(1);
+    expect(report.topClients[0].clientName).toBe('مجمع الأوراس');
+
+    // Verify markdown and CSV generation for monthly
+    const md = formatWeeklyReportMarkdown(report);
+    expect(md).toContain('التقرير الشهري الملخص لنشاط العملاء');
+    expect(md).toContain('2026-11-01');
+
+    const csv = formatWeeklyReportCSV(report);
+    expect(csv).toContain('التقرير الشهري لنشاط العملاء');
+    expect(csv).toContain('مجمع الأوراس');
+  });
+
+  it('builds a yearly report with 12 monthly slots and real CRM data aggregation', () => {
+    const clients = [
+      {
+        id: 401,
+        fullName: 'سوناطراك للخدمات',
+        company: 'Sonatrach Services',
+        wilaya: 'حاسي مسعود',
+        status: 'مؤكد',
+        startDate: '2026-03-15',
+        programs: [
+          { id: 'p1', name: 'PROGILIC ERP PRO', purchaseDate: '2026-06-20', price: 150000 }
+        ],
+        contacts: [
+          { id: 'c1', type: 'اجتماع عمل', date: '2026-09-10 11:00', employeeName: 'كريم' }
+        ]
+      }
+    ];
+
+    const report = buildWeeklyClientReport({
+      clients,
+      activities: [],
+      tasks: [],
+      periodType: 'yearly',
+      offset: 0,
+      referenceDate: refDate
+    });
+
+    expect(report.periodType).toBe('yearly');
+    expect(report.periodStart).toBe('2026-01-01');
+    expect(report.periodEnd).toBe('2026-12-31');
+    expect(report.dailyBreakdown.length).toBe(12);
+    expect(report.dailyBreakdown[0].label).toBe('جانفي');
+    expect(report.dailyBreakdown[2].clients).toBe(1); // March
+    expect(report.dailyBreakdown[5].programs).toBe(1); // June
+    expect(report.dailyBreakdown[8].contacts).toBe(1); // September
+    expect(report.summary.totalEvents).toBe(3);
+
+    const md = formatWeeklyReportMarkdown(report);
+    expect(md).toContain('التقرير السنوي الملخص لنشاط العملاء');
+  });
+
+  it('allows switching period types (weekly -> monthly -> yearly) and updates DOM rendering accordingly', () => {
+    const clients = [
+      {
+        id: 501,
+        fullName: 'مؤسسة الرمال',
+        company: 'Sands Corp',
+        wilaya: 'وهران',
+        status: 'مؤكد',
+        startDate: '2026-11-10'
+      }
+    ];
+    setClients(clients);
+
+    // Initial default is weekly
+    expect(S.weeklyReportPeriodType).toBe('weekly');
+    let html = renderDashboard();
+    expect(html).toContain('تقرير النشاط الأسبوعي للعملاء');
+    expect(html).toContain('wr-period-tab active');
+    expect(html).toContain('أسبوعي');
+
+    // Switch to monthly
+    setWeeklyReportPeriodType('monthly');
+    expect(S.weeklyReportPeriodType).toBe('monthly');
+    expect(S.weeklyReportOffset).toBe(0);
+    html = renderDashboard();
+    expect(html).toContain('تقرير النشاط الشهري للعملاء');
+    expect(html).toContain('هذا الشهر');
+
+    // Switch to yearly
+    setWeeklyReportPeriodType('yearly');
+    expect(S.weeklyReportPeriodType).toBe('yearly');
+    expect(S.weeklyReportOffset).toBe(0);
+    html = renderDashboard();
+    expect(html).toContain('تقرير النشاط السنوي للعملاء');
+    expect(html).toContain('هذه السنة');
   });
 });

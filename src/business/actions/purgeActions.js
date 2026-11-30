@@ -1,4 +1,4 @@
-import { S, updateState } from '../../state/store.js';
+import { S, updateState, hasPermission, isGerant } from '../../state/store.js';
 import { R } from '../../presentation/render-core.js';
 import { simulatePurge, executePurge, parseClientNamesFromMarkdown } from '../purgeService.js';
 import { showToast } from '../../utils/toast.js';
@@ -6,6 +6,10 @@ import { t } from '../../utils/i18n.js';
 import { ActivityType, logActivity } from '../timelineService.js';
 
 export function openDbPurgeModal() {
+  if (!isGerant() && !hasPermission('system.purge')) {
+    showToast(t('⚠️ لا تملك صلاحية تصفية أو مسح بيانات النظام.'), 'error');
+    return;
+  }
   const defaultNote = S.lang === 'fr' 
     ? 'Purge périodique de la base de données'
     : (S.lang === 'en' 
@@ -127,6 +131,7 @@ export function togglePurgeSelectiveCollection(colName) {
 }
 
 export function runPurgeSimulation() {
+  if (!isGerant() && !hasPermission('system.purge')) return;
   const config = {
     targetScope: S.purgeTab || 'filtered',
     selectiveCollections: S.purgeSelectiveCollections || {},
@@ -142,6 +147,10 @@ export function runPurgeSimulation() {
 }
 
 export async function handleExecutePurge() {
+  if (!isGerant() && !hasPermission('system.purge')) {
+    showToast(t('⚠️ لا تملك صلاحية تنفيذ تصفية أو مسح بيانات النظام.'), 'error');
+    return;
+  }
   const tab = S.purgeTab || 'filtered';
   const confirmText = (S.purgeConfirmText || '').trim();
 

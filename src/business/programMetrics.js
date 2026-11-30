@@ -401,6 +401,8 @@ export function computeFleetDeviceMetrics(clientsList, todayObj = new Date()) {
           lastContactMs = ms;
         }
       });
+    } else if (!c._subcollectionsLoaded && calls > 0 && lastContactMs !== null) {
+      allContactDatesMs.push(lastContactMs);
     }
     if (lastContactMs !== null && lastContactMs >= monthWindowStartMs && lastContactMs <= now) {
       contacted30Clients += 1;
@@ -504,7 +506,7 @@ export function filterRecentDashboardActivities(activities, clientsList, allowed
   for (const act of sorted) {
     const tp = String(act.type || '');
     const cidStr = act.clientId !== undefined && act.clientId !== null ? String(act.clientId) : '';
-    const refId = act.meta?.programId || act.meta?.issueId || act.meta?.reqId || act.meta?.contactId || '';
+    const refId = act.meta?.programId || act.meta?.issueId || act.meta?.reqId || act.meta?.contactId || act.meta?.taskId || '';
     const semanticKey = refId
       ? `${cidStr}|${tp}|${refId}`
       : (act.source === 'crm-sync'
@@ -516,6 +518,8 @@ export function filterRecentDashboardActivities(activities, clientsList, allowed
 
     const linkedClient = cidStr ? clientById.get(cidStr) : null;
     const isCall = tp.includes('CONTACT');
+    const isTaskCompleted = tp === 'TASK_COMPLETED';
+    const isTask = tp.startsWith('TASK_');
     const isSolved = tp.includes('RESOLVED');
     const isIssue = tp.includes('ISSUE') && !isSolved;
     const isProgVersionSync = tp === 'PROGRAM_VERSION_UPDATED';
@@ -532,6 +536,14 @@ export function filterRecentDashboardActivities(activities, clientsList, allowed
       badgeTag = 'مكالمة';
       badgeColor = '#1E40AF';
       badgeBg = '#EFF6FF';
+    } else if (isTaskCompleted) {
+      badgeTag = 'مهمة منجزة';
+      badgeColor = '#065F46';
+      badgeBg = '#ECFDF5';
+    } else if (isTask) {
+      badgeTag = tp === 'TASK_ADDED' ? 'مهمة جديدة' : 'تحديث مهمة';
+      badgeColor = '#0369A1';
+      badgeBg = '#F0F9FF';
     } else if (isSolved) {
       badgeTag = 'حل مشكلة';
       badgeColor = '#065F46';
@@ -557,7 +569,7 @@ export function filterRecentDashboardActivities(activities, clientsList, allowed
       badgeColor = '#5B21B6';
       badgeBg = '#F5F3FF';
     } else if (isClient) {
-      badgeTag = tp === 'CLIENT_CREATED' ? 'عميل جديد' : 'تحديث عميل';
+      badgeTag = tp === 'CLIENT_CREATED' ? 'عميل جديد' : (tp === 'CLIENTS_STATUS_CLASSIFIED' ? 'تصنيف العملاء' : 'تحديث عميل');
       badgeColor = '#0F766E';
       badgeBg = '#F0FDFA';
     }

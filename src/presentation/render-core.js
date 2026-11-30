@@ -241,19 +241,37 @@ function performRender() { try {
     modalHTML = renderModal();
   }
 
-  // Build the complete next UI frame
+  // Build the complete next UI frame with real-time permission enforcement
+  const canViewDash = hasPermission('dashboard.view') || hasPermission('reports.view') || hasPermission('reports.weekly');
+  const canViewClients = hasPermission('clients.view');
+  const canViewTimeline = hasPermission('timeline.view');
+  const canViewEmployees = isGerant() || hasPermission('users.view') || hasPermission('departments.view') || hasPermission('permissions.view');
+  const fallbackTarget = canViewDash
+    ? `setView('dashboard')`
+    : (canViewClients ? `setView('list')` : (canViewTimeline ? `setView('global-timeline')` : ''));
+  const renderLockedView = (msg) => `
+    <div class="dashboard-root">
+      <div class="card" style="max-width:560px;margin:40px auto;padding:28px;text-align:center;gap:12px">
+        <div style="display:flex;justify-content:center;color:var(--wt)">${hIc('shieldCheck', 28, 1.9)}</div>
+        <h2 style="margin:0;color:var(--t1)">${t('صلاحية مقيدة')}</h2>
+        <p style="margin:0;color:var(--t2);font-size:13.5px">${t(msg)}</p>
+        ${fallbackTarget ? `<div style="display:flex;justify-content:center;margin-top:8px"><button class="btn btn-primary btn-sm" onclick="${fallbackTarget}">${t('الانتقال للصفحة المتاحة')}</button></div>` : ''}
+      </div>
+    </div>
+  `;
+
   let pageContent = '';
   try {
     if (S.view === 'dashboard') {
-      pageContent = renderDashboard();
+      pageContent = canViewDash ? renderDashboard() : renderLockedView('⚠️ لا تملك صلاحية عرض لوحة القيادة.');
     } else if (S.view === 'list') {
-      pageContent = renderList();
+      pageContent = canViewClients ? renderList() : renderLockedView('⚠️ لا تملك صلاحية عرض قائمة العملاء.');
     } else if (S.view === 'global-timeline' || S.view === 'timeline') {
-      pageContent = renderGlobalTimeline();
+      pageContent = canViewTimeline ? renderGlobalTimeline() : renderLockedView('⚠️ لا تملك صلاحية عرض المخطط الزمني العام.');
     } else if (S.view === 'employees') {
-      pageContent = renderEmployeesView();
+      pageContent = canViewEmployees ? renderEmployeesView() : renderLockedView('⚠️ هذه الصفحة مخصصة لإدارة الموظفين والأقسام.');
     } else {
-      pageContent = renderDetail();
+      pageContent = canViewClients ? renderDetail() : renderLockedView('⚠️ لا تملك صلاحية عرض ملفات العملاء.');
     }
   } catch (viewError) {
     console.error("View rendering error boundary caught:", viewError);
@@ -312,16 +330,16 @@ function performRender() { try {
         ${staleWarningBanner}
         ${renderHdr(alerts.length, isDark)}
         <main class="crm-content">
-          ${S.view === 'list' ? renderAlertBanner(alerts) : ''}
+          ${S.view === 'list' && canViewClients ? renderAlertBanner(alerts) : ''}
           ${pageContent}
-          ${S.view === 'list' ? renderStorageBar() : ''}
+          ${S.view === 'list' && canViewClients ? renderStorageBar() : ''}
         </main>
       </div>
     </div>
     ${modalHTML}
     ${renderStaffManagerModal()}
-    ${S.gi ? renderGlobalIntelligence() : ''}
-    ${renderAiAssistantWidget()}
+    ${S.gi && hasPermission('analytics.view') ? renderGlobalIntelligence() : ''}
+    ${(hasPermission('analytics.view_insights') || hasPermission('ai.execute_actions')) ? renderAiAssistantWidget() : ''}
   `;
 
   // Parse HTML safely without triggering image loads or inline scripts
@@ -431,9 +449,14 @@ function renderSidebar(totalClientsCount = 0) {
     ? hIc('panelLeftOpen', 16, 1.9)
     : hIc('panelLeftClose', 16, 1.9);
 
+  const canViewDash = hasPermission('dashboard.view') || hasPermission('reports.view') || hasPermission('reports.weekly');
+  const canViewClients = hasPermission('clients.view');
+  const canManagePermissions = isGerant() || hasPermission('permissions.view') || hasPermission('permissions.assign') || hasPermission('permissions.revoke');
+  const brandClick = canViewDash ? `onclick="setView('dashboard')"` : (canViewClients ? `onclick="setView('list')"` : '');
+
   return `<aside class="crm-sidebar" aria-label="${t('القائمة الرئيسية')}">
     <div class="crm-sb-head">
-      <div class="hdr-brand" onclick="setView('dashboard')" title="${t('الرئيسية')}">
+      <div class="hdr-brand" ${brandClick} title="${t('الرئيسية')}">
         <div class="hdr-brand-mark"><img src="${PROGILIC_LOGO_SRC}" alt="PROGILIC" class="crm-brand-logo-img" /></div>
         <div class="logo crm-sb-brand-text">PROGI<em>LIC</em></div>
       </div>
@@ -461,26 +484,30 @@ function renderSidebar(totalClientsCount = 0) {
       <div class="crm-sb-section">
         <div class="crm-sb-label">${t('القائمة الرئيسية')}</div>
         <nav class="crm-sb-nav" aria-label="${t('التنقل')}">
-          <button
-            type="button"
-            class="crm-sb-btn ${S.view === 'dashboard' ? 'on' : ''}"
-            onclick="setView('dashboard')"
-            title="${t('لوحة القيادة')}"
-          >
-            <span class="crm-sb-ico">${hIc('dash', 17, 1.9)}</span>
-            <span class="crm-sb-txt">${t('لوحة القيادة')}</span>
-          </button>
+          ${canViewDash ? `
+            <button
+              type="button"
+              class="crm-sb-btn ${S.view === 'dashboard' ? 'on' : ''}"
+              onclick="setView('dashboard')"
+              title="${t('لوحة القيادة')}"
+            >
+              <span class="crm-sb-ico">${hIc('dash', 17, 1.9)}</span>
+              <span class="crm-sb-txt">${t('لوحة القيادة')}</span>
+            </button>
+          ` : ''}
 
-          <button
-            type="button"
-            class="crm-sb-btn ${S.view === 'list' || S.view === 'detail' ? 'on' : ''}"
-            onclick="setView('list')"
-            title="${t('العملاء')}"
-          >
-            <span class="crm-sb-ico">${hIc('users', 17, 1.9)}</span>
-            <span class="crm-sb-txt">${t('العملاء')}</span>
-            <span class="crm-sb-count num">${totalClientsCount}</span>
-          </button>
+          ${canViewClients ? `
+            <button
+              type="button"
+              class="crm-sb-btn ${S.view === 'list' || S.view === 'detail' ? 'on' : ''}"
+              onclick="setView('list')"
+              title="${t('العملاء')}"
+            >
+              <span class="crm-sb-ico">${hIc('users', 17, 1.9)}</span>
+              <span class="crm-sb-txt">${t('العملاء')}</span>
+              <span class="crm-sb-count num">${totalClientsCount}</span>
+            </button>
+          ` : ''}
 
           ${hasPermission('timeline.view') ? `
             <button
@@ -499,15 +526,17 @@ function renderSidebar(totalClientsCount = 0) {
       <div class="crm-sb-section">
         <div class="crm-sb-label">${t('التقارير والأدوات')}</div>
         <nav class="crm-sb-nav" aria-label="${t('التقارير والأدوات')}">
-          <button
-            type="button"
-            class="crm-sb-btn"
-            onclick="openWeeklyReportFromSidebar()"
-            title="${t('التقرير الأسبوعي')}"
-          >
-            <span class="crm-sb-ico">${hIc('weeklyReport', 17, 1.9)}</span>
-            <span class="crm-sb-txt">${t('التقرير الأسبوعي')}</span>
-          </button>
+          ${hasPermission('reports.weekly') || hasPermission('reports.view') ? `
+            <button
+              type="button"
+              class="crm-sb-btn"
+              onclick="openWeeklyReportFromSidebar()"
+              title="${t('التقرير الأسبوعي')}"
+            >
+              <span class="crm-sb-ico">${hIc('weeklyReport', 17, 1.9)}</span>
+              <span class="crm-sb-txt">${t('التقرير الأسبوعي')}</span>
+            </button>
+          ` : ''}
 
           ${hasPermission('analytics.view') ? `
             <button
@@ -521,7 +550,7 @@ function renderSidebar(totalClientsCount = 0) {
             </button>
           ` : ''}
 
-          ${isGerant() || hasPermission('permissions.assign') ? `
+          ${canManagePermissions ? `
             <button
               type="button"
               class="crm-sb-btn"
@@ -577,6 +606,9 @@ function renderHdr(alertCount, isDark) {
   const unconfirmedCount = safeClients.filter(c => isUnconfirmedClientStatus(c.status)).length;
   const viewTitle = getActiveViewTitle();
 
+  const canEditSettings = hasPermission('settings.edit');
+  const canViewDash = hasPermission('dashboard.view') || hasPermission('reports.view') || hasPermission('reports.weekly');
+
   return `<header class="hdr">
     <div class="hdr-start">
       <button
@@ -590,7 +622,7 @@ function renderHdr(alertCount, isDark) {
       </button>
 
       <div class="hdr-breadcrumb">
-        <span class="hdr-crumb-root" onclick="setView('dashboard')">PROGILIC</span>
+        <span class="hdr-crumb-root" ${canViewDash ? `onclick="setView('dashboard')"` : ''}>PROGILIC</span>
         <span class="hdr-crumb-sep" aria-hidden="true">/</span>
         <span class="hdr-crumb-cur">${esc(viewTitle)}</span>
       </div>
@@ -601,15 +633,15 @@ function renderHdr(alertCount, isDark) {
     <div class="hdr-right">
       <!-- 3-Way Language Selector -->
       <div class="hdr-lang language-toggle" id="lang-toggle" role="group" aria-label="${t('تغيير اللغة')}">
-        <button class="hdr-lang-btn ${S.lang === 'ar' ? 'on' : ''}" onclick="setLanguage('ar')" title="${t('اللغة العربية')}">${t('العربية')}</button>
-        <button class="hdr-lang-btn ${S.lang === 'fr' ? 'on' : ''}" onclick="setLanguage('fr')" title="Français">FR</button>
-        <button class="hdr-lang-btn ${S.lang === 'en' ? 'on' : ''}" onclick="setLanguage('en')" title="English">EN</button>
+        <button class="hdr-lang-btn ${S.lang === 'ar' ? 'on' : ''}" ${canEditSettings ? `onclick="setLanguage('ar')"` : 'disabled style="opacity:0.45;cursor:not-allowed"'} title="${canEditSettings ? t('اللغة العربية') : t('⚠️ لا تملك صلاحية تعديل الإعدادات.')}">${t('العربية')}</button>
+        <button class="hdr-lang-btn ${S.lang === 'fr' ? 'on' : ''}" ${canEditSettings ? `onclick="setLanguage('fr')"` : 'disabled style="opacity:0.45;cursor:not-allowed"'} title="${canEditSettings ? 'Français' : t('⚠️ لا تملك صلاحية تعديل الإعدادات.')}">FR</button>
+        <button class="hdr-lang-btn ${S.lang === 'en' ? 'on' : ''}" ${canEditSettings ? `onclick="setLanguage('en')"` : 'disabled style="opacity:0.45;cursor:not-allowed"'} title="${canEditSettings ? 'English' : t('⚠️ لا تملك صلاحية تعديل الإعدادات.')}">EN</button>
       </div>
 
-      <button class="dm-btn" title="${t('الوضع الليلي')}" onclick="toggleDark()" id="dmBtn">
+      <button class="dm-btn" title="${canEditSettings ? t('الوضع الليلي') : t('⚠️ لا تملك صلاحية تعديل الإعدادات.')}" ${canEditSettings ? 'onclick="toggleDark()"' : 'disabled style="opacity:0.45;cursor:not-allowed"'} id="dmBtn">
         ${isDark ? hIc('sun', 16, 1.9) : hIc('moon', 16, 1.9)}
       </button>
-      ${alertCount > 0 ? `
+      ${alertCount > 0 && hasPermission('analytics.view') ? `
         <button class="bell-btn" title="${alertCount} ${t('تنبيه نشط')}" onclick="S.gi=!S.gi;R()">
           ${hIc('bell', 16, 1.9)}<span class="bell-dot"></span>
         </button>
@@ -626,13 +658,15 @@ function renderHdr(alertCount, isDark) {
 // Helper to render Alerts Banner
 function renderAlertBanner(alerts) {
   if (!alerts || alerts.length === 0) return '';
+  if (!hasPermission('clients.view') && !hasPermission('analytics.view')) return '';
+  const canOpenClient = hasPermission('clients.view');
   const top = alerts.slice(0, 3);
   const arr = S.lang === 'ar' ? '←' : '→';
   return `<div class="alert-banner-wrap">
-    ${top.map(a => `<div class="abanner ${a.level}" onclick="selClient(${a.cid})">
+    ${top.map(a => `<div class="abanner ${a.level}" ${canOpenClient ? `onclick="selClient(${a.cid})"` : ''}>
       <span class="ab-icon">${hIc('warn', 15)}</span>
       <div class="ab-body"><div class="ab-title">${esc(t(a.msg))}</div><div class="ab-sub">${esc(t(a.sub))}</div></div>
-      <span class="ab-arr">${arr}</span>
+      ${canOpenClient ? `<span class="ab-arr">${arr}</span>` : ''}
     </div>`).join('')}
     ${alerts.length > 3 ? `<div class="more-alerts num">+ ${alerts.length - 3} ${S.lang === 'fr' ? 'autres alertes...' : S.lang === 'en' ? 'more alerts...' : 'تنبيهات أخرى...'}</div>` : ''}
   </div>`;
@@ -702,9 +736,9 @@ function renderStorageBar() {
       </div>
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
         ${hasPermission('backup.view') ? `<button class="btn btn-outline btn-xs" onclick="openModal('backupManager')" title="${t('إدارة النسخ الاحتياطية')}">${hIc('db', 13)} <span>${t('النسخ الاحتياطية')}</span></button>` : ''}
-        ${isGerant() ? `<button class="btn btn-danger-soft btn-xs" onclick="openDbPurgeModal()" title="${t('تصفية/محو البيانات')}">${hIc('trash', 13)} <span>${t('تصفية/محو البيانات')}</span></button>` : ''}
+        ${isGerant() || hasPermission('system.purge') ? `<button class="btn btn-danger-soft btn-xs" onclick="openDbPurgeModal()" title="${t('تصفية/محو البيانات')}">${hIc('trash', 13)} <span>${t('تصفية/محو البيانات')}</span></button>` : ''}
         ${hasPermission('clients.export') ? `<button class="btn btn-outline btn-xs" onclick="exportToCSV()" title="${t('تصدير CSV')}">${hIc('download', 13)} <span>${t('تصدير CSV')}</span></button>` : ''}
-        ${isGerant() || hasPermission('backup.restore') ? `
+        ${isGerant() || hasPermission('data.import') || hasPermission('backup.restore') ? `
           <label class="btn btn-outline btn-xs" title="${t('استيراد ملف JSON أو DUM')}" style="cursor:pointer;margin:0">
             ${hIc('upload', 13)} <span>${t('استيراد (.json / .dum)')}</span>
             <input type="file" accept=".json,.dum,.dump,.txt,.csv" style="display:none" onchange="importData(this.files[0]);this.value=''">

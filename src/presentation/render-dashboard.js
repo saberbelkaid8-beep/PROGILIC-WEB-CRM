@@ -5,10 +5,10 @@
 
 import { S, clients, staffUsers, isGerant, hasPermission } from '../state/store.js';
 import { computeScore, computeAlerts, evaluateIssueSla } from '../business/intelligence.js';
-import { esc, getProgramStats } from '../utils/index.js';
+import { esc, getProgramStats, isOpenIssueStatus, isClosedIssueStatus, normalizeIssuePriority } from '../utils/index.js';
 import { isConfirmedClientStatus, isUnconfirmedClientStatus } from '../business/clientStatus.js';
 import { t } from '../utils/i18n.js';
-import { DEPARTMENTS } from '../business/employeeService.js';
+import { DEPARTMENTS, normalizeDepartmentId } from '../business/employeeService.js';
 import { computeFleetDeviceMetrics, filterRecentDashboardActivities } from '../business/programMetrics.js';
 import { computeProgramVersionMetrics } from '../business/programVersionSync.js';
 import { buildWeeklyClientReport } from '../business/weeklyReportService.js';
@@ -47,7 +47,7 @@ const ic = (n, s = 18, sw = 2) => `<svg width="${s}" height="${s}" viewBox="0 0 
 
 // Helper to generate SVG sparklines
 function spark(d, color, w = 88, h = 38) {
-  if (!d || d.length === 0) d = [10, 15, 20, 25, 30, 35, 40, 45];
+  if (!d || d.length === 0) d = [0, 0, 0, 0, 0, 0, 0, 0];
   const mn = Math.min(...d), mx = Math.max(...d), p = 4;
   const pts = d.map((v, i) => [p + i * (w - 2 * p) / (d.length - 1 || 1), h - p - (v - mn) / (mx - mn || 1) * (h - 2 * p)]);
   const last = pts[pts.length - 1];
@@ -217,6 +217,28 @@ function inferPlatformFromName(programName = '') {
  * Main renderDashboard Entry Point
  */
 export function renderDashboard() {
+  const canViewDash = hasPermission('dashboard.view');
+  const canViewReports = hasPermission('reports.view');
+  const canViewWeekly = hasPermission('reports.weekly') || canViewReports;
+  if (!canViewDash && !canViewWeekly) {
+    return `
+      <div class="dashboard-root">
+        <div class="card" style="max-width:560px;margin:40px auto;padding:28px;text-align:center;gap:10px">
+          <h2 style="margin:0;color:var(--t1)">${t('صلاحية مقيدة')}</h2>
+          <p style="margin:0;color:var(--t2);font-size:13.5px">${t('⚠️ لا تملك صلاحية عرض لوحة القيادة.')}</p>
+        </div>
+      </div>
+    `;
+  }
+  const canExportReports = hasPermission('reports.export');
+  const canViewExplorer = hasPermission('programs.view_explorer') || hasPermission('programs.view_licenses') || hasPermission('programs.view');
+  const canViewGeo = hasPermission('reports.geo') || canViewReports;
+  const canViewClients = hasPermission('clients.view');
+  const canViewIssues = hasPermission('issues.view');
+  const canViewFeatures = hasPermission('features.view');
+  const canViewTimeline = hasPermission('timeline.view');
+  const canManagePerms = isGerant() || hasPermission('permissions.view') || hasPermission('permissions.assign') || hasPermission('permissions.revoke');
+
   const period = S.dbPeriod || 30;
   const selectedWilaya = S.dbWilaya || 'all';
   const todayObj = new Date();
@@ -245,25 +267,50 @@ export function renderDashboard() {
 
   // 2. Open Issues and Priorities
   const allIssues = cl.flatMap(c => (c.issues || []).map(i => ({ ...i, clientId: c.id, clientName: c.fullName, clientWilaya: c.wilaya })));
-  const openIssues = allIssues.filter(i => i.status === 'مفتوح' || i.status === 'قيد المعالجة' || i.status === 'جديد');
+  const openIssues = allIssues.filter(i => isOpenIssueStatus(i.status));
   const unhydratedOpenIssuesExtra = cl.reduce((acc, c) => acc + (!c._subcollectionsLoaded && (c.issues || []).length === 0 ? (Number(c.openIssuesCount) || 0) : 0), 0);
   const totalOpenIssuesCount = openIssues.length + unhydratedOpenIssuesExtra;
-  const urgentIssues = openIssues.filter(i => i.priority === 'عاجل' || i.priority === 'عالية');
+
+  const unhydratedIssuesByPriority = { عاجل: 0, عالية: 0, متوسطة: 0, منخفضة: 0 };
+  let unhydratedUrgentExtra = 0;
+  cl.forEach(c => {
+    if (!c._subcollectionsLoaded && (c.issues || []).length === 0) {
+      if (c.issuesByPriority) {
+        unhydratedIssuesByPriority['عاجل'] += Number(c.issuesByPriority['عاجل'] || 0);
+        unhydratedIssuesByPriority['عالية'] += Number(c.issuesByPriority['عالية'] || 0);
+        unhydratedIssuesByPriority['متوسطة'] += Number(c.issuesByPriority['متوسطة'] || 0);
+        unhydratedIssuesByPriority['منخفضة'] += Number(c.issuesByPriority['منخفضة'] || 0);
+      }
+      unhydratedUrgentExtra += Number(c.urgentIssuesCount || 0);
+    }
+  });
 
   const issuesByPriority = {
-    عاجل: openIssues.filter(i => i.priority === 'عاجل').length,
-    عالية: openIssues.filter(i => i.priority === 'عالية').length,
-    متوسطة: openIssues.filter(i => i.priority === 'متوسطة').length,
-    منخفضة: openIssues.filter(i => i.priority === 'منخفضة' || !i.priority).length
+    عاجل: openIssues.filter(i => normalizeIssuePriority(i.priority) === 'عاجل').length + unhydratedIssuesByPriority['عاجل'],
+    عالية: openIssues.filter(i => i.priority === 'عالية').length + unhydratedIssuesByPriority['عالية'],
+    متوسطة: openIssues.filter(i => i.priority === 'متوسطة').length + unhydratedIssuesByPriority['متوسطة'],
+    منخفضة: openIssues.filter(i => i.priority === 'منخفضة' || !i.priority).length + unhydratedIssuesByPriority['منخفضة']
   };
+  const urgentIssuesCount =
+    openIssues.filter(i => normalizeIssuePriority(i.priority) === 'عاجل' || i.priority === 'عالية').length +
+    unhydratedUrgentExtra;
 
   // 3. Feature Requests (Requirements Pipeline)
   const allReqs = cl.flatMap(c => (c.requirements || []).map(r => ({ ...r, clientId: c.id, clientName: c.fullName })));
+  const unhydratedReqsByStatus = { مقترح: 0, 'قيد الدراسة': 0, مخطط: 0, منفذ: 0 };
+  cl.forEach(c => {
+    if (!c._subcollectionsLoaded && (c.requirements || []).length === 0 && c.reqsByStatus) {
+      unhydratedReqsByStatus['مقترح'] += Number(c.reqsByStatus['مقترح'] || 0);
+      unhydratedReqsByStatus['قيد الدراسة'] += Number(c.reqsByStatus['قيد الدراسة'] || 0);
+      unhydratedReqsByStatus['مخطط'] += Number(c.reqsByStatus['مخطط'] || 0);
+      unhydratedReqsByStatus['منفذ'] += Number(c.reqsByStatus['منفذ'] || 0);
+    }
+  });
   const reqsByStatus = {
-    مقترح: allReqs.filter(r => r.status === 'مقترح' || !r.status).length,
-    'قيد الدراسة': allReqs.filter(r => r.status === 'قيد الدراسة').length,
-    مخطط: allReqs.filter(r => r.status === 'مخطط').length,
-    منفذ: allReqs.filter(r => r.status === 'منفذ').length
+    مقترح: allReqs.filter(r => r.status === 'مقترح' || !r.status).length + unhydratedReqsByStatus['مقترح'],
+    'قيد الدراسة': allReqs.filter(r => r.status === 'قيد الدراسة').length + unhydratedReqsByStatus['قيد الدراسة'],
+    مخطط: allReqs.filter(r => r.status === 'مخطط').length + unhydratedReqsByStatus['مخطط'],
+    منفذ: allReqs.filter(r => r.status === 'منفذ').length + unhydratedReqsByStatus['منفذ']
   };
 
   // 4. Client Scores, Health & Top Accounts
@@ -501,9 +548,9 @@ export function renderDashboard() {
 
   // KPI 4: Support Resolution Rate & SLA Compliance
   const unhydratedSolvedIssuesExtra = cl.reduce((acc, c) => acc + (!c._subcollectionsLoaded && (c.issues || []).length === 0 ? (Number(c.solvedIssuesCount) || 0) : 0), 0);
-  const totalSolvedIssues = allIssues.filter(i => i.status === 'محلول' || i.status === 'مغلق').length + unhydratedSolvedIssuesExtra;
+  const totalSolvedIssues = allIssues.filter(i => isClosedIssueStatus(i.status)).length + unhydratedSolvedIssuesExtra;
   const totalIssuesCount = totalOpenIssuesCount + totalSolvedIssues;
-  const resolutionRatePct = totalIssuesCount ? Math.round((totalSolvedIssues / totalIssuesCount) * 100) : 100;
+  const resolutionRatePct = totalIssuesCount ? Math.round((totalSolvedIssues / totalIssuesCount) * 100) : 0;
   const slaBreachedOpenCount = openIssues.filter(i => evaluateIssueSla(i, now).breached).length;
   const resolvedSparkline = (() => {
     const pts = [];
@@ -650,9 +697,9 @@ export function renderDashboard() {
     }
   };
 
-  // Count real staff members in each department
+  // Count real staff members in each department (normalized department IDs)
   (staffUsers || []).forEach(u => {
-    const d = u.department || 'suivi';
+    const d = normalizeDepartmentId(u.department || 'suivi');
     if (activitiesByDept[d]) activitiesByDept[d].staffCount++;
   });
 
@@ -663,18 +710,36 @@ export function renderDashboard() {
   const weekEndMs = weekStartMs + 7 * DAY;
 
   const seenDeptKeys = new Set();
-  const recordDeptEvent = (deptId, key, dtMs) => {
-    if (!activitiesByDept[deptId] || dtMs === null || dtMs < weekStartMs || dtMs >= weekEndMs) return;
-    if (key && seenDeptKeys.has(key)) return;
+  const recordedLiveDeptActs = [];
+  const recordDeptEvent = (deptId, key, dtMs, fallbackMeta = null) => {
+    const normDept = normalizeDepartmentId(deptId);
+    if (!activitiesByDept[normDept] || dtMs === null || dtMs < weekStartMs || dtMs >= weekEndMs) return false;
+    if (key && seenDeptKeys.has(key)) return false;
     if (key) seenDeptKeys.add(key);
-    activitiesByDept[deptId].count++;
+    activitiesByDept[normDept].count++;
     const dayIdx = new Date(dtMs).getDay();
-    if (activitiesByDept[deptId].vals[dayIdx] !== undefined) {
-      activitiesByDept[deptId].vals[dayIdx]++;
+    if (activitiesByDept[normDept].vals[dayIdx] !== undefined) {
+      activitiesByDept[normDept].vals[dayIdx]++;
     }
+    if (fallbackMeta) {
+      recordedLiveDeptActs.push(fallbackMeta);
+    }
+    return true;
   };
 
-  // 1. Explicitly logged / synced Timeline activities this week (deduplicated against client sub-items)
+  const hasMatchingDeptLiveActivity = (cidStr, deptId, dtMs, needle) => {
+    if (!cidStr || recordedLiveDeptActs.length === 0) return false;
+    const targetYmd = dtMs !== null ? toLocalYmd(new Date(dtMs)) : '';
+    const cleanNeedle = String(needle || '').trim();
+    return recordedLiveDeptActs.some(entry =>
+      entry.cidStr === cidStr &&
+      entry.deptId === deptId &&
+      (!targetYmd || entry.dateYmd === targetYmd) &&
+      (!cleanNeedle || entry.text.includes(cleanNeedle))
+    );
+  };
+
+  // 1. Explicitly logged / synced Timeline activities this week (deduplicated against client sub-items & tasks)
   (S.globalActivities || []).forEach(act => {
     if (!act || !act.timestamp) return;
     if (selectedWilaya !== 'all' && act.clientId && !clIdSet.has(Number(act.clientId))) return;
@@ -691,7 +756,7 @@ export function renderDashboard() {
     const cidStr = act.clientId ? String(act.clientId) : '';
     const actIdStr = String(act.id || '');
 
-    if (tp === 'CLIENT_CREATED' || tp === 'CLIENT_EDITED' || tp === 'GPS_CAPTURED') {
+    if (tp === 'CLIENT_CREATED' || tp === 'CLIENT_EDITED' || tp === 'GPS_CAPTURED' || tp === 'CLIENTS_STATUS_CLASSIFIED') {
       deptId = 'pre_vente';
       key = tp === 'CLIENT_CREATED' && cidStr ? `client:${cidStr}` : `act:${actIdStr}`;
     } else if (tp === 'PROGRAM_ADDED' || tp === 'PROGRAM_EDITED' || tp === 'PROGRAM_VERSION_UPDATED') {
@@ -703,46 +768,91 @@ export function renderDashboard() {
       key = tp === 'PROGRAM_ADDED' && cidStr && progId ? `prog:${cidStr}:${progId}` : `act:${actIdStr}`;
     } else if (tp === 'CONTACT_ADDED') {
       deptId = 'suivi';
-      let chId = actIdStr.startsWith(`act_contact_${cidStr}_`) ? actIdStr.slice(`act_contact_${cidStr}_`.length) : '';
+      let chId = act.meta?.contactId ? String(act.meta.contactId) : '';
+      if (!chId && actIdStr.startsWith(`act_contact_${cidStr}_`)) {
+        chId = actIdStr.slice(`act_contact_${cidStr}_`.length);
+      }
       key = cidStr && chId ? `contact:${cidStr}:${chId}` : `act:${actIdStr}`;
-    } else if (tp === 'ISSUE_ADDED' || tp === 'ISSUE_EDITED' || tp === 'ISSUE_RESOLVED') {
+    } else if (tp === 'ISSUE_ADDED' || tp === 'ISSUE_EDITED') {
       deptId = 'technique';
-      let issId = actIdStr.startsWith(`act_issue_${cidStr}_`) ? actIdStr.slice(`act_issue_${cidStr}_`.length) : '';
+      let issId = act.meta?.issueId ? String(act.meta.issueId) : '';
+      if (!issId && actIdStr.startsWith(`act_issue_${cidStr}_`)) {
+        issId = actIdStr.slice(`act_issue_${cidStr}_`.length);
+      }
       key = tp === 'ISSUE_ADDED' && cidStr && issId ? `issue:${cidStr}:${issId}` : `act:${actIdStr}`;
+    } else if (tp === 'ISSUE_RESOLVED') {
+      deptId = 'technique';
+      let issId = act.meta?.issueId ? String(act.meta.issueId) : '';
+      if (!issId && actIdStr.startsWith(`act_issue_resolved_${cidStr}_`)) {
+        issId = actIdStr.slice(`act_issue_resolved_${cidStr}_`.length);
+      }
+      key = cidStr && issId ? `issue_resolved:${cidStr}:${issId}` : `act:${actIdStr}`;
     } else if (tp === 'REQUIREMENT_ADDED' || tp === 'REQUIREMENT_EDITED') {
       deptId = 'technique';
-      let reqId = actIdStr.startsWith(`act_req_${cidStr}_`) ? actIdStr.slice(`act_req_${cidStr}_`.length) : '';
+      let reqId = act.meta?.reqId ? String(act.meta.reqId) : '';
+      if (!reqId && actIdStr.startsWith(`act_req_${cidStr}_`)) {
+        reqId = actIdStr.slice(`act_req_${cidStr}_`.length);
+      }
       key = tp === 'REQUIREMENT_ADDED' && cidStr && reqId ? `req:${cidStr}:${reqId}` : `act:${actIdStr}`;
+    } else if (tp === 'TASK_ADDED' || tp === 'TASK_UPDATED' || tp === 'TASK_COMPLETED') {
+      deptId = normalizeDepartmentId(act.meta?.department || 'suivi');
+      key = act.meta?.taskId ? `task:${act.meta.taskId}` : `act:${actIdStr}`;
     }
 
     if (deptId) {
-      recordDeptEvent(deptId, key, actMs);
+      const fbMeta = (key && key.startsWith('act:') && cidStr)
+        ? { cidStr, deptId, dateYmd: toLocalYmd(new Date(actMs)), text: `${act.title || ''} ${act.description || ''}` }
+        : null;
+      recordDeptEvent(deptId, key, actMs, fbMeta);
     }
   });
 
   // 2. Client records & subcollections not yet represented in timeline activities this week
   cl.forEach(c => {
     const cidStr = String(c.id);
-    if (isUnconfirmedClientStatus(c.status)) {
-      const dt = parseLocalDateMs(c.startDate, c.id);
-      recordDeptEvent('pre_vente', `client:${cidStr}`, dt);
+    const createdDt = parseLocalDateMs(c.startDate, c.id);
+    if (!hasMatchingDeptLiveActivity(cidStr, 'pre_vente', createdDt, c.fullName)) {
+      recordDeptEvent('pre_vente', `client:${cidStr}`, createdDt);
     }
     (c.programs || []).forEach(p => {
       const dt = parseLocalDateMs(p.startDate, p.id);
-      recordDeptEvent('commercial', `prog:${cidStr}:${p.id || p.programName}`, dt);
+      if (!hasMatchingDeptLiveActivity(cidStr, 'commercial', dt, p.programName)) {
+        recordDeptEvent('commercial', `prog:${cidStr}:${p.id || p.programName}`, dt);
+      }
     });
     (c.contactHistory || []).forEach(entry => {
       const dt = parseLocalDateMs(entry.date, entry.id);
-      recordDeptEvent('suivi', `contact:${cidStr}:${entry.id || entry.date}`, dt);
+      if (!hasMatchingDeptLiveActivity(cidStr, 'suivi', dt, entry.note)) {
+        recordDeptEvent('suivi', `contact:${cidStr}:${entry.id || entry.date}`, dt);
+      }
     });
     (c.issues || []).forEach(i => {
       const dt = parseLocalDateMs(i.date, i.id);
-      recordDeptEvent('technique', `issue:${cidStr}:${i.id || i.title}`, dt);
+      if (!hasMatchingDeptLiveActivity(cidStr, 'technique', dt, i.title)) {
+        recordDeptEvent('technique', `issue:${cidStr}:${i.id || i.title}`, dt);
+      }
+      if (isClosedIssueStatus(i.status) && i.resolvedDate) {
+        const resDt = parseLocalDateMs(i.resolvedDate, i.id);
+        if (!hasMatchingDeptLiveActivity(cidStr, 'technique', resDt, i.title)) {
+          recordDeptEvent('technique', `issue_resolved:${cidStr}:${i.id || i.title}`, resDt);
+        }
+      }
     });
     (c.requirements || []).forEach(r => {
       const dt = parseLocalDateMs(r.date, r.id);
-      recordDeptEvent('technique', `req:${cidStr}:${r.id || r.title}`, dt);
+      if (!hasMatchingDeptLiveActivity(cidStr, 'technique', dt, r.title)) {
+        recordDeptEvent('technique', `req:${cidStr}:${r.id || r.title}`, dt);
+      }
     });
+  });
+
+  // 3. Employee Tasks created/updated/completed this week
+  (Array.isArray(S.tasks) ? S.tasks : []).forEach(task => {
+    if (!task || !task.id) return;
+    if (selectedWilaya !== 'all' && task.clientId && !clIdSet.has(Number(task.clientId))) return;
+    const dt = parseLocalDateMs(task.completedAt || task.updatedAt || task.createdAt);
+    const deptId = normalizeDepartmentId(task.department || 'suivi');
+    recordDeptEvent(deptId, `task:${task.id}`, dt);
   });
 
   const totalRealWeekActivities = 
@@ -764,13 +874,15 @@ export function renderDashboard() {
   const dateOptions = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
   const formattedDate = new Intl.DateTimeFormat(S.lang === 'fr' ? 'fr-FR' : (S.lang === 'en' ? 'en-US' : 'ar-DZ'), dateOptions).format(todayObj);
 
-  // 11. Weekly Client Activity Summary Report (Realtime CRM + Firestore Auto-Sync)
+  // 11. Client Activity Summary Report (Weekly, Monthly, Yearly - Realtime CRM + Firestore Auto-Sync)
+  const periodType = S.weeklyReportPeriodType || 'weekly';
   const weeklyOffset = Number(S.weeklyReportOffset) || 0;
   const cachedWeeklyReport = S.weeklyReportData;
   const isSnapshotWeekly = Boolean(
     S.weeklyReportMode === 'snapshot' &&
     cachedWeeklyReport &&
-    Number(cachedWeeklyReport.weekOffset) === weeklyOffset &&
+    (cachedWeeklyReport.periodType || 'weekly') === periodType &&
+    Number(cachedWeeklyReport.weekOffset ?? cachedWeeklyReport.offset) === weeklyOffset &&
     (cachedWeeklyReport.wilayaScope || 'all') === selectedWilaya
   );
   const weeklyReport = isSnapshotWeekly
@@ -779,6 +891,8 @@ export function renderDashboard() {
         clients: safeClients,
         activities: S.globalActivities || [],
         tasks: S.tasks || [],
+        periodType,
+        offset: weeklyOffset,
         weekOffset: weeklyOffset,
         referenceDate: todayObj,
         wilaya: selectedWilaya,
@@ -808,12 +922,14 @@ export function renderDashboard() {
           ? t('جاري التزامن التلقائي مع Firestore...')
           : t('تزامن تلقائي مباشر مع CRM و Firestore');
   const weeklyMaxDay = Math.max(1, ...(weeklyReport.dailyBreakdown || []).map(d => Number(d.total) || 0));
+  const prevPeriodLabel = periodType === 'monthly' ? t('عن الشهر السابق') : (periodType === 'yearly' ? t('عن السنة السابقة') : t('عن الأسبوع السابق'));
+  const newPeriodLabel = periodType === 'monthly' ? t('جديد هذا الشهر') : (periodType === 'yearly' ? t('جديد هذه السنة') : t('جديد هذا الأسبوع'));
   const formatDeltaBadge = (currVal, prevVal) => {
     const c = Number(currVal) || 0;
     const p = Number(prevVal) || 0;
     const diff = c - p;
-    if (p === 0 && c === 0) return `<span class="wr-delta neutral num">0 ${t('عن الأسبوع السابق')}</span>`;
-    if (p === 0) return `<span class="wr-delta up num">+${c} ${t('جديد هذا الأسبوع')}</span>`;
+    if (p === 0 && c === 0) return `<span class="wr-delta neutral num">0 ${prevPeriodLabel}</span>`;
+    if (p === 0) return `<span class="wr-delta up num">+${c} ${newPeriodLabel}</span>`;
     const pct = Math.round((diff / p) * 100);
     if (diff > 0) return `<span class="wr-delta up num">+${pct}% (${p} ← ${c})</span>`;
     if (diff < 0) return `<span class="wr-delta down num">${pct}% (${p} ← ${c})</span>`;
@@ -860,9 +976,11 @@ export function renderDashboard() {
           ` : ''}
         </div>
 
-        <button class="db-btn" onclick="exportDashboardReport()">
-          ${ic('download', 17)} ${t('تصدير التقرير')}
-        </button>
+        ${canExportReports ? `
+          <button class="db-btn" onclick="exportDashboardReport()">
+            ${ic('download', 17)} ${t('تصدير التقرير')}
+          </button>
+        ` : ''}
       </div>
 
       <!-- Active Wilaya Filter Notification Banner -->
@@ -882,6 +1000,7 @@ export function renderDashboard() {
 
       <!-- Dashboard Grid -->
       <div class="db-grid">
+        ${canViewDash ? `
         <!-- Row A: 6 KPI Cards -->
         ${kpi({
           icon: 'users',
@@ -918,7 +1037,7 @@ export function renderDashboard() {
           fg: '#D97706',
           label: t('تذاكر دعم مفتوحة'),
           value: totalOpenIssuesCount,
-          sub: `${t('منها')} ${urgentIssues.length} ${t('عاجلة')}`,
+          sub: `${t('منها')} ${urgentIssuesCount} ${t('عاجلة')}`,
           delta: ticketsNet7d > 0 ? 'up' : 'down',
           dgood: ticketsNet7d <= 0,
           dtxt: ticketsNet7d > 0
@@ -1013,17 +1132,17 @@ export function renderDashboard() {
               </div>
             `)}
           </div>
-          <div class="lrow" style="cursor:pointer" onclick="S.filter='مؤكد';setView('list')" title="${t('مؤكد')}">
+          <div class="lrow" ${canViewClients ? `style="cursor:pointer" onclick="S.filter='مؤكد';setView('list')"` : ''} title="${t('مؤكد')}">
             <i style="background:#10B981"></i>${t('مؤكد')}
             <span class="n">${confirmedClients}</span>
             <span class="p">${totalClients ? Math.round((confirmedClients / totalClients) * 100) : 0}%</span>
           </div>
-          <div class="lrow" style="cursor:pointer" onclick="S.filter='غير مؤكد';setView('list')" title="${t('غير مؤكد')}">
+          <div class="lrow" ${canViewClients ? `style="cursor:pointer" onclick="S.filter='غير مؤكد';setView('list')"` : ''} title="${t('غير مؤكد')}">
             <i style="background:#F59E0B"></i>${t('غير مؤكد')}
             <span class="n">${unconfirmedClients}</span>
             <span class="p">${totalClients ? Math.round((unconfirmedClients / totalClients) * 100) : 0}%</span>
           </div>
-          <div class="lrow" style="cursor:pointer" onclick="S.filter='بدون برامج';setView('list')" title="${t('بدون برامج')}">
+          <div class="lrow" ${canViewClients ? `style="cursor:pointer" onclick="S.filter='بدون برامج';setView('list')"` : ''} title="${t('بدون برامج')}">
             <i style="background:#64748B"></i>${t('بدون برامج')}
             <span class="n">${noProgramsClients}</span>
             <span class="p">${totalClients ? Math.round((noProgramsClients / totalClients) * 100) : 0}%</span>
@@ -1037,16 +1156,18 @@ export function renderDashboard() {
               <h3>${t('الأجهزة المباعة حسب الفئة')}</h3>
               <p>${totalLicensedDevices} ${t('جهازًا عبر')} ${totalPrograms} ${t('برنامجًا')}</p>
             </div>
-            <div class="act" onclick="openLicensesExplorerModal()" title="${t('استعراض كافة التراخيص حسب الفئة والمنصة')}">
-              ${t('التفاصيل')} ${ic('chevl', 14, 2.6)}
-            </div>
+            ${canViewExplorer ? `
+              <div class="act" onclick="openLicensesExplorerModal()" title="${t('استعراض كافة التراخيص حسب الفئة والمنصة')}">
+                ${t('التفاصيل')} ${ic('chevl', 14, 2.6)}
+              </div>
+            ` : ''}
           </div>
           <div style="display:flex;flex-direction:column;gap:2px;margin-top:6px;--rh:42px">
-            ${hb('Desktop · Commercial', fleet.categoryDevices.Commercial, Math.max(totalLicensedDevices, 1), '#2563EB', `${fleet.categoryDevices.Commercial} ${t('جهاز')}`, `(${fleet.categoryPrograms.Commercial})`, `onclick="openLicensesExplorerModal('Desktop','all','Commercial')" title="${t('عرض عملاء برنامج Commercial')}"`, 'cat-breakdown-row')}
-            ${hb('Desktop · Production', fleet.categoryDevices.Production, Math.max(totalLicensedDevices, 1), '#7C3AED', `${fleet.categoryDevices.Production} ${t('جهاز')}`, `(${fleet.categoryPrograms.Production})`, `onclick="openLicensesExplorerModal('Desktop','all','Production')" title="${t('عرض عملاء برنامج Production')}"`, 'cat-breakdown-row')}
-            ${hb('Desktop · Distribution', fleet.categoryDevices.Distribution, Math.max(totalLicensedDevices, 1), '#F97316', `${fleet.categoryDevices.Distribution} ${t('جهاز')}`, `(${fleet.categoryPrograms.Distribution})`, `onclick="openLicensesExplorerModal('Desktop','all','Distribution')" title="${t('عرض عملاء برنامج Distribution')}"`, 'cat-breakdown-row')}
-            ${hb('Mobile', fleet.categoryDevices.Mobile, Math.max(totalLicensedDevices, 1), '#10B981', `${fleet.categoryDevices.Mobile} ${t('جهاز')}`, `(${fleet.categoryPrograms.Mobile})`, `onclick="openLicensesExplorerModal('Mobile','all','all')" title="${t('عرض عملاء تطبيقات Mobile')}"`, 'cat-breakdown-row')}
-            ${hb('Web', fleet.categoryDevices.Web, Math.max(totalLicensedDevices, 1), '#0EA5E9', `${fleet.categoryDevices.Web} ${t('جهاز')}`, `(${fleet.categoryPrograms.Web})`, `onclick="openLicensesExplorerModal('Web','all','all')" title="${t('عرض عملاء منظومة Web')}"`, 'cat-breakdown-row')}
+            ${hb('Desktop · Commercial', fleet.categoryDevices.Commercial, Math.max(totalLicensedDevices, 1), '#2563EB', `${fleet.categoryDevices.Commercial} ${t('جهاز')}`, `(${fleet.categoryPrograms.Commercial})`, canViewExplorer ? `onclick="openLicensesExplorerModal('Desktop','all','Commercial')" title="${t('عرض عملاء برنامج Commercial')}"` : '', canViewExplorer ? 'cat-breakdown-row' : '')}
+            ${hb('Desktop · Production', fleet.categoryDevices.Production, Math.max(totalLicensedDevices, 1), '#7C3AED', `${fleet.categoryDevices.Production} ${t('جهاز')}`, `(${fleet.categoryPrograms.Production})`, canViewExplorer ? `onclick="openLicensesExplorerModal('Desktop','all','Production')" title="${t('عرض عملاء برنامج Production')}"` : '', canViewExplorer ? 'cat-breakdown-row' : '')}
+            ${hb('Desktop · Distribution', fleet.categoryDevices.Distribution, Math.max(totalLicensedDevices, 1), '#F97316', `${fleet.categoryDevices.Distribution} ${t('جهاز')}`, `(${fleet.categoryPrograms.Distribution})`, canViewExplorer ? `onclick="openLicensesExplorerModal('Desktop','all','Distribution')" title="${t('عرض عملاء برنامج Distribution')}"` : '', canViewExplorer ? 'cat-breakdown-row' : '')}
+            ${hb('Mobile', fleet.categoryDevices.Mobile, Math.max(totalLicensedDevices, 1), '#10B981', `${fleet.categoryDevices.Mobile} ${t('جهاز')}`, `(${fleet.categoryPrograms.Mobile})`, canViewExplorer ? `onclick="openLicensesExplorerModal('Mobile','all','all')" title="${t('عرض عملاء تطبيقات Mobile')}"` : '', canViewExplorer ? 'cat-breakdown-row' : '')}
+            ${hb('Web', fleet.categoryDevices.Web, Math.max(totalLicensedDevices, 1), '#0EA5E9', `${fleet.categoryDevices.Web} ${t('جهاز')}`, `(${fleet.categoryPrograms.Web})`, canViewExplorer ? `onclick="openLicensesExplorerModal('Web','all','all')" title="${t('عرض عملاء منظومة Web')}"` : '', canViewExplorer ? 'cat-breakdown-row' : '')}
           </div>
           <div class="hr"></div>
           <div style="font-size:11.5px;color:var(--t2);display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px">
@@ -1064,9 +1185,11 @@ export function renderDashboard() {
               <h3>${t('توزيع العملاء حسب الولاية')}</h3>
               <p>${t('أعلى 8 ولايات من أصل')} ${sortedWilayas.length}</p>
             </div>
-            <div class="act" onclick="openGeoReportModal()" title="${t('فتح التقرير الجغرافي التفاعلي الكامل لكافة الولايات')}">
-              ${t('التقرير الجغرافي')} ${ic('chevl', 14, 2.6)}
-            </div>
+            ${canViewGeo ? `
+              <div class="act" onclick="openGeoReportModal()" title="${t('فتح التقرير الجغرافي التفاعلي الكامل لكافة الولايات')}">
+                ${t('التقرير الجغرافي')} ${ic('chevl', 14, 2.6)}
+              </div>
+            ` : ''}
           </div>
           <div style="display:flex;flex-direction:column;--rh:41px">
             ${topWilayas.length ? topWilayas.map(([w, cnt]) => `
@@ -1081,9 +1204,11 @@ export function renderDashboard() {
             <div style="font-size:12px;color:var(--muted)">
               + ${otherWilayasCount} ${t('ولاية أخرى تضم')} <b class="num" style="color:var(--ink2)">${otherWilayasClientsSum}</b> ${t('عميلًا')}
             </div>
-            <button class="btn btn-xs btn-outline" onclick="openGeoReportModal()">
-              📍 ${t('استعراض كل الولايات')}
-            </button>
+            ${canViewGeo ? `
+              <button class="btn btn-xs btn-outline" onclick="openGeoReportModal()">
+                📍 ${t('استعراض كل الولايات')}
+              </button>
+            ` : ''}
           </div>
         </div>
 
@@ -1094,20 +1219,22 @@ export function renderDashboard() {
               <h3>${t('مقارنة منصات التشغيل')}</h3>
               <p>${totalLicensedDevices} ${t('جهاز مُرخّص')} · ${totalPrograms} ${t('برنامج')}</p>
             </div>
-            <div class="act" onclick="openLicensesExplorerModal()" title="${t('استعراض كافة تفاصيل التراخيص والعملاء')}">
-              ${t('التفاصيل')} ${ic('chevl', 14, 2.6)}
-            </div>
+            ${canViewExplorer ? `
+              <div class="act" onclick="openLicensesExplorerModal()" title="${t('استعراض كافة تفاصيل التراخيص والعملاء')}">
+                ${t('التفاصيل')} ${ic('chevl', 14, 2.6)}
+              </div>
+            ` : ''}
           </div>
 
           <!-- 3 Platform Quick Filters (Device Counts) -->
           <div style="display:flex; gap:6px; margin-bottom:8px; flex-wrap:wrap">
-            <button class="btn btn-xs" onclick="openLicensesExplorerModal('Desktop')" style="flex:1; min-width:80px; background:rgba(0,122,255,0.1); color:#007AFF; border:1px solid rgba(0,122,255,0.25); font-weight:700; border-radius:10px; padding:4px 8px; font-size:11.5px;" title="${t('عرض تفاصيل تراخيص')} Desktop">
+            <button class="btn btn-xs" ${canViewExplorer ? `onclick="openLicensesExplorerModal('Desktop')"` : 'disabled'} style="flex:1; min-width:80px; background:rgba(0,122,255,0.1); color:#007AFF; border:1px solid rgba(0,122,255,0.25); font-weight:700; border-radius:10px; padding:4px 8px; font-size:11.5px;" title="${t('عرض تفاصيل تراخيص')} Desktop">
               💻 Desktop (${fleet.platformDevices.Desktop} ${t('جهاز')})
             </button>
-            <button class="btn btn-xs" onclick="openLicensesExplorerModal('Mobile')" style="flex:1; min-width:80px; background:rgba(52,199,89,0.1); color:#34C759; border:1px solid rgba(52,199,89,0.25); font-weight:700; border-radius:10px; padding:4px 8px; font-size:11.5px;" title="${t('عرض تفاصيل تراخيص')} Mobile">
+            <button class="btn btn-xs" ${canViewExplorer ? `onclick="openLicensesExplorerModal('Mobile')"` : 'disabled'} style="flex:1; min-width:80px; background:rgba(52,199,89,0.1); color:#34C759; border:1px solid rgba(52,199,89,0.25); font-weight:700; border-radius:10px; padding:4px 8px; font-size:11.5px;" title="${t('عرض تفاصيل تراخيص')} Mobile">
               📱 Mobile (${fleet.platformDevices.Mobile} ${t('جهاز')})
             </button>
-            <button class="btn btn-xs" onclick="openLicensesExplorerModal('Web')" style="flex:1; min-width:80px; background:rgba(255,149,0,0.1); color:#FF9500; border:1px solid rgba(255,149,0,0.25); font-weight:700; border-radius:10px; padding:4px 8px; font-size:11.5px;" title="${t('عرض تفاصيل تراخيص')} Web">
+            <button class="btn btn-xs" ${canViewExplorer ? `onclick="openLicensesExplorerModal('Web')"` : 'disabled'} style="flex:1; min-width:80px; background:rgba(255,149,0,0.1); color:#FF9500; border:1px solid rgba(255,149,0,0.25); font-weight:700; border-radius:10px; padding:4px 8px; font-size:11.5px;" title="${t('عرض تفاصيل تراخيص')} Web">
               🌐 Web (${fleet.platformDevices.Web} ${t('جهاز')})
             </button>
           </div>
@@ -1118,7 +1245,7 @@ export function renderDashboard() {
           <div class="hr" style="margin:12px 0 10px"></div>
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
             <span class="sec" style="margin:0">${t('توزيع الإصدارات المعتمدة')} (${versionMetrics.totalVersionedDevices} ${t('جهاز')})</span>
-            <span style="font-size:11px;color:#007AFF;cursor:pointer;font-weight:700" onclick="openLicensesExplorerModal()">${t('استعراض الكل')} ↗</span>
+            ${canViewExplorer ? `<span style="font-size:11px;color:#007AFF;cursor:pointer;font-weight:700" onclick="openLicensesExplorerModal()">${t('استعراض الكل')} ↗</span>` : ''}
           </div>
           <div style="display:flex;flex-direction:column;gap:2px;--rh:36px">
             ${versionMetrics.byVersion.length > 0 ? versionMetrics.byVersion.slice(0, 5).map(v => `
@@ -1129,8 +1256,8 @@ export function renderDashboard() {
                 '#0EA5E9',
                 `${v.devicesCount} ${t('جهاز')}`,
                 `(${v.programsCount})`,
-                `onclick="openLicensesExplorerModal('all','${v.version === 'غير محدد' ? 'all' : esc(v.version)}')" title="${t('عرض التراخيص على الإصدار')} ${esc(v.version)}"`,
-                'cat-breakdown-row'
+                canViewExplorer ? `onclick="openLicensesExplorerModal('all','${v.version === 'غير محدد' ? 'all' : esc(v.version)}')" title="${t('عرض التراخيص على الإصدار')} ${esc(v.version)}"` : '',
+                canViewExplorer ? 'cat-breakdown-row' : ''
               )}
             `).join('') : `
               <div style="font-size:12px;color:var(--muted);padding:6px 0">${t('لا توجد إصدارات مسجلة بعد')}</div>
@@ -1145,26 +1272,28 @@ export function renderDashboard() {
               <h3>${t('التذاكر وطلبات الميزات')}</h3>
               <p>${t('الدعم الفني ومسار التطوير')}</p>
             </div>
-            <div class="act" onclick="openTicketsAndReqsModal('issues', 'all')" title="${t('استعراض كافة التذاكر والطلبات')}">
-              ${t('استعراض الكل')} ${ic('chevl', 14, 2.6)}
-            </div>
+            ${canViewIssues || canViewFeatures ? `
+              <div class="act" onclick="openTicketsAndReqsModal('${canViewIssues ? 'issues' : 'reqs'}', 'all')" title="${t('استعراض كافة التذاكر والطلبات')}">
+                ${t('استعراض الكل')} ${ic('chevl', 14, 2.6)}
+              </div>
+            ` : ''}
           </div>
           
           <!-- Tickets rows with click to filter -->
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
             <div class="sec" style="margin:0">${t('التذاكر المفتوحة حسب الأولوية')} (${totalOpenIssuesCount})</div>
-            <span style="font-size:11px;color:#2a78d6;cursor:pointer;font-weight:700" onclick="openTicketsAndReqsModal('issues', 'all')">${t('عرض الكل')} ↗</span>
+            ${canViewIssues ? `<span style="font-size:11px;color:#2a78d6;cursor:pointer;font-weight:700" onclick="openTicketsAndReqsModal('issues', 'all')">${t('عرض الكل')} ↗</span>` : ''}
           </div>
-          <div style="cursor:pointer" onclick="openTicketsAndReqsModal('issues', 'عاجل')" title="${t('عرض التذاكر العاجلة')}">
+          <div ${canViewIssues ? `style="cursor:pointer" onclick="openTicketsAndReqsModal('issues', 'عاجل')" title="${t('عرض التذاكر العاجلة')}"` : ''}>
             ${hb(t('عاجل'), issuesByPriority['عاجل'], Math.max(totalOpenIssuesCount, 1), '#EF4444')}
           </div>
-          <div style="cursor:pointer" onclick="openTicketsAndReqsModal('issues', 'عالية')" title="${t('عرض التذاكر عالية الأولوية')}">
+          <div ${canViewIssues ? `style="cursor:pointer" onclick="openTicketsAndReqsModal('issues', 'عالية')" title="${t('عرض التذاكر عالية الأولوية')}"` : ''}>
             ${hb(t('عالية'), issuesByPriority['عالية'], Math.max(totalOpenIssuesCount, 1), '#F97316')}
           </div>
-          <div style="cursor:pointer" onclick="openTicketsAndReqsModal('issues', 'متوسطة')" title="${t('عرض التذاكر متوسطة الأولوية')}">
+          <div ${canViewIssues ? `style="cursor:pointer" onclick="openTicketsAndReqsModal('issues', 'متوسطة')" title="${t('عرض التذاكر متوسطة الأولوية')}"` : ''}>
             ${hb(t('متوسطة'), issuesByPriority['متوسطة'], Math.max(totalOpenIssuesCount, 1), '#F59E0B')}
           </div>
-          <div style="cursor:pointer" onclick="openTicketsAndReqsModal('issues', 'منخفضة')" title="${t('عرض التذاكر منخفضة الأولوية')}">
+          <div ${canViewIssues ? `style="cursor:pointer" onclick="openTicketsAndReqsModal('issues', 'منخفضة')" title="${t('عرض التذاكر منخفضة الأولوية')}"` : ''}>
             ${hb(t('منخفضة'), issuesByPriority['منخفضة'], Math.max(totalOpenIssuesCount, 1), '#94A3B8')}
           </div>
 
@@ -1172,20 +1301,20 @@ export function renderDashboard() {
           
           <!-- Features rows with click to filter -->
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
-            <div class="sec" style="margin:0">${t('مسار طلبات الميزات')} (${allReqs.length} ${t('طلبًا')})</div>
-            <span style="font-size:11px;color:#2a78d6;cursor:pointer;font-weight:700" onclick="openTicketsAndReqsModal('reqs', 'all')">عرض الكل ↗</span>
+            <div class="sec" style="margin:0">${t('مسار طلبات الميزات')} (${totalReqsCount} ${t('طلبًا')})</div>
+            ${canViewFeatures ? `<span style="font-size:11px;color:#2a78d6;cursor:pointer;font-weight:700" onclick="openTicketsAndReqsModal('reqs', 'all')">${t('عرض الكل')} ↗</span>` : ''}
           </div>
-          <div style="cursor:pointer" onclick="openTicketsAndReqsModal('reqs', 'مقترح')" title="${t('عرض الميزات المقترحة')}">
-            ${hb(t('مقترح'), reqsByStatus['مقترح'], Math.max(allReqs.length, 1), '#86b6ef')}
+          <div ${canViewFeatures ? `style="cursor:pointer" onclick="openTicketsAndReqsModal('reqs', 'مقترح')" title="${t('عرض الميزات المقترحة')}"` : ''}>
+            ${hb(t('مقترح'), reqsByStatus['مقترح'], Math.max(totalReqsCount, 1), '#86b6ef')}
           </div>
-          <div style="cursor:pointer" onclick="openTicketsAndReqsModal('reqs', 'قيد الدراسة')" title="${t('عرض الميزات قيد الدراسة')}">
-            ${hb(t('قيد الدراسة'), reqsByStatus['قيد الدراسة'], Math.max(allReqs.length, 1), '#5598e7')}
+          <div ${canViewFeatures ? `style="cursor:pointer" onclick="openTicketsAndReqsModal('reqs', 'قيد الدراسة')" title="${t('عرض الميزات قيد الدراسة')}"` : ''}>
+            ${hb(t('قيد الدراسة'), reqsByStatus['قيد الدراسة'], Math.max(totalReqsCount, 1), '#5598e7')}
           </div>
-          <div style="cursor:pointer" onclick="openTicketsAndReqsModal('reqs', 'مخطط')" title="${t('عرض الميزات المخططة')}">
-            ${hb(t('مخطط'), reqsByStatus['مخطط'], Math.max(allReqs.length, 1), '#2a78d6')}
+          <div ${canViewFeatures ? `style="cursor:pointer" onclick="openTicketsAndReqsModal('reqs', 'مخطط')" title="${t('عرض الميزات المخططة')}"` : ''}>
+            ${hb(t('مخطط'), reqsByStatus['مخطط'], Math.max(totalReqsCount, 1), '#2a78d6')}
           </div>
-          <div style="cursor:pointer" onclick="openTicketsAndReqsModal('reqs', 'منفذ')" title="${t('عرض الميزات المنفذة')}">
-            ${hb(t('منفذ'), reqsByStatus['منفذ'], Math.max(allReqs.length, 1), '#184f95')}
+          <div ${canViewFeatures ? `style="cursor:pointer" onclick="openTicketsAndReqsModal('reqs', 'منفذ')" title="${t('عرض الميزات المنفذة')}"` : ''}>
+            ${hb(t('منفذ'), reqsByStatus['منفذ'], Math.max(totalReqsCount, 1), '#184f95')}
           </div>
         </div>
 
@@ -1200,7 +1329,7 @@ export function renderDashboard() {
             <span class="pill r" style="margin-inline-start:auto">${urgentAlerts.length} ${t('عاجلة')}</span>
           </div>
           ${alertDisplayList.length ? alertDisplayList.map(a => `
-            <div class="item" onclick="selClient(${a.cid})" title="${t('اضغط للانتقال مباشرة لملف العميل المعني')}">
+            <div class="item" ${canViewClients ? `onclick="selClient(${a.cid})" title="${t('اضغط للانتقال مباشرة لملف العميل المعني')}"` : 'style="cursor:default"'}>
               <div class="ico ${a.level === 'urgent' ? 'r' : 'w'}">${ic(a.type === 'NO_CONTACT' ? 'phone' : 'warn', 19)}</div>
               <div class="tx">
                 <b>${esc(a.msg)}</b>
@@ -1225,16 +1354,18 @@ export function renderDashboard() {
               <h3>${t('أبرز العملاء وتراخيصهم')}</h3>
               <p>${t('الأكثر أجهزة ونشاطاً وتفاعلاً')}</p>
             </div>
-            <div 
-              class="act" 
-              onclick="S.filter='مؤكد'; S.sortBy='score'; S.sortOrder='desc'; setView('list');" 
-              title="${t('عرض كافة العملاء المؤكدين في القائمة')}"
-            >
-              ${t('عرض الكل')} ${ic('chevl', 14, 2.6)}
-            </div>
+            ${canViewClients ? `
+              <div 
+                class="act" 
+                onclick="S.filter='مؤكد'; S.sortBy='score'; S.sortOrder='desc'; setView('list');" 
+                title="${t('عرض كافة العملاء المؤكدين في القائمة')}"
+              >
+                ${t('عرض الكل')} ${ic('chevl', 14, 2.6)}
+              </div>
+            ` : ''}
           </div>
           ${topClientsList.slice(0, 5).map(item => `
-            <div class="item" onclick="selClient(${item.client.id})" title="${t('فتح ملف')} ${esc(item.client.fullName)}">
+            <div class="item" ${canViewClients ? `onclick="selClient(${item.client.id})" title="${t('فتح ملف')} ${esc(item.client.fullName)}"` : 'style="cursor:default"'}>
               ${ringScore(item.score, item.score >= 75 ? '#10B981' : (item.score >= 50 ? '#2563EB' : '#F59E0B'))}
               <div class="tx">
                 <b>${esc(item.client.fullName)}</b>
@@ -1259,17 +1390,21 @@ export function renderDashboard() {
               <h3>${t('آخر الأنشطة')}</h3>
               <p>${t('من المخطط الزمني العام · لحظي')}</p>
             </div>
-            <div class="act" onclick="setView('global-timeline')">
-              ${t('كل الأنشطة')} ${ic('chevl', 14, 2.6)}
-            </div>
+            ${canViewTimeline ? `
+              <div class="act" onclick="setView('global-timeline')">
+                ${t('كل الأنشطة')} ${ic('chevl', 14, 2.6)}
+              </div>
+            ` : ''}
           </div>
           ${recentActivities.length ? recentActivities.map(act => {
             const actor = act.actor || 'النظام';
             const initials = actor.trim().slice(0, 2);
-            const clickAction = act.hasLinkedClient ? `selClient(${Number(act.clientId)})` : `setView('global-timeline')`;
+            const clickAction = act.hasLinkedClient && canViewClients
+              ? `selClient(${Number(act.clientId)})`
+              : (canViewTimeline ? `setView('global-timeline')` : '');
 
             return `
-              <div class="item" onclick="${clickAction}">
+              <div class="item" ${clickAction ? `onclick="${clickAction}"` : 'style="cursor:default"'}>
                 <div class="av" style="background:${act.badgeBg};color:${act.badgeColor}">${esc(initials)}</div>
                 <div class="tx">
                   <b>${esc(actor)} <span class="tag" style="background:${act.badgeBg};color:${act.badgeColor}">${t(act.badgeTag)}</span></b>
@@ -1287,12 +1422,14 @@ export function renderDashboard() {
             </div>
           `}
         </div>
+        ` : ''}
 
-        <!-- Weekly Client Activity Summary Report (Realtime Auto-Sync + Firestore) -->
+        <!-- Client Activity Summary Report (Weekly, Monthly, Yearly - Realtime Auto-Sync + Firestore) -->
+        ${canViewWeekly ? `
         <div class="card c12 wr-card" id="weekly-client-report" data-sync-mode="${isSnapshotWeekly ? 'snapshot' : 'live'}">
           <div class="wr-head">
             <div>
-              <h3 class="wr-title">${t('تقرير النشاط الأسبوعي للعملاء')}</h3>
+              <h3 class="wr-title">${periodType === 'monthly' ? t('تقرير النشاط الشهري للعملاء') : (periodType === 'yearly' ? t('تقرير النشاط السنوي للعملاء') : t('تقرير النشاط الأسبوعي للعملاء'))}</h3>
               <p class="wr-sub">
                 <span class="num" dir="ltr">${esc(weeklyReport.weekStart)} → ${esc(weeklyReport.weekEnd)}</span>
                 <span aria-hidden="true"> · </span>
@@ -1309,28 +1446,77 @@ export function renderDashboard() {
               </p>
             </div>
             <div class="wr-controls">
+              <!-- Period Type Segmented Switch: Weekly / Monthly / Yearly -->
+              <div class="wr-period-toggle" role="tablist" aria-label="${t('نوع التقرير')}">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="${periodType === 'weekly'}"
+                  class="wr-period-tab${periodType === 'weekly' ? ' active' : ''}"
+                  onclick="setWeeklyReportPeriodType('weekly')"
+                >
+                  ${t('أسبوعي')}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="${periodType === 'monthly'}"
+                  class="wr-period-tab${periodType === 'monthly' ? ' active' : ''}"
+                  onclick="setWeeklyReportPeriodType('monthly')"
+                >
+                  ${t('شهري')}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="${periodType === 'yearly'}"
+                  class="wr-period-tab${periodType === 'yearly' ? ' active' : ''}"
+                  onclick="setWeeklyReportPeriodType('yearly')"
+                >
+                  ${t('سنوي')}
+                </button>
+              </div>
+
+              <!-- Period Range Offset Select -->
               <select
                 class="wr-select"
-                aria-label="${t('اختيار الأسبوع')}"
+                aria-label="${t('اختيار الفترة')}"
                 onchange="setWeeklyReportRange(this.value)"
               >
-                <option value="0"${weeklyOffset === 0 ? ' selected' : ''}>${t('هذا الأسبوع')}</option>
-                <option value="-1"${weeklyOffset === -1 ? ' selected' : ''}>${t('الأسبوع الماضي')}</option>
-                <option value="-2"${weeklyOffset === -2 ? ' selected' : ''}>${t('قبل أسبوعين')}</option>
-                <option value="-3"${weeklyOffset === -3 ? ' selected' : ''}>${t('قبل 3 أسابيع')}</option>
+                ${periodType === 'monthly' ? `
+                  <option value="0"${weeklyOffset === 0 ? ' selected' : ''}>${t('هذا الشهر')}</option>
+                  <option value="-1"${weeklyOffset === -1 ? ' selected' : ''}>${t('الشهر الماضي')}</option>
+                  <option value="-2"${weeklyOffset === -2 ? ' selected' : ''}>${t('قبل شهرين')}</option>
+                  <option value="-3"${weeklyOffset === -3 ? ' selected' : ''}>${t('قبل 3 أشهر')}</option>
+                  <option value="-6"${weeklyOffset === -6 ? ' selected' : ''}>${t('قبل 6 أشهر')}</option>
+                ` : periodType === 'yearly' ? `
+                  <option value="0"${weeklyOffset === 0 ? ' selected' : ''}>${t('هذه السنة')}</option>
+                  <option value="-1"${weeklyOffset === -1 ? ' selected' : ''}>${t('السنة الماضية')}</option>
+                  <option value="-2"${weeklyOffset === -2 ? ' selected' : ''}>${t('قبل سنتين')}</option>
+                  <option value="-3"${weeklyOffset === -3 ? ' selected' : ''}>${t('قبل 3 سنوات')}</option>
+                ` : `
+                  <option value="0"${weeklyOffset === 0 ? ' selected' : ''}>${t('هذا الأسبوع')}</option>
+                  <option value="-1"${weeklyOffset === -1 ? ' selected' : ''}>${t('الأسبوع الماضي')}</option>
+                  <option value="-2"${weeklyOffset === -2 ? ' selected' : ''}>${t('قبل أسبوعين')}</option>
+                  <option value="-3"${weeklyOffset === -3 ? ' selected' : ''}>${t('قبل 3 أسابيع')}</option>
+                `}
               </select>
+
               ${weeklyHistory.length > 0 ? `
                 <select
                   class="wr-select"
                   aria-label="${t('التقارير المحفوظة في Firestore')}"
                   onchange="selectSavedWeeklyReport(this.value)"
                 >
-                  <option value=""${!isSnapshotWeekly ? ' selected' : ''}>${t('التزامن المباشر')} · ${t('التقارير المحفوظة في Firestore')} (${weeklyHistory.length})</option>
-                  ${weeklyHistory.map(item => `
+                  <option value=""${!isSnapshotWeekly ? ' selected' : ''}>${t('التزامن المباشر')} · ${t('التقارير المحفوظة')} (${weeklyHistory.length})</option>
+                  ${weeklyHistory.map(item => {
+                    const itemTag = item.periodType === 'monthly' ? t('شهري') : (item.periodType === 'yearly' ? t('سنوي') : t('أسبوعي'));
+                    return `
                     <option value="${esc(item.id)}"${isSnapshotWeekly && weeklyReport.id === item.id ? ' selected' : ''}>
-                      ${esc(item.weekStart)} → ${esc(item.weekEnd)} (${item.wilayaScope === 'all' ? t('كل الولايات') : esc(item.wilayaScope)})
+                      [${itemTag}] ${esc(item.weekStart)} → ${esc(item.weekEnd)} (${item.wilayaScope === 'all' ? t('كل الولايات') : esc(item.wilayaScope)})
                     </option>
-                  `).join('')}
+                  `;
+                  }).join('')}
                 </select>
               ` : ''}
               <button
@@ -1342,15 +1528,17 @@ export function renderDashboard() {
                 ${ic('file', 15)}
                 <span>${S.weeklyReportLoading ? t('جاري التوليد من Firestore...') : t('توليد من Firestore')}</span>
               </button>
-              <button type="button" class="btn btn-outline btn-xs wr-btn-util" onclick="copyWeeklyReportSummary()">
-                <span>${t('نسخ الملخص')}</span>
-              </button>
-              <button type="button" class="btn btn-outline btn-xs wr-btn-util" onclick="exportWeeklyReportMarkdown()">
-                <span>MD</span>
-              </button>
-              <button type="button" class="btn btn-outline btn-xs wr-btn-util" onclick="exportWeeklyReportCSV()">
-                <span>CSV</span>
-              </button>
+              ${canExportReports ? `
+                <button type="button" class="btn btn-outline btn-xs wr-btn-util" onclick="copyWeeklyReportSummary()">
+                  <span>${t('نسخ الملخص')}</span>
+                </button>
+                <button type="button" class="btn btn-outline btn-xs wr-btn-util" onclick="exportWeeklyReportMarkdown()">
+                  <span>MD</span>
+                </button>
+                <button type="button" class="btn btn-outline btn-xs wr-btn-util" onclick="exportWeeklyReportCSV()">
+                  <span>CSV</span>
+                </button>
+              ` : ''}
             </div>
           </div>
 
@@ -1404,27 +1592,29 @@ export function renderDashboard() {
             <div class="wr-body">
               <div class="wr-col-summary">
                 <div class="wr-sec-hdr">
-                  <span>${t('التوزيع اليومي للنشاط (الأحد – السبت)')}</span>
+                  <span>${periodType === 'monthly' ? t('التوزيع الأسبوعي للنشاط خلال الشهر') : (periodType === 'yearly' ? t('التوزيع الشهري للنشاط خلال السنة') : t('التوزيع اليومي للنشاط (الأحد – السبت)'))}</span>
                   <span class="num" style="color:var(--muted)">${ws.totalEvents || 0} ${t('نشاطًا')}</span>
                 </div>
-                <div class="wr-bars" aria-label="${t('التوزيع اليومي للنشاط')}">
+                <div class="wr-bars wr-bars--${periodType}" aria-label="${t('التوزيع الزمني للنشاط')}">
                   ${(weeklyReport.dailyBreakdown || []).map(d => {
                     const pct = Math.round(((Number(d.total) || 0) / weeklyMaxDay) * 100);
+                    const barName = d.label || d.dayNameAr;
+                    const barDate = d.sublabel || (d.dateYmd || '').slice(5);
                     return `
-                      <div class="wr-bar-col" title="${esc(d.dayNameAr)} (${esc(d.dateYmd)}): ${d.total}">
+                      <div class="wr-bar-col" title="${esc(barName)} (${esc(d.dateYmd || barDate)}): ${d.total}">
                         <span class="wr-bar-val num">${d.total || 0}</span>
                         <div class="wr-bar-track">
                           <div class="wr-bar-fill${d.total > 0 ? ' active' : ''}" style="height:${d.total > 0 ? Math.max(12, pct) : 4}%"></div>
                         </div>
-                        <span class="wr-bar-day">${t(d.dayNameAr)}</span>
-                        <span class="wr-bar-date num">${esc((d.dateYmd || '').slice(5))}</span>
+                        <span class="wr-bar-day">${t(barName)}</span>
+                        <span class="wr-bar-date num">${esc(barDate)}</span>
                       </div>
                     `;
                   }).join('')}
                 </div>
 
                 <div class="wr-highlights">
-                  <div class="wr-sec-hdr">${t('أبرز خلاصات الأسبوع')}</div>
+                  <div class="wr-sec-hdr">${periodType === 'monthly' ? t('أبرز خلاصات الشهر') : (periodType === 'yearly' ? t('أبرز خلاصات السنة') : t('أبرز خلاصات الأسبوع'))}</div>
                   <ul class="wr-highlight-list">
                     ${(weeklyReport.highlights || []).map(h => `<li>${esc(h)}</li>`).join('')}
                   </ul>
@@ -1447,13 +1637,13 @@ export function renderDashboard() {
 
               <div class="wr-col-clients">
                 <div class="wr-sec-hdr">
-                  <span>${t('أكثر العملاء نشاطاً خلال الأسبوع')}</span>
+                  <span>${periodType === 'monthly' ? t('أكثر العملاء نشاطاً خلال الشهر') : (periodType === 'yearly' ? t('أكثر العملاء نشاطاً خلال السنة') : t('أكثر العملاء نشاطاً خلال الأسبوع'))}</span>
                   <span class="num" style="color:var(--muted)">${(weeklyReport.topClients || []).length} ${t('عميل')}</span>
                 </div>
                 ${(weeklyReport.topClients || []).length > 0 ? `
                   <div class="wr-client-list">
                     ${weeklyReport.topClients.slice(0, 6).map(item => `
-                      <div class="wr-client-row" onclick="selClient(${Number(item.clientId)})" title="${t('فتح ملف')} ${esc(item.fullName)}">
+                      <div class="wr-client-row" ${canViewClients ? `onclick="selClient(${Number(item.clientId)})" title="${t('فتح ملف')} ${esc(item.fullName)}"` : 'style="cursor:default"'}>
                         <div class="wr-client-main">
                           <div class="wr-client-name">${esc(item.fullName)}</div>
                           <div class="wr-client-meta">
@@ -1475,11 +1665,11 @@ export function renderDashboard() {
                   </div>
                 ` : `
                   <div class="wr-empty">
-                    <p>${t('لا توجد أنشطة مسجلة للعملاء خلال هذا الأسبوع.')}</p>
+                    <p>${periodType === 'monthly' ? t('لا توجد أنشطة مسجلة للعملاء خلال هذا الشهر.') : (periodType === 'yearly' ? t('لا توجد أنشطة مسجلة للعملاء خلال هذه السنة.') : t('لا توجد أنشطة مسجلة للعملاء خلال هذا الأسبوع.'))}</p>
                     <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
                       ${weeklyOffset === 0 ? `
                         <button type="button" class="btn btn-outline btn-xs" onclick="setWeeklyReportRange(-1)">
-                          ${t('عرض الأسبوع الماضي')}
+                          ${periodType === 'monthly' ? t('عرض الشهر الماضي') : (periodType === 'yearly' ? t('عرض السنة الماضية') : t('عرض الأسبوع الماضي'))}
                         </button>
                       ` : ''}
                       <button type="button" class="btn btn-outline btn-xs" onclick="generateWeeklyReport()">
@@ -1491,15 +1681,16 @@ export function renderDashboard() {
               </div>
             </div>
           `}
-        </div>
+        ` : ''}
 
+        ${canViewDash ? `
         <!-- Row E: Departments Activity (This Week) — 100% Real Live Synchronization -->
         <div class="c12" style="display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-top:4px;flex-wrap:wrap">
           <div>
             <h3 style="font-size:17px;font-weight:700">${t('نشاط الأقسام — هذا الأسبوع')}</h3>
             <span style="font-size:12.5px;color:var(--muted)">${totalRealWeekActivities} ${t('نشاطًا مسجلًا فعلياً · الأحد إلى السبت')}</span>
           </div>
-          ${isGerant() ? `
+          ${canManagePerms ? `
             <button class="btn btn-xs btn-outline" onclick="toggleStaffManagerModal(true)">
               👑 ${t('إدارة موظفي الأقسام والصلاحيات')}
             </button>
@@ -1507,7 +1698,7 @@ export function renderDashboard() {
         </div>
 
         <!-- Dept 1: Pre-vente -->
-        <div class="card dept c3" onclick="toggleStaffManagerModal(true)">
+        <div class="card dept c3" ${canManagePerms ? 'onclick="toggleStaffManagerModal(true)"' : 'style="cursor:default"'}>
           <div class="h">
             <div class="${activitiesByDept.pre_vente.colorClass}" style="width:32px;height:32px">${ic(activitiesByDept.pre_vente.icon, 17)}</div>
             ${t('قسم ما قبل البيع')}
@@ -1522,7 +1713,7 @@ export function renderDashboard() {
         </div>
 
         <!-- Dept 2: Commercial -->
-        <div class="card dept c3" onclick="toggleStaffManagerModal(true)">
+        <div class="card dept c3" ${canManagePerms ? 'onclick="toggleStaffManagerModal(true)"' : 'style="cursor:default"'}>
           <div class="h">
             <div class="${activitiesByDept.commercial.colorClass}" style="width:32px;height:32px">${ic(activitiesByDept.commercial.icon, 17)}</div>
             ${t('القسم التجاري')}
@@ -1537,7 +1728,7 @@ export function renderDashboard() {
         </div>
 
         <!-- Dept 3: Suivi -->
-        <div class="card dept c3" onclick="toggleStaffManagerModal(true)">
+        <div class="card dept c3" ${canManagePerms ? 'onclick="toggleStaffManagerModal(true)"' : 'style="cursor:default"'}>
           <div class="h">
             <div class="${activitiesByDept.suivi.colorClass}" style="width:32px;height:32px">${ic(activitiesByDept.suivi.icon, 17)}</div>
             ${t('قسم المتابعة')}
@@ -1552,7 +1743,7 @@ export function renderDashboard() {
         </div>
 
         <!-- Dept 4: Technique -->
-        <div class="card dept c3" onclick="toggleStaffManagerModal(true)">
+        <div class="card dept c3" ${canManagePerms ? 'onclick="toggleStaffManagerModal(true)"' : 'style="cursor:default"'}>
           <div class="h">
             <div class="${activitiesByDept.technique.colorClass}" style="width:32px;height:32px">${ic(activitiesByDept.technique.icon, 17)}</div>
             ${t('القسم التقني')}
@@ -1565,6 +1756,7 @@ export function renderDashboard() {
             ${miniCols(activitiesByDept.technique.vals, '#7C3AED')}
           </div>
         </div>
+        ` : ''}
       </div>
 
       <!-- Footer -->

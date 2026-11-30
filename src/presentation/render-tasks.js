@@ -238,11 +238,11 @@ export function renderTasksView() {
                 <div class="task-meta">
                   ${task.assignedStaffName ? `<span class="bdg bdg-gr">${tIc('user', 12)} ${esc(task.assignedStaffName)}</span>` : ''}
                   <span class="bdg" style="background:rgba(255,255,255,0.06);color:${deptInfo.color};border:1px solid rgba(255,255,255,0.12)">${tIc('building', 12)} ${t(deptInfo.titleAr)}</span>
-                  ${task.clientName || linkedClient ? `
+                  ${task.clientName || linkedClient ? (hasPermission('clients.view') ? `
                     <button type="button" class="btn btn-ghost btn-xs" style="color:var(--bt);font-weight:700;padding:2px 8px" onclick="selClient(${Number(task.clientId || linkedClient?.id)})">
                       👤 ${esc(linkedClient?.fullName || task.clientName)} ↗
                     </button>
-                  ` : ''}
+                  ` : `<span class="bdg bdg-gr">👤 ${esc(linkedClient?.fullName || task.clientName)}</span>`) : ''}
                   <span class="num" style="margin-inline-start:auto;font-size:12px;color:${isOverdue ? 'var(--rt)' : 'var(--t3)'}">
                     📅 ${fmtD(task.dueDate) || '—'}
                   </span>

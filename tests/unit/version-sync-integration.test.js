@@ -207,7 +207,7 @@ describe('Automatic Software Version Synchronization End-to-End', () => {
       id: 'emp-7',
       fullName: 'كريم تقني',
       role: 'technique',
-      permissions: { 'programs.view': true, 'programs.edit': true, 'reports.view': true }
+      permissions: { 'programs.view': true, 'programs.edit': true, 'reports.view': true, 'clients.view': true }
     });
     updateState({ isOnline: true, quotaExceeded: false, syncQueue: [], selId: 1001, tab: 'programs' });
     seedAbcAndXyzClients();

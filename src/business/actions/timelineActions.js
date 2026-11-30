@@ -8,7 +8,10 @@ import { t } from '../../utils/i18n.js';
 export { loadGlobalActivities, syncCrmServicesToTimeline };
 
 export async function syncAllCrmServicesAction() {
-  if (!hasPermission('timeline.view')) return;
+  if (!hasPermission('timeline.sync')) {
+    showToast(t('⚠️ لا تملك صلاحية مزامنة خدمات النظام مع المخطط الزمني.'), 'error');
+    return;
+  }
   const uid = getActiveTenantId() || S.currentUser?.tenantId || S.currentUser?.uid;
   if (!uid) {
     showToast(t("يرجى تسجيل الدخول أولاً"), "warning");
@@ -81,7 +84,10 @@ export async function refreshGlobalTimeline() {
 }
 
 export function exportGlobalTimelineCSV() {
-  if (!hasPermission('timeline.view')) return;
+  if (!hasPermission('timeline.export')) {
+    showToast(t('⚠️ لا تملك صلاحية تصدير أو طباعة المخطط الزمني.'), 'error');
+    return;
+  }
   const activities = getFilteredTimelineList();
   if (!activities || activities.length === 0) {
     showToast(t("لا توجد عمليات لتصديرها وفق الفلاتر الحالية"), "info");
@@ -316,7 +322,10 @@ export function buildClientsTimelineMarkdown() {
 }
 
 export function exportGlobalTimelineMarkdown() {
-  if (!hasPermission('timeline.view')) return;
+  if (!hasPermission('timeline.export')) {
+    showToast(t('⚠️ لا تملك صلاحية تصدير أو طباعة المخطط الزمني.'), 'error');
+    return;
+  }
   const markdownContent = buildClientsTimelineMarkdown();
   if (!markdownContent) {
     showToast(t("لا توجد عمليات أو عملاء لتصديرها وفق الفلاتر الحالية"), "info");
@@ -384,7 +393,10 @@ export function buildClientNamesOnlyMarkdown() {
 }
 
 export function exportClientNamesMarkdown() {
-  if (!hasPermission('timeline.view')) return;
+  if (!hasPermission('timeline.export')) {
+    showToast(t('⚠️ لا تملك صلاحية تصدير أو طباعة المخطط الزمني.'), 'error');
+    return;
+  }
   const markdownContent = buildClientNamesOnlyMarkdown();
   if (!markdownContent) {
     showToast(t("لا توجد أسماء عملاء مطابقة للفترة الحالية"), "info");
@@ -406,6 +418,10 @@ export function exportClientNamesMarkdown() {
 }
 
 export function printGlobalTimeline() {
+  if (!hasPermission('timeline.export')) {
+    showToast(t('⚠️ لا تملك صلاحية تصدير أو طباعة المخطط الزمني.'), 'error');
+    return;
+  }
   window.print();
 }
 

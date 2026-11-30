@@ -1,14 +1,14 @@
 {
   "appName": "crm",
-  "timestamp": "2026-11-28T17:53:06.233Z",
+  "timestamp": "2026-11-29T22:08:30.233Z",
   "nodeVersion": "v22.23.5",
   "platform": "linux",
   "build": {
-    "durationMs": 6199,
-    "durationSeconds": 6.2,
-    "totalFiles": 30,
-    "totalSizeBytes": 9236022,
-    "totalSizeFormatted": "8.81 MB"
+    "durationMs": 1910,
+    "durationSeconds": 1.91,
+    "totalFiles": 33,
+    "totalSizeBytes": 9526761,
+    "totalSizeFormatted": "9.09 MB"
   },
   "dependencies": {
     "productionCount": 3,
@@ -37,6 +37,11 @@
       "sizeFormatted": "114.27 KB"
     },
     {
+      "file": "assets/aistudio/dashboard_dda12f21.css",
+      "sizeBytes": 58796,
+      "sizeFormatted": "57.42 KB"
+    },
+    {
       "file": "assets/aistudio/photo_2026-11-28_18-22-45_8ff7868a.jpg",
       "sizeBytes": 23592,
       "sizeFormatted": "23.04 KB"
@@ -57,39 +62,49 @@
       "sizeFormatted": "187.07 KB"
     },
     {
+      "file": "assets/aistudio/render-dashboard_76eb6b40.js",
+      "sizeBytes": 88275,
+      "sizeFormatted": "86.21 KB"
+    },
+    {
       "file": "assets/aistudio/screenshot_1_79a32f71.png",
       "sizeBytes": 135180,
       "sizeFormatted": "132.01 KB"
     },
     {
-      "file": "assets/firebase-auth-CW015f3W.js",
-      "sizeBytes": 228338,
-      "sizeFormatted": "222.99 KB"
+      "file": "assets/clientStatus-DAuRhqiw.js",
+      "sizeBytes": 185059,
+      "sizeFormatted": "180.72 KB"
     },
     {
-      "file": "assets/firebase-core-C_mmUHv_.js",
-      "sizeBytes": 76710,
-      "sizeFormatted": "74.91 KB"
+      "file": "assets/firebase-auth-Bu2Q97TD.js",
+      "sizeBytes": 362696,
+      "sizeFormatted": "354.2 KB"
     },
     {
-      "file": "assets/firebase-firestore-BdE1-sxR.js",
-      "sizeBytes": 1174316,
-      "sizeFormatted": "1.12 MB"
+      "file": "assets/firebase-core-NUZ187dd.js",
+      "sizeBytes": 755,
+      "sizeFormatted": "755 B"
     },
     {
-      "file": "assets/index-Ba-8x39h.css",
-      "sizeBytes": 130075,
-      "sizeFormatted": "127.03 KB"
+      "file": "assets/firebase-firestore-DFFCwIwI.js",
+      "sizeBytes": 1203068,
+      "sizeFormatted": "1.15 MB"
     },
     {
-      "file": "assets/index-DMVkim9k.js",
-      "sizeBytes": 1549383,
-      "sizeFormatted": "1.48 MB"
+      "file": "assets/index-BuMDD-Xh.css",
+      "sizeBytes": 132104,
+      "sizeFormatted": "129.01 KB"
     },
     {
-      "file": "assets/search-engine-408GSLV4.js",
-      "sizeBytes": 64084,
-      "sizeFormatted": "62.58 KB"
+      "file": "assets/index-C_mHork0.js",
+      "sizeBytes": 1421318,
+      "sizeFormatted": "1.36 MB"
+    },
+    {
+      "file": "assets/search-engine-kIVgGAHY.js",
+      "sizeBytes": 61492,
+      "sizeFormatted": "60.05 KB"
     },
     {
       "file": "css/components.css",
@@ -128,8 +143,8 @@
     },
     {
       "file": "index.html",
-      "sizeBytes": 1740,
-      "sizeFormatted": "1.7 KB"
+      "sizeBytes": 1822,
+      "sizeFormatted": "1.78 KB"
     },
     {
       "file": "pixel_perfect_1920.png",

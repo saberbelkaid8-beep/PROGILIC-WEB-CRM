@@ -2403,6 +2403,40 @@ body.dark .exec-plat-link {
   flex-wrap: wrap;
 }
 
+.wr-period-toggle {
+  display: inline-flex;
+  align-items: center;
+  background: var(--glass-bg, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm, 8px);
+  padding: 2px;
+  gap: 2px;
+}
+
+.wr-period-tab {
+  background: transparent;
+  border: none;
+  border-radius: calc(var(--r-sm, 8px) - 2px);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 5px 11px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.wr-period-tab:hover {
+  color: var(--ink);
+}
+
+.wr-period-tab.active {
+  background: var(--sys-blue, #2a78d6);
+  color: #fff;
+  box-shadow: 0 2px 6px rgba(42, 120, 214, 0.28);
+}
+
 .wr-select {
   height: 36px;
   padding: 0 10px;
@@ -2516,6 +2550,28 @@ body.dark .exec-plat-link {
   gap: 8px;
   align-items: end;
   padding: 10px 4px 4px;
+}
+
+.wr-bars--monthly {
+  grid-template-columns: repeat(auto-fit, minmax(54px, 1fr));
+  gap: 10px;
+}
+
+.wr-bars--yearly {
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.wr-bars--yearly .wr-bar-track {
+  max-width: 22px;
+}
+
+.wr-bars--yearly .wr-bar-day {
+  font-size: 9.5px;
+}
+
+.wr-bars--yearly .wr-bar-date {
+  font-size: 9.5px;
 }
 
 .wr-bar-col {
@@ -2732,7 +2788,23 @@ body.dark .exec-plat-link {
     flex: 1;
     min-width: 140px;
   }
+  .wr-bars--yearly {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 8px 4px;
+  }
 }
 
 
 
+
+/* ===== Executive summary row (Row A2) ===== */
+.xs8 { grid-column: span 8; }
+.xs4 { grid-column: span 4; }
+@media (max-width: 900px) { .xs8, .xs4 { grid-column: 1 / -1; } }
+.xs-list { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+@media (max-width: 640px) { .xs-list { grid-template-columns: 1fr; } }
+.xs-row { display: flex; align-items: center; gap: 12px; padding: 11px 14px; border-radius: var(--r-md); cursor: pointer; background: var(--glass-bg); border: var(--glass-edge); border-inline-start: 3px solid var(--xs, #94A3B8); transition: transform var(--d-fast, .2s) var(--ease); }
+.xs-row:hover { transform: translateY(-2px); }
+.xs-row.r { --xs: #EF4444; } .xs-row.o { --xs: #F59E0B; } .xs-row.b { --xs: #2a78d6; } .xs-row.g { --xs: #94A3B8; }
+.xs-n { font-size: 22px; font-weight: 800; min-width: 46px; }
+.xs-l { flex: 1; font-size: 13px; color: var(--t1); }

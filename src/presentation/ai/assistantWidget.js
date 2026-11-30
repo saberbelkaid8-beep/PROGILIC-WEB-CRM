@@ -2,12 +2,13 @@
  * Floating AI Assistant UI Component & Interaction Controller
  */
 
-import { S } from '../../state/store.js';
+import { S, hasPermission } from '../../state/store.js';
 import { R } from '../../presentation/render-core.js';
 import { processAiRequest } from '../../business/ai/aiGateway.js';
 import { dispatchAiAction } from '../../business/ai/actionDispatcher.js';
 import { SpeechEngine } from '../../business/ai/speechEngine.js';
 import { t } from '../../utils/i18n.js';
+import { showToast } from '../../utils/toast.js';
 
 let speechEngineInstance = null;
 let conversationHistory = [];
@@ -53,6 +54,10 @@ export function initAiAssistantWidget() {
 }
 
 export function toggleAiAssistantWidget() {
+  if (!hasPermission('analytics.view_insights') && !hasPermission('ai.execute_actions')) {
+    showToast(t('⚠️ لا تملك صلاحية استخدام المساعد الذكي.'), 'error');
+    return;
+  }
   S.aiWidgetOpen = !S.aiWidgetOpen;
   R();
   if (S.aiWidgetOpen) {
@@ -64,6 +69,10 @@ export function toggleAiAssistantWidget() {
 }
 
 export async function submitAiPrompt(userText) {
+  if (!hasPermission('ai.execute_actions')) {
+    showToast(t('⚠️ لا تملك صلاحية تنفيذ أوامر المساعد الذكي.'), 'error');
+    return;
+  }
   const text = (userText || (document.getElementById('ai-assistant-input')?.value || '')).trim();
   if (!text || isProcessing) return;
 
@@ -130,6 +139,10 @@ const aIc = (name, size = 15, sw = 2) =>
   `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink:0">${AI_SVG[name] || ''}</svg>`;
 
 export function renderAiAssistantWidget() {
+  const canViewAi = hasPermission('analytics.view_insights');
+  const canExecuteAi = hasPermission('ai.execute_actions');
+  if (!canViewAi && !canExecuteAi) return '';
+
   const isOpen = !!S.aiWidgetOpen;
   const isListening = !!S.aiListening;
   const isThinking = !!S.aiProcessing;
@@ -244,30 +257,36 @@ export function renderAiAssistantWidget() {
         </div>
 
         <!-- QUICK SUGGESTIONS -->
-        <div style="display:flex; gap:6px; flex-wrap:wrap">
-          <button type="button" class="ai-chip" onclick="submitAiPrompt('${S.lang === 'fr' ? 'Ajouter un nouveau client nommé Ahmed à Oran' : (S.lang === 'en' ? 'Add a new client named Ahmed in Oran' : 'إضافة عميل جديد باسم أحمد من وهران')}')">${aIc('plus', 12)} ${t('إضافة عميل')}</button>
-          <button type="button" class="ai-chip" onclick="submitAiPrompt('${S.lang === 'fr' ? 'Rechercher une pharmacie' : (S.lang === 'en' ? 'Search for a pharmacy' : 'البحث عن صيدلية')}')">${aIc('search', 12)} ${S.lang === 'fr' ? 'Pharmacie' : (S.lang === 'en' ? 'Pharmacy' : 'صيدلية')}</button>
-          <button type="button" class="ai-chip" onclick="submitAiPrompt('${S.lang === 'fr' ? 'Ouvrir tableau de bord' : (S.lang === 'en' ? 'Open dashboard' : 'لوحة القيادة')}')">${aIc('dash', 12)} ${t('لوحة القيادة')}</button>
-        </div>
+        ${canExecuteAi ? `
+          <div style="display:flex; gap:6px; flex-wrap:wrap">
+            ${hasPermission('clients.create') ? `<button type="button" class="ai-chip" onclick="submitAiPrompt('${S.lang === 'fr' ? 'Ajouter un nouveau client nommé Ahmed à Oran' : (S.lang === 'en' ? 'Add a new client named Ahmed in Oran' : 'إضافة عميل جديد باسم أحمد من وهران')}')">${aIc('plus', 12)} ${t('إضافة عميل')}</button>` : ''}
+            ${hasPermission('clients.view') ? `<button type="button" class="ai-chip" onclick="submitAiPrompt('${S.lang === 'fr' ? 'Rechercher une pharmacie' : (S.lang === 'en' ? 'Search for a pharmacy' : 'البحث عن صيدلية')}')">${aIc('search', 12)} ${S.lang === 'fr' ? 'Pharmacie' : (S.lang === 'en' ? 'Pharmacy' : 'صيدلية')}</button>` : ''}
+            ${hasPermission('dashboard.view') ? `<button type="button" class="ai-chip" onclick="submitAiPrompt('${S.lang === 'fr' ? 'Ouvrir tableau de bord' : (S.lang === 'en' ? 'Open dashboard' : 'لوحة القيادة')}')">${aIc('dash', 12)} ${t('لوحة القيادة')}</button>` : ''}
+          </div>
 
-        <!-- INPUT BOX & MIC -->
-        <div style="position:relative; display:flex; align-items:center; gap:6px">
-          <input type="text" id="ai-assistant-input" class="fctl" 
-            style="margin:0; flex:1; font-size:12.5px; border-radius:11px" 
-            placeholder="${S.lang === 'fr' ? 'Tapez une commande ou parlez (ex: ajouter client...)' : (S.lang === 'en' ? 'Type a command or speak (e.g. add client...)' : 'اكتب أمراً أو تحدث صوتياً (مثال: اضف عميل...)')}"
-            onkeydown="if(event.key==='Enter') submitAiPrompt()" />
+          <!-- INPUT BOX & MIC -->
+          <div style="position:relative; display:flex; align-items:center; gap:6px">
+            <input type="text" id="ai-assistant-input" class="fctl" 
+              style="margin:0; flex:1; font-size:12.5px; border-radius:11px" 
+              placeholder="${S.lang === 'fr' ? 'Tapez une commande ou parlez (ex: ajouter client...)' : (S.lang === 'en' ? 'Type a command or speak (e.g. add client...)' : 'اكتب أمراً أو تحدث صوتياً (مثال: اضف عميل...)')}"
+              onkeydown="if(event.key==='Enter') submitAiPrompt()" />
 
-          <button type="button" id="ai-mic-btn" class="btn ${isListening ? 'active-listening' : 'btn-outline'}" 
-            style="padding:7px 10px; border-radius:10px"
-            onclick="toggleSpeechRecognition()" title="${t('المساعد الصوتي')}">
-            ${aIc('mic', 15)}
-          </button>
+            <button type="button" id="ai-mic-btn" class="btn ${isListening ? 'active-listening' : 'btn-outline'}" 
+              style="padding:7px 10px; border-radius:10px"
+              onclick="toggleSpeechRecognition()" title="${t('المساعد الصوتي')}">
+              ${aIc('mic', 15)}
+            </button>
 
-          <button type="button" class="btn btn-primary" style="padding:7px 12px; border-radius:10px; font-size:12.5px; font-weight:700" 
-            onclick="submitAiPrompt()">
-            ${S.lang === 'fr' ? 'Envoyer' : (S.lang === 'en' ? 'Send' : 'إرسال')}
-          </button>
-        </div>
+            <button type="button" class="btn btn-primary" style="padding:7px 12px; border-radius:10px; font-size:12.5px; font-weight:700" 
+              onclick="submitAiPrompt()">
+              ${S.lang === 'fr' ? 'Envoyer' : (S.lang === 'en' ? 'Send' : 'إرسال')}
+            </button>
+          </div>
+        ` : `
+          <div style="background:rgba(255,159,10,0.08);border:1px solid rgba(255,159,10,0.28);border-radius:12px;padding:10px 12px;font-size:12px;color:var(--wt)">
+            ${t('وضع العرض فقط — لا تملك صلاحية تنفيذ أوامر المساعد الذكي.')}
+          </div>
+        `}
 
         <!-- AUDIO WAVEFORM LEVEL -->
         <div style="height:3px; background:var(--border); border-radius:2px; overflow:hidden">

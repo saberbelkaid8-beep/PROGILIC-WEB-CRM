@@ -1,5 +1,5 @@
-import { S, staffUsers } from '../state/store.js';
-import { ALL_PERMISSIONS, PERMISSION_GROUPS } from '../constants/index.js';
+import { S, staffUsers, hasPermission, isGerant } from '../state/store.js';
+import { ALL_PERMISSIONS, PERMISSION_GROUPS, DEPARTMENTS } from '../constants/index.js';
 import { esc } from '../utils/index.js';
 import { t } from '../utils/i18n.js';
 
@@ -66,10 +66,11 @@ export function renderStaffLogin() {
         <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px;max-height:65vh;overflow-y:auto;padding:2px">
           ${staffList.map(m => {
             const isG = m.role === 'GERANT';
-            const permCount = isG ? ALL_PERMISSIONS.length : Object.values(m.permissions || {}).filter(Boolean).length;
+            const isDisabled = m.status === 'معطل';
+            const permCount = isG ? ALL_PERMISSIONS.length : ALL_PERMISSIONS.filter(k => m.permissions && m.permissions[k]).length;
 
             return `
-              <div class="card" style="padding:18px;display:flex;flex-direction:column;gap:12px;border-color:${isG ? 'rgba(255,159,10,0.35)' : 'var(--border)'}">
+              <div class="card" style="padding:18px;display:flex;flex-direction:column;gap:12px;border-color:${isDisabled ? 'rgba(255,69,58,0.35)' : isG ? 'rgba(255,159,10,0.35)' : 'var(--border)'};opacity:${isDisabled ? '0.75' : '1'}">
                 <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
                   <div style="display:flex;align-items:center;gap:10px">
                     <div style="width:42px;height:42px;border-radius:12px;background:${isG ? 'rgba(255,159,10,0.18)' : 'rgba(10,132,255,0.18)'};border:1px solid ${isG ? 'rgba(255,159,10,0.35)' : 'rgba(10,132,255,0.35)'};color:${isG ? 'var(--wt)' : 'var(--info-t)'};display:flex;align-items:center;justify-content:center;flex-shrink:0">
@@ -80,8 +81,8 @@ export function renderStaffLogin() {
                       <div class="staff-position" style="font-size:12px;color:var(--t2);font-weight:600">${m.position ? esc(m.position) : t('مستخدم')}</div>
                     </div>
                   </div>
-                  <span class="num" style="font-size:11px;color:${isG ? 'var(--wt)' : 'var(--info-t)'};font-weight:700;flex-shrink:0">
-                    ${isG ? 'مسؤول عام (الرئيس)' : `${permCount} صلاحية`}
+                  <span class="num" style="font-size:11px;color:${isDisabled ? 'var(--rt)' : isG ? 'var(--wt)' : 'var(--info-t)'};font-weight:700;flex-shrink:0">
+                    ${isDisabled ? 'حساب معطل' : isG ? 'مسؤول عام (الرئيس)' : `${permCount} صلاحية`}
                   </span>
                 </div>
 
@@ -95,7 +96,8 @@ export function renderStaffLogin() {
                     type="password"
                     id="staff-pwd-${m.id}"
                     class="fctl"
-                    placeholder="${isG ? (S.lang === 'fr' ? 'Saisissez le mot de passe du gérant...' : S.lang === 'en' ? 'Enter the administrator password...' : 'أدخل كلمة مرور المسؤول...') : (S.lang === 'fr' ? 'Mot de passe...' : S.lang === 'en' ? 'Password...' : 'كلمة المرور...')}"
+                    ${isDisabled ? 'disabled' : ''}
+                    placeholder="${isDisabled ? 'هذا الحساب معطل من الإدارة' : isG ? (S.lang === 'fr' ? 'Saisissez le mot de passe du gérant...' : S.lang === 'en' ? 'Enter the administrator password...' : 'أدخل كلمة مرور المسؤول...') : (S.lang === 'fr' ? 'Mot de passe...' : S.lang === 'en' ? 'Password...' : 'كلمة المرور...')}"
                     value=""
                     autocomplete="current-password"
                     onkeydown="if(event.key==='Enter') loginStaff('${m.id}', this.value)"
@@ -104,6 +106,7 @@ export function renderStaffLogin() {
                   <button
                     type="button"
                     class="btn btn-primary btn-sm"
+                    ${isDisabled ? 'disabled' : ''}
                     onclick="loginStaff('${m.id}', document.getElementById('staff-pwd-${m.id}').value)"
                     style="${isG ? 'background:var(--brand)' : ''}"
                   >
@@ -122,6 +125,15 @@ export function renderStaffLogin() {
 export function renderStaffManagerModal() {
   if (!S.showStaffManager) return '';
   const staffList = staffUsers || [];
+  const totalPermsCount = ALL_PERMISSIONS.length;
+  const searchQuery = String(S.staffPermQuery || '').trim().toLowerCase();
+  const canCreateUser = isGerant() || hasPermission('users.create');
+  const canEditUser = isGerant() || hasPermission('users.edit');
+  const canDeleteUser = isGerant() || hasPermission('users.delete');
+  const canDisableUser = isGerant() || hasPermission('users.disable');
+  const canAssign = isGerant() || hasPermission('permissions.assign');
+  const canRevoke = isGerant() || hasPermission('permissions.revoke');
+  const canTestAccount = isGerant() || hasPermission('account.manage_sessions');
 
   return `
     <div class="gi-overlay" style="z-index:9999;padding:16px;direction:${S.lang === 'ar' ? 'rtl' : 'ltr'}">
@@ -133,16 +145,37 @@ export function renderStaffManagerModal() {
               ${sIc('crown', 14)} <span>لوحة تحكم المسؤول العام (الرئيس)</span>
             </div>
             <h2 style="font-size:19px;font-weight:800;margin:0 0 4px 0;color:var(--t1)">
-              إدارة المستخدمين والصلاحيات الـ <span class="num">68</span>
+              إدارة المستخدمين والصلاحيات الـ <span class="num">${totalPermsCount}</span> (${PERMISSION_GROUPS.length} وحدة)
             </h2>
             <p style="font-size:12.5px;color:var(--t2);margin:0">
-              تحكم كامل ومباشر من طرف الرئيس في منح وسحب وتوزيع الصلاحيات الدقيقة على جميع مستخدمي وموظفي النظام
+              تحكم كامل ومباشر في منح وسحب وتوزيع الصلاحيات المتزامنة لحظياً على جميع مستخدمي وموظفي النظام
             </p>
           </div>
-          <div style="display:flex;gap:8px;align-items:center">
-            <button class="btn btn-primary btn-sm" onclick="openModal('editStaffMember', {})">
-              ${sIc('plus', 14)} <span>إضافة مستخدم جديد</span>
-            </button>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <input
+              id="staff-perm-search-input"
+              type="text"
+              class="fctl"
+              value="${esc(S.staffPermQuery || '')}"
+              oninput="window.setStaffPermSearch(this.value)"
+              placeholder="ابحث عن صلاحية أو ميزة في الـ CRM..."
+              style="min-width:240px;min-height:34px;font-size:12.5px"
+            />
+            ${searchQuery ? `
+              <button type="button" class="btn btn-ghost btn-xs" onclick="window.setStaffPermSearch('')">
+                ${sIc('x', 12)} <span>مسح البحث</span>
+              </button>
+            ` : ''}
+            ${(isGerant() || hasPermission('users.view') || hasPermission('departments.view')) ? `
+              <button class="btn btn-outline btn-sm" onclick="toggleStaffManagerModal(false); setView('employees')">
+                ${sIc('users', 14)} <span>${t('الموظفون والأقسام')}</span>
+              </button>
+            ` : ''}
+            ${canCreateUser ? `
+              <button class="btn btn-primary btn-sm" onclick="openModal('editStaffMember', {})">
+                ${sIc('plus', 14)} <span>إضافة مستخدم جديد</span>
+              </button>
+            ` : ''}
             <button class="btn btn-ghost btn-sm" onclick="toggleStaffManagerModal(false)">
               ${sIc('x', 14)} <span>إغلاق</span>
             </button>
@@ -153,8 +186,22 @@ export function renderStaffManagerModal() {
         <div style="flex:1;overflow-y:auto;padding:20px 24px;display:flex;flex-direction:column;gap:20px">
           ${staffList.map(st => {
             const isG = st.role === 'GERANT';
-            const grantedCount = isG ? ALL_PERMISSIONS.length : Object.values(st.permissions || {}).filter(Boolean).length;
-            const percent = Math.round((grantedCount / ALL_PERMISSIONS.length) * 100);
+            const grantedCount = isG ? totalPermsCount : ALL_PERMISSIONS.filter(k => st.permissions && st.permissions[k]).length;
+            const percent = Math.round((grantedCount / (totalPermsCount || 1)) * 100);
+
+            const filteredGroups = PERMISSION_GROUPS.map(group => {
+              const allGroupPerms = group.permissions || [];
+              if (!searchQuery) return { ...group, visiblePerms: allGroupPerms };
+              const groupMatches = String(group.title || '').toLowerCase().includes(searchQuery) || String(group.id || '').toLowerCase().includes(searchQuery);
+              const visiblePerms = groupMatches
+                ? allGroupPerms
+                : allGroupPerms.filter(p =>
+                    String(p.label || '').toLowerCase().includes(searchQuery) ||
+                    String(p.desc || '').toLowerCase().includes(searchQuery) ||
+                    String(p.key || '').toLowerCase().includes(searchQuery)
+                  );
+              return { ...group, visiblePerms };
+            }).filter(g => g.visiblePerms.length > 0);
 
             return `
               <div style="background:rgba(255,255,255,0.04);border:1px solid var(--border);border-radius:var(--r-lg);padding:20px">
@@ -182,22 +229,43 @@ export function renderStaffManagerModal() {
                   </div>
 
                   <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
-                    <button class="btn btn-blue-soft btn-xs" onclick="switchStaffDirectly('${st.id}')" title="الدخول المباشر وتجربة واجهة هذا المستخدم بصلاحياته الحالية">
-                      ${sIc('zap', 12)} <span>تجربة الحساب</span>
-                    </button>
-                    <button class="btn btn-outline btn-xs" onclick="openModal('editStaffMember', ${JSON.stringify(st).replace(/"/g, '&quot;')})">
-                      ${sIc('edit', 12)} <span>تعديل البيانات</span>
-                    </button>
+                    ${canTestAccount ? `
+                      <button class="btn btn-blue-soft btn-xs" onclick="switchStaffDirectly('${st.id}')" title="الدخول المباشر وتجربة واجهة هذا المستخدم بصلاحياته الحالية">
+                        ${sIc('zap', 12)} <span>تجربة الحساب</span>
+                      </button>
+                    ` : ''}
+                    ${canEditUser ? `
+                      <button class="btn btn-outline btn-xs" onclick="openModal('editStaffMember', ${JSON.stringify(st).replace(/"/g, '&quot;')})">
+                        ${sIc('edit', 12)} <span>تعديل البيانات</span>
+                      </button>
+                    ` : ''}
                     ${!isG ? `
-                      <button class="btn btn-success-soft btn-xs" onclick="grantAllStaffPermissions('${st.id}', true)">
-                        ${sIc('check', 12)} <span>منح كل الصلاحيات (68)</span>
-                      </button>
-                      <button class="btn btn-danger-soft btn-xs" onclick="grantAllStaffPermissions('${st.id}', false)">
-                        ${sIc('x', 12)} <span>إلغاء الكل</span>
-                      </button>
-                      <button class="btn btn-ghost btn-xs" onclick="deleteStaffMember('${st.id}')" style="color:var(--rt)">
-                        ${sIc('trash', 12)} <span>حذف</span>
-                      </button>
+                      ${canDisableUser ? `
+                        <button class="btn btn-ghost btn-xs" onclick="window.toggleStaffAccountStatus('${st.id}')" style="color:${st.status === 'معطل' ? 'var(--gt)' : 'var(--wt)'}">
+                          <span>${st.status === 'معطل' ? 'تنشيط الحساب' : 'تعطيل الحساب'}</span>
+                        </button>
+                      ` : ''}
+                      ${(canAssign && canRevoke) ? `
+                        <select class="fctl" style="width:auto;min-height:28px;font-size:11.5px;padding:2px 8px" onchange="if(this.value){ window.applyStaffDeptPreset('${st.id}', this.value); this.value=''; }" title="تطبيق صلاحيات قسم كاملة بنقرة واحدة">
+                          <option value="">تطبيق قالب قسم...</option>
+                          ${DEPARTMENTS.map(d => `<option value="${d.id}">${d.name}</option>`).join('')}
+                        </select>
+                      ` : ''}
+                      ${canAssign ? `
+                        <button class="btn btn-success-soft btn-xs" onclick="grantAllStaffPermissions('${st.id}', true)">
+                          ${sIc('check', 12)} <span>منح الكل (${totalPermsCount})</span>
+                        </button>
+                      ` : ''}
+                      ${canRevoke ? `
+                        <button class="btn btn-danger-soft btn-xs" onclick="grantAllStaffPermissions('${st.id}', false)">
+                          ${sIc('x', 12)} <span>إلغاء الكل</span>
+                        </button>
+                      ` : ''}
+                      ${canDeleteUser ? `
+                        <button class="btn btn-ghost btn-xs" onclick="deleteStaffMember('${st.id}')" style="color:var(--rt)">
+                          ${sIc('trash', 12)} <span>حذف</span>
+                        </button>
+                      ` : ''}
                     ` : ''}
                   </div>
                 </div>
@@ -207,7 +275,7 @@ export function renderStaffManagerModal() {
                   <div style="font-size:13px;font-weight:700;color:var(--t1)">
                     مجموع الصلاحيات الممنوحة:
                     <span class="num" style="color:var(--info-t);font-weight:800;font-size:14px;margin-inline-start:4px">
-                      ${grantedCount} / ${ALL_PERMISSIONS.length} (${percent}%)
+                      ${grantedCount} / ${totalPermsCount} (${percent}%)
                     </span>
                   </div>
                   ${isG ? `
@@ -216,15 +284,20 @@ export function renderStaffManagerModal() {
                     </span>
                   ` : `
                     <span style="font-size:12px;color:var(--t2)">
-                      يتم تفعيل وإلغاء أي صلاحية بنقرة واحدة وتُحفظ فورياً سحابياً
+                      يتم تفعيل وإلغاء أي صلاحية بنقرة واحدة وتنعكس فورياً في الـ CRM للمستخدم
                     </span>
                   `}
                 </div>
 
-                <!-- 9 Categorized Permission Groups -->
+                <!-- Categorized Permission Groups -->
                 <div style="display:flex;flex-direction:column;gap:12px">
-                  ${PERMISSION_GROUPS.map(group => {
+                  ${filteredGroups.length === 0 ? `
+                    <div style="padding:14px;text-align:center;font-size:12.5px;color:var(--t3);border:1px dashed var(--border-soft);border-radius:var(--r-md)">
+                      لا توجد صلاحيات مطابقة لعبارة البحث "${esc(S.staffPermQuery)}"
+                    </div>
+                  ` : filteredGroups.map(group => {
                     const groupPerms = group.permissions || [];
+                    const visiblePerms = group.visiblePerms || groupPerms;
                     const activeInGroup = isG ? groupPerms.length : groupPerms.filter(p => st.permissions && st.permissions[p.key]).length;
 
                     return `
@@ -240,28 +313,33 @@ export function renderStaffManagerModal() {
 
                           ${!isG ? `
                             <div style="display:flex;gap:6px">
-                              <button type="button" class="btn btn-ghost btn-xs" onclick="grantStaffGroupPermissions('${st.id}', '${group.id}', true)" style="color:var(--gt);font-weight:700">
-                                ${sIc('check', 12)} <span>منح هذا القسم</span>
-                              </button>
-                              <button type="button" class="btn btn-ghost btn-xs" onclick="grantStaffGroupPermissions('${st.id}', '${group.id}', false)" style="color:var(--rt);font-weight:700">
-                                ${sIc('x', 12)} <span>إلغاء هذا القسم</span>
-                              </button>
+                              ${canAssign ? `
+                                <button type="button" class="btn btn-ghost btn-xs" onclick="grantStaffGroupPermissions('${st.id}', '${group.id}', true)" style="color:var(--gt);font-weight:700">
+                                  ${sIc('check', 12)} <span>منح هذا القسم</span>
+                                </button>
+                              ` : ''}
+                              ${canRevoke ? `
+                                <button type="button" class="btn btn-ghost btn-xs" onclick="grantStaffGroupPermissions('${st.id}', '${group.id}', false)" style="color:var(--rt);font-weight:700">
+                                  ${sIc('x', 12)} <span>إلغاء هذا القسم</span>
+                                </button>
+                              ` : ''}
                             </div>
                           ` : ''}
                         </div>
 
                         <div style="padding:12px 14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(275px,1fr));gap:10px">
-                          ${groupPerms.map(p => {
+                          ${visiblePerms.map(p => {
                             const checked = isG || !!(st.permissions && st.permissions[p.key]);
+                            const locked = isG || (checked ? !canRevoke : !canAssign);
 
                             return `
-                              <label style="display:flex;align-items:flex-start;gap:8px;padding:8px 10px;border-radius:8px;border:1px solid ${checked ? 'rgba(10,132,255,0.30)' : 'var(--border-soft)'};background:${checked ? 'rgba(10,132,255,0.08)' : 'transparent'};cursor:${isG ? 'default' : 'pointer'};transition:all 0.15s">
+                              <label style="display:flex;align-items:flex-start;gap:8px;padding:8px 10px;border-radius:8px;border:1px solid ${checked ? 'rgba(10,132,255,0.30)' : 'var(--border-soft)'};background:${checked ? 'rgba(10,132,255,0.08)' : 'transparent'};cursor:${locked ? 'default' : 'pointer'};transition:all 0.15s">
                                 <input
                                   type="checkbox"
                                   ${checked ? 'checked' : ''}
-                                  ${isG ? 'disabled' : ''}
+                                  ${locked ? 'disabled' : ''}
                                   onchange="toggleStaffPermission('${st.id}', '${p.key}')"
-                                  style="margin-top:2px;cursor:${isG ? 'default' : 'pointer'};width:15px;height:15px;accent-color:var(--sys-blue)"
+                                  style="margin-top:2px;cursor:${locked ? 'default' : 'pointer'};width:15px;height:15px;accent-color:var(--sys-blue)"
                                 />
                                 <div style="flex:1">
                                   <div style="font-size:12.5px;font-weight:700;color:var(--t1);line-height:1.35">${p.label}</div>
