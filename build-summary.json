@@ -1,11 +1,11 @@
 {
   "appName": "crm",
-  "timestamp": "2026-11-30T17:30:59.773Z",
+  "timestamp": "2026-11-30T17:34:21.952Z",
   "nodeVersion": "v22.23.5",
   "platform": "linux",
   "build": {
-    "durationMs": 1141,
-    "durationSeconds": 1.14,
+    "durationMs": 1099,
+    "durationSeconds": 1.1,
     "totalFiles": 33,
     "totalSizeBytes": 8179469,
     "totalSizeFormatted": "7.8 MB"
