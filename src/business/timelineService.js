@@ -151,6 +151,12 @@ export const ActivityType = {
   TASK_COMPLETED: 'TASK_COMPLETED',
   TASK_DELETED: 'TASK_DELETED',
 
+  // Client Credits & Receivables
+  CREDIT_ADDED: 'CREDIT_ADDED',
+  CREDIT_UPDATED: 'CREDIT_UPDATED',
+  CREDIT_PAYMENT_RECORDED: 'CREDIT_PAYMENT_RECORDED',
+  CREDIT_DELETED: 'CREDIT_DELETED',
+
   // Backups & Data
   BACKUP_CREATED: 'BACKUP_CREATED',
   BACKUP_RESTORED: 'BACKUP_RESTORED',
@@ -222,6 +228,15 @@ export function getActivityVisuals(type) {
       return { icon: '✅', label: 'إنجاز مهمة متابعة', category: 'tasks', colorClass: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' };
     case ActivityType.TASK_DELETED:
       return { icon: '🗑️', label: 'حذف مهمة متابعة', category: 'tasks', colorClass: 'bg-rose-500/10 text-rose-500 border-rose-500/20' };
+
+    case ActivityType.CREDIT_ADDED:
+      return { icon: '💳', label: 'تسجيل كريدي / مستحق مالي', category: 'credits', colorClass: 'bg-amber-500/10 text-amber-500 border-amber-500/20' };
+    case ActivityType.CREDIT_UPDATED:
+      return { icon: '✏️', label: 'تحديث بيانات الكريدي', category: 'credits', colorClass: 'bg-blue-500/10 text-blue-500 border-blue-500/20' };
+    case ActivityType.CREDIT_PAYMENT_RECORDED:
+      return { icon: '💰', label: 'تحصيل دفعة كريدي', category: 'credits', colorClass: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' };
+    case ActivityType.CREDIT_DELETED:
+      return { icon: '🗑️', label: 'حذف سجل كريدي', category: 'credits', colorClass: 'bg-rose-500/10 text-rose-500 border-rose-500/20' };
 
     case ActivityType.BACKUP_CREATED:
       return { icon: '💾', label: 'إنشاء نسخة احتياطية', category: 'backup', colorClass: 'bg-violet-500/10 text-violet-500 border-violet-500/20' };
@@ -353,12 +368,18 @@ export async function logActivity(clientId, type, title, description, source = '
  */
 export async function getTimeline(clientId) {
   if (!hasPermission('clients.view_timeline')) return [];
+  const canViewCredits = hasPermission('credits.view');
+  const sanitizeVisibility = (items) => (canViewCredits
+    ? items
+    : items.filter(a => a && a.category !== 'credits' && !String(a.type || '').startsWith('CREDIT_')));
+
   if (!currentUser) {
     // Check in-memory state if offline
     if (Array.isArray(S.globalActivities)) {
-      return S.globalActivities
+      const list = S.globalActivities
         .filter(a => Number(a.clientId) === Number(clientId))
         .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+      return sanitizeVisibility(list);
     }
     return [];
   }
@@ -368,7 +389,7 @@ export async function getTimeline(clientId) {
     const stateList = Array.isArray(S.globalActivities)
       ? S.globalActivities.filter(activity => Number(activity.clientId) === Number(clientId))
       : [];
-    return mergeActivities(cloudList || [], inMemList || [], stateList);
+    return sanitizeVisibility(mergeActivities(cloudList || [], inMemList || [], stateList));
   } catch (err) {
     console.error(`[Timeline] Failed to get activities for client ${clientId}:`, err);
     return [];

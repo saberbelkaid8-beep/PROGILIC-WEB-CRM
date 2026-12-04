@@ -466,8 +466,9 @@ export function computeFleetDeviceMetrics(clientsList, todayObj = new Date()) {
  * Sanitizes, deduplicates, and enriches Recent Activities for Dashboard Row D3.
  * Eliminates admin/backup noise, orphaned clients, and redundant sync duplicates.
  */
-export function filterRecentDashboardActivities(activities, clientsList, allowedClientIdsSet = null) {
+export function filterRecentDashboardActivities(activities, clientsList, allowedClientIdsSet = null, options = {}) {
   const safeActs = Array.isArray(activities) ? activities : [];
+  const includeCredits = Boolean(options?.includeCredits);
   const clientIdSet = new Set((Array.isArray(clientsList) ? clientsList : []).filter(Boolean).map(c => String(c.id)));
   const clientById = new Map((Array.isArray(clientsList) ? clientsList : []).filter(Boolean).map(c => [String(c.id), c]));
 
@@ -478,6 +479,9 @@ export function filterRecentDashboardActivities(activities, clientsList, allowed
       if (Number.isNaN(ms)) return false;
 
       const tp = String(act.type || '');
+      if (!includeCredits && (tp.startsWith('CREDIT_') || act.category === 'credits')) {
+        return false;
+      }
       if (
         tp.startsWith('BACKUP_') ||
         tp.startsWith('DATA_') ||

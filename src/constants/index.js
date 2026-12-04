@@ -1,4 +1,4 @@
-import locationData from '../data/algeria-locations.json';
+import locationData from '../data/algeria-locations.json' with { type: 'json' };
 
 export const SCHEMA_VERSION = 3;
 
@@ -73,6 +73,32 @@ export const IMPACT_LEVELS = ["عالي", "متوسط", "منخفض"];
 
 export const ISSUE_TYPES = ["خطأ تقني", "أداء", "استفسار", "طلب ميزة", "خطأ مستخدم", "أخرى"];
 export const ISSUE_SOURCES = ["نظام", "عميل", "سوء استخدام", "شبكة", "غير محدد"];
+
+export const CREDIT_METHODS = [
+  "CCP / بريدي موب",
+  "حساب بنكي",
+  "نقداً (Espèces)",
+  "شيك",
+  "تحويل / أخرى"
+];
+
+export const CREDIT_STATUSES = [
+  "غير مدفوع",
+  "مدفوع جزئياً",
+  "مسدد",
+  "ملغى"
+];
+
+export const CREDIT_SERVICE_TYPES = [
+  "ترخيص برنامج جديد",
+  "إضافة أجهزة / محطات",
+  "تجديد اشتراك سنوي",
+  "تهيئة وتنصيب عن بُعد / ميداني",
+  "تدخل تقني / صيانة",
+  "تطوير مخصص / ميزة جديدة",
+  "تدريب ومرافقة",
+  "خدمة أخرى"
+];
 
 export const DEPARTMENTS = [
   { id: 'pre_vente', num: 1, name: 'قسم ما قبل البيع', titleAr: 'قسم ما قبل البيع', titleFr: 'Service Pré-vente', desc: 'التواصل الأولي، التعريف بـ PROGILIC، الشروحات والعروض وتأهيل العملاء' },
@@ -270,6 +296,20 @@ export const PERMISSION_GROUPS = [
       { key: 'account.view', label: 'عرض الملف الشخصي', desc: 'الاطلاع على بيانات الجلسة النشطة' },
       { key: 'account.change_password', label: 'تغيير كلمة المرور الشخصية', desc: 'تحديث كلمة المرور الشخصية للمستخدم' },
       { key: 'account.manage_sessions', label: 'إدارة الجلسات وتبديل المستخدمين', desc: 'التحكم في تسجيلات الدخول وبوابة التبديل' }
+    ]
+  },
+  {
+    id: 'credits',
+    title: 'الكريدي والمستحقات المالية للزبائن',
+    legacyGroup: 'الكريدي والمستحقات (Client Credits)',
+    icon: '💳',
+    permissions: [
+      { key: 'credits.view', label: 'عرض سجل الكريدي والمستحقات المالية', desc: 'الاطلاع على قائمة الزبائن المدينين والمبالغ المتبقية وتواريخ الاستحقاق' },
+      { key: 'credits.create', label: 'إضافة كريدي / مستحق جديد', desc: 'تسجيل مستحق مالي جديد على الزبون مع نوع الخدمة وطريقة الدفع' },
+      { key: 'credits.collect', label: 'تحصيل وتسجيل دفعات الكريدي', desc: 'إدخال الدفعات الجزئية أو الكلية وتحديث المبلغ المتبقي وسجل الخلاص' },
+      { key: 'credits.edit', label: 'تعديل بيانات وتواريخ الكريدي', desc: 'تحديث المبلغ الإجمالي أو الحساب البنكي/CCP أو تاريخ الاستحقاق المتفق عليه' },
+      { key: 'credits.delete', label: 'حذف سجلات الكريدي', desc: 'إلغاء أو حذف سجل كريدي من قائمة المستحقات' },
+      { key: 'credits.export', label: 'تصدير كشف المستحقات والدفعات (CSV)', desc: 'تحميل كشف تفصيلي بالكريدي والمبالغ المحصلة والمتبقية' }
     ]
   }
 ];

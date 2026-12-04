@@ -30,6 +30,11 @@ import {
   renderViewEmployeeTasksModal, 
   renderAdminPasswordModal 
 } from './render-employees.js';
+import {
+  renderCreditFormModal,
+  renderRecordCreditPaymentModal,
+  renderCreditDetailModal
+} from './render-credits.js';
 
 const MI = {
   box: '<path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>',
@@ -96,8 +101,11 @@ export function renderModal(){
   if(m==='healthScoreExplainer')html=renderHealthScoreExplainerModal();
   if(m==='licensesExplorer')html=renderLicensesExplorerModal();
   if(m==='clientCleanup')html=renderClientCleanupModal();
+  if(m==='addCredit'||m==='editCredit')html=renderCreditFormModal();
+  if(m==='recordCreditPayment')html=renderRecordCreditPaymentModal();
+  if(m==='viewCreditPayments')html=renderCreditDetailModal();
   const isSuperWide = m === 'licensesExplorer';
-  const isWide = m === 'geoReport' || m === 'ticketsAndReqs' || m === 'healthScoreExplainer' || m === 'dbPurge' || m === 'clientCleanup' || isSuperWide;
+  const isWide = m === 'geoReport' || m === 'ticketsAndReqs' || m === 'healthScoreExplainer' || m === 'dbPurge' || m === 'clientCleanup' || m === 'viewCreditPayments' || m === 'addCredit' || m === 'editCredit' || isSuperWide;
   return`<div class="mbk"><div class="msheet" style="direction: ${S.lang === 'ar' ? 'rtl' : 'ltr'}; ${isSuperWide ? 'max-width:1080px; width:96vw; max-height:94vh;' : isWide ? 'max-width:920px; width:95vw;' : ''}">${html}</div></div>`;
 }
 

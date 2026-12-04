@@ -9,6 +9,8 @@ import { renderGlobalTimeline } from './render-timeline-view.js';
 import { renderModal } from './render-modals.js';
 import { renderAiAssistantWidget } from './ai/assistantWidget.js';
 import { renderEmployeesView } from './render-employees.js';
+import { renderCreditsView } from './render-credits.js';
+import { computeCreditAnalytics } from '../business/creditService.js';
 import { isConfirmedClientStatus, isUnconfirmedClientStatus } from '../business/clientStatus.js';
 
 
@@ -245,10 +247,11 @@ function performRender() { try {
   const canViewDash = hasPermission('dashboard.view') || hasPermission('reports.view') || hasPermission('reports.weekly');
   const canViewClients = hasPermission('clients.view');
   const canViewTimeline = hasPermission('timeline.view');
+  const canViewCredits = hasPermission('credits.view');
   const canViewEmployees = isGerant() || hasPermission('users.view') || hasPermission('departments.view') || hasPermission('permissions.view');
   const fallbackTarget = canViewDash
     ? `setView('dashboard')`
-    : (canViewClients ? `setView('list')` : (canViewTimeline ? `setView('global-timeline')` : ''));
+    : (canViewClients ? `setView('list')` : (canViewCredits ? `setView('credits')` : (canViewTimeline ? `setView('global-timeline')` : '')));
   const renderLockedView = (msg) => `
     <div class="dashboard-root">
       <div class="card" style="max-width:560px;margin:40px auto;padding:28px;text-align:center;gap:12px">
@@ -266,6 +269,8 @@ function performRender() { try {
       pageContent = canViewDash ? renderDashboard() : renderLockedView('⚠️ لا تملك صلاحية عرض لوحة القيادة.');
     } else if (S.view === 'list') {
       pageContent = canViewClients ? renderList() : renderLockedView('⚠️ لا تملك صلاحية عرض قائمة العملاء.');
+    } else if (S.view === 'credits') {
+      pageContent = canViewCredits ? renderCreditsView() : renderLockedView('⚠️ لا تملك صلاحية الوصول إلى إدارة الكريدي والمستحقات.');
     } else if (S.view === 'global-timeline' || S.view === 'timeline') {
       pageContent = canViewTimeline ? renderGlobalTimeline() : renderLockedView('⚠️ لا تملك صلاحية عرض المخطط الزمني العام.');
     } else if (S.view === 'employees') {
@@ -399,6 +404,7 @@ const HDR_SVG = {
   dash: '<rect width="7" height="9" x="3" y="3" rx="1.5"/><rect width="7" height="5" x="14" y="3" rx="1.5"/><rect width="7" height="9" x="14" y="12" rx="1.5"/><rect width="7" height="5" x="3" y="16" rx="1.5"/>',
   users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
   timeline: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>',
+  wallet: '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
   departments: '<path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z"/><path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/><path d="M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2"/><path d="M10 6h4"/><path d="M10 10h4"/><path d="M10 14h4"/><path d="M10 18h4"/>',
   weeklyReport: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M8 18v-2"/><path d="M12 18v-4"/><path d="M16 18v-6"/>',
   sparkles: '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/><path d="M4 17v2"/><path d="M5 18H3"/>',
@@ -431,6 +437,7 @@ function safeClientsCount() {
 function getActiveViewTitle() {
   if (S.view === 'dashboard') return t('لوحة القيادة');
   if (S.view === 'list') return t('العملاء');
+  if (S.view === 'credits') return t('الكريدي والمستحقات');
   if (S.view === 'global-timeline' || S.view === 'timeline') return t('المخطط الزمني العام');
   if (S.view === 'employees') return t('الموظفون والأقسام');
   return t('ملف العميل');
@@ -451,6 +458,8 @@ function renderSidebar(totalClientsCount = 0) {
 
   const canViewDash = hasPermission('dashboard.view') || hasPermission('reports.view') || hasPermission('reports.weekly');
   const canViewClients = hasPermission('clients.view');
+  const canViewCredits = hasPermission('credits.view');
+  const creditSummary = canViewCredits ? computeCreditAnalytics(S.credits || []) : null;
   const canManagePermissions = isGerant() || hasPermission('permissions.view') || hasPermission('permissions.assign') || hasPermission('permissions.revoke');
   const brandClick = canViewDash ? `onclick="setView('dashboard')"` : (canViewClients ? `onclick="setView('list')"` : '');
 
@@ -506,6 +515,19 @@ function renderSidebar(totalClientsCount = 0) {
               <span class="crm-sb-ico">${hIc('users', 17, 1.9)}</span>
               <span class="crm-sb-txt">${t('العملاء')}</span>
               <span class="crm-sb-count num">${totalClientsCount}</span>
+            </button>
+          ` : ''}
+
+          ${canViewCredits ? `
+            <button
+              type="button"
+              class="crm-sb-btn ${S.view === 'credits' ? 'on' : ''}"
+              onclick="setView('credits')"
+              title="${t('الكريدي والمستحقات')}"
+            >
+              <span class="crm-sb-ico">${hIc('wallet', 17, 1.9)}</span>
+              <span class="crm-sb-txt">${t('الكريدي والمستحقات')}</span>
+              ${creditSummary && creditSummary.openCount > 0 ? `<span class="crm-sb-count num${creditSummary.overdueCount > 0 ? ' urgent' : ''}">${creditSummary.openCount}</span>` : ''}
             </button>
           ` : ''}
 

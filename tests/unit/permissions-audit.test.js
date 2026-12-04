@@ -34,12 +34,12 @@ describe('Permissions & Security Access Control Audit (Full CRM Catalog)', () =>
     });
   });
 
-  it('should define and export the full CRM permission catalog (85+ permissions across 11 groups)', () => {
-    expect(PERMISSION_GROUPS.length).toBe(11);
-    expect(ALL_PERMISSIONS.length).toBeGreaterThanOrEqual(85);
+  it('should define and export the full CRM permission catalog (90+ permissions across 13 groups)', () => {
+    expect(PERMISSION_GROUPS.length).toBe(13);
+    expect(ALL_PERMISSIONS.length).toBeGreaterThanOrEqual(90);
     expect(new Set(ALL_PERMISSIONS).size).toBe(ALL_PERMISSIONS.length);
 
-    // Core admin, client, program, GPS, sync, backup/purge, backlog, and reports permissions
+    // Core admin, client, program, GPS, sync, backup/purge, backlog, credits, and reports permissions
     [
       'users.view', 'users.create', 'users.edit', 'users.disable', 'users.delete',
       'clients.view', 'clients.create', 'clients.edit', 'clients.delete',
@@ -47,6 +47,7 @@ describe('Permissions & Security Access Control Audit (Full CRM Catalog)', () =>
       'programs.view', 'programs.manage_licenses', 'programs.sync_version',
       'issues.view', 'issues.change_type', 'issues.reopen', 'issues.close',
       'features.view', 'features.change_status', 'features.add_notes',
+      'credits.view', 'credits.create', 'credits.collect', 'credits.edit', 'credits.delete', 'credits.export',
       'reports.weekly', 'reports.export', 'analytics.view_insights',
       'timeline.view', 'timeline.sync', 'timeline.export',
       'backup.view', 'backup.create', 'backup.download', 'backup.restore', 'backup.delete', 'backup.purge',

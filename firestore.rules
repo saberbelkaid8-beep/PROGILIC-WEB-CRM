@@ -228,6 +228,49 @@ service cloud.firestore {
           && (!data.keys().contains('highlights') || (data.highlights is list && data.highlights.size() <= 10));
     }
 
+    function isValidCredit(data, userId) {
+      return data.keys().hasAll([
+            'id', 'uid', 'clientId', 'clientName', 'serviceType', 'serviceDate',
+            'totalAmount', 'paidAmount', 'remainingAmount', 'paymentMethod', 'status',
+            'payments', 'createdAt', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'uid', 'clientId', 'clientName', 'clientCompany', 'clientPhone', 'clientWilaya',
+            'serviceType', 'serviceDescription', 'serviceDate',
+            'totalAmount', 'paidAmount', 'remainingAmount', 'currency',
+            'paymentMethod', 'paymentAccountRef', 'dueDate', 'status',
+            'lastPaymentDate', 'lastReminderAt', 'reminderCount', 'notes', 'payments',
+            'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+          ])
+          && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+          && data.uid == userId
+          && data.clientId is number
+          && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 100
+          && data.serviceType is string && data.serviceType.size() >= 1 && data.serviceType.size() <= 100
+          && data.serviceDate is string && data.serviceDate.size() >= 8 && data.serviceDate.size() <= 20
+          && data.totalAmount is number && data.totalAmount > 0
+          && data.paidAmount is number && data.paidAmount >= 0
+          && data.remainingAmount is number && data.remainingAmount >= 0
+          && data.paymentMethod is string && data.paymentMethod in ['CCP / بريدي موب', 'حساب بنكي', 'نقداً (Espèces)', 'شيك', 'تحويل / أخرى']
+          && data.status is string && data.status in ['غير مدفوع', 'مدفوع جزئياً', 'مسدد', 'ملغى']
+          && data.payments is list && data.payments.size() <= 50
+          && data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 40
+          && data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 40
+          && (!data.keys().contains('clientCompany') || (data.clientCompany is string && data.clientCompany.size() <= 100))
+          && (!data.keys().contains('clientPhone') || (data.clientPhone is string && data.clientPhone.size() <= 30))
+          && (!data.keys().contains('clientWilaya') || (data.clientWilaya is string && data.clientWilaya.size() <= 50))
+          && (!data.keys().contains('serviceDescription') || (data.serviceDescription is string && data.serviceDescription.size() <= 1000))
+          && (!data.keys().contains('currency') || (data.currency is string && data.currency.size() <= 10))
+          && (!data.keys().contains('paymentAccountRef') || (data.paymentAccountRef is string && data.paymentAccountRef.size() <= 120))
+          && (!data.keys().contains('dueDate') || (data.dueDate is string && data.dueDate.size() <= 20))
+          && (!data.keys().contains('lastPaymentDate') || (data.lastPaymentDate is string && data.lastPaymentDate.size() <= 20))
+          && (!data.keys().contains('lastReminderAt') || (data.lastReminderAt is string && data.lastReminderAt.size() <= 40))
+          && (!data.keys().contains('reminderCount') || (data.reminderCount is number && data.reminderCount >= 0))
+          && (!data.keys().contains('notes') || (data.notes is string && data.notes.size() <= 1000))
+          && (!data.keys().contains('createdBy') || (data.createdBy is string && data.createdBy.size() <= 100))
+          && (!data.keys().contains('updatedBy') || (data.updatedBy is string && data.updatedBy.size() <= 100));
+    }
+
     // --- COLLECTION ROUTES ---
 
     // 1. Users profile metadata & global pre-aggregated stats
@@ -283,7 +326,16 @@ service cloud.firestore {
       allow delete: if isOwner(userId) && isValidId(reportId);
     }
 
-    // 9. Connectivity verification test doc (Ping endpoint)
+    // 9. Client Credits & Receivables Subcollection
+    match /users/{userId}/credits/{creditId} {
+      allow get: if isOwner(userId) && isValidId(creditId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidId(creditId) && isValidCredit(incoming(), userId) && incoming().id == creditId;
+      allow update: if isOwner(userId) && isValidId(creditId) && isValidCredit(incoming(), userId) && incoming().id == creditId && (!existing().keys().contains('uid') || incoming().uid == existing().uid);
+      allow delete: if isOwner(userId) && isValidId(creditId);
+    }
+
+    // 10. Connectivity verification test doc (Ping endpoint)
     match /test/{docId} {
       allow get: if isSignedIn();
     }

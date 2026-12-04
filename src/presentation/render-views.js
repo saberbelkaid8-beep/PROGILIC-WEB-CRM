@@ -19,6 +19,8 @@ import {
   isUnconfirmedClientStatus
 } from '../business/clientStatus.js';
 import { t } from '../utils/i18n.js';
+import { renderClientCreditsSection } from './render-credits.js';
+import { getClientCreditSummary, formatDzd } from '../business/creditService.js';
 
 const VI = {
   users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
@@ -58,7 +60,8 @@ const VI = {
   chevronRight: '<path d="m9 18 6-6-6-6"/>',
   chevronLeft: '<path d="m15 18-6-6 6-6"/>',
   briefcase: '<rect width="20" height="14" x="2" y="7" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/>',
-  database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/>'
+  database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/>',
+  wallet: '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>'
 };
 
 const vIc = (name, size = 15, sw = 2) =>
@@ -103,6 +106,10 @@ function getTimelineEventSvg(type) {
     case ActivityType.STAFF_EDITED: return { icon: 'shield', tone: 'var(--sys-blue)' };
     case ActivityType.SYSTEM_PURGE: return { icon: 'warn', tone: 'var(--r)' };
     case ActivityType.CLIENTS_STATUS_CLASSIFIED: return { icon: 'sliders', tone: 'var(--g)' };
+    case ActivityType.CREDIT_ADDED:
+    case ActivityType.CREDIT_UPDATED: return { icon: 'wallet', tone: 'var(--w)' };
+    case ActivityType.CREDIT_PAYMENT_RECORDED: return { icon: 'check', tone: 'var(--g)' };
+    case ActivityType.CREDIT_DELETED: return { icon: 'trash', tone: 'var(--r)' };
     default: return { icon: 'clock', tone: 'var(--sys-blue)' };
   }
 }
@@ -406,11 +413,16 @@ export function renderDetail() {
         </div>
       </div>
 
+      ${(() => {
+        const canViewCredits = hasPermission('credits.view');
+        const creditSummary = canViewCredits ? getClientCreditSummary(S.credits || [], c.id) : null;
+        return `
       <div class="qstats" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
         <div class="qs ${oi > 0 ? 'qr' : 'qg'}"><div class="qs-v num">${oi}</div><div class="qs-l">${t('مشاكل مفتوحة')}</div></div>
         <div class="qs ${fo > 0 ? 'qw' : ''}"><div class="qs-v num">${fo}</div><div class="qs-l">${t('فرص ميزات')}</div></div>
         <div class="qs qg"><div class="qs-v num">${ps.total}</div><div class="qs-l">${t('البرامج')} (<span class="num">${ps.totalInstalls}</span> ${t('جهاز')})</div></div>
         <div class="qs qc"><div class="qs-v num">${(c.contactHistory || []).length}</div><div class="qs-l">${t('سجلات تواصل')}</div></div>
+        ${canViewCredits ? `<div class="qs ${creditSummary.overdueCount > 0 ? 'qr' : creditSummary.totalRemaining > 0 ? 'qw' : 'qg'}"><div class="qs-v num">${formatDzd(creditSummary.totalRemaining)}</div><div class="qs-l">${t('كريدي متبقي')}</div></div>` : ''}
         <div class="qs"><div class="qs-v num" style="color:${scColor}">${sc.total}</div><div class="qs-l">${t('نقاط العميل')}</div></div>
       </div>
 
@@ -420,6 +432,7 @@ export function renderDetail() {
         ${hasPermission('issues.view') ? `<button class="tabBtn${S.tab === 'issues' ? ' on' : ''}" onclick="setTab('issues')">${vIc('wrench', 14)} <span>${t('المشاكل')}</span> <span class="tab-count num${urgentCount > 0 ? ' urgent' : ''}">${cIssues.length}</span></button>` : ''}
         ${hasPermission('features.view') ? `<button class="tabBtn${S.tab === 'requirements' ? ' on' : ''}" onclick="setTab('requirements')">${vIc('bulb', 14)} <span>${t('المتطلبات')}</span> <span class="tab-count num">${cRequirements.length}</span></button>` : ''}
         ${hasPermission('contacts.view_history') ? `<button class="tabBtn${S.tab === 'contacts' ? ' on' : ''}" onclick="setTab('contacts')">${vIc('phone', 14)} <span>${t('التواصل')}</span> <span class="tab-count num">${(c.contactHistory || []).length}</span></button>` : ''}
+        ${canViewCredits ? `<button class="tabBtn${S.tab === 'credits' ? ' on' : ''}" onclick="setTab('credits')">${vIc('wallet', 14)} <span>${t('الكريدي')}</span> <span class="tab-count num${creditSummary.overdueCount > 0 ? ' urgent' : ''}">${creditSummary.openCount}</span></button>` : ''}
         ${hasPermission('clients.view_timeline') ? `<button class="tabBtn${S.tab === 'timeline' ? ' on' : ''}" onclick="setTab('timeline')">${vIc('clock', 14)} <span>${t('الخط الزمني')}</span></button>` : ''}
         ${hasPermission('clients.view_report') || hasPermission('reports.view') ? `<button class="tabBtn${S.tab === 'report' ? ' on' : ''}" onclick="setTab('report')">${vIc('file', 14)} <span>${t('التقرير')}</span></button>` : ''}
         ${hasPermission('analytics.view') ? `<button class="tabBtn${S.tab === 'intelligence' ? ' on' : ''}" onclick="setTab('intelligence')">${vIc('cpu', 14)} <span>${t('الذكاء')}</span></button>` : ''}
@@ -431,10 +444,13 @@ export function renderDetail() {
         ${S.tab === 'issues' && hasPermission('issues.view') ? renderIssues(c) : ''}
         ${S.tab === 'requirements' && hasPermission('features.view') ? renderReqs(c) : ''}
         ${S.tab === 'contacts' && hasPermission('contacts.view_history') ? renderContacts(c) : ''}
+        ${S.tab === 'credits' && canViewCredits ? renderClientCreditsSection(c) : ''}
         ${S.tab === 'timeline' && hasPermission('clients.view_timeline') ? renderTimeline(c) : ''}
         ${S.tab === 'report' && (hasPermission('clients.view_report') || hasPermission('reports.view')) ? renderReport(c) : ''}
         ${S.tab === 'intelligence' && hasPermission('analytics.view') ? renderIntelligence(c) : ''}
       </div>
+        `;
+      })()}
     </div>
   `;
 }

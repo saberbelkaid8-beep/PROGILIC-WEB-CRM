@@ -37,6 +37,7 @@ import {
   subscribeEmployeesForTenant,
   subscribeTenantActivities,
   subscribeTasksForTenant,
+  subscribeCreditsForTenant,
   subscribeTenantWeeklyReports,
   addClientTransaction,
   updateClientTransaction,
@@ -1404,7 +1405,35 @@ export function startRealtimeSync(userId) {
     }
   );
 
-  activeUnsubscribers.push(unsubUser, unsubClients, unsubEmployees, unsubActivities, unsubTasks, unsubWeeklyReports);
+  // 7. Listen to tenant credits subcollection in real time
+  const unsubCredits = subscribeCreditsForTenant(
+    userId,
+    (remoteCredits, meta = {}) => {
+      const fromCache = Boolean(meta.fromCache);
+      const prevCredits = Array.isArray(S.credits) ? S.credits : [];
+      const creditsChanged = prevCredits.length !== remoteCredits.length ||
+        JSON.stringify(prevCredits) !== JSON.stringify(remoteCredits);
+
+      if (!creditsChanged && fromCache) return;
+      batch(() => {
+        if (creditsChanged) {
+          updateState({ credits: remoteCredits });
+        }
+        if (!fromCache && creditsChanged) {
+          setLastSyncedTime(new Date());
+        }
+      });
+    },
+    (error) => {
+      if (isQuotaError(error)) {
+        handleFirestoreQuotaExceeded('Credits collection snapshot listener', error);
+        return;
+      }
+      console.warn("Credits collection snapshot listener notice:", error);
+    }
+  );
+
+  activeUnsubscribers.push(unsubUser, unsubClients, unsubEmployees, unsubActivities, unsubTasks, unsubWeeklyReports, unsubCredits);
 }
 
 export function stopRealtimeSync() {

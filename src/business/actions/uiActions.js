@@ -89,6 +89,10 @@ export async function setView(v) {
     showToast(t('ليس لديك صلاحية عرض المخطط الزمني'), 'error');
     return;
   }
+  if (v === 'credits' && !hasPermission('credits.view')) {
+    showToast(t('⚠️ لا تملك صلاحية الوصول إلى إدارة الكريدي والمستحقات.'), 'error');
+    return;
+  }
 
   stopClientDetailSync();
   S.sidebarMobileOpen = false;
@@ -152,6 +156,10 @@ export function setTab(tabName) {
   }
   if (tabName === 'intelligence' && !hasPermission('analytics.view')) {
     showToast(t('⚠️ لا تملك صلاحية عرض ذكاء وتوقعات العميل.'), 'error');
+    return;
+  }
+  if (tabName === 'credits' && !hasPermission('credits.view')) {
+    showToast(t('⚠️ لا تملك صلاحية عرض سجل الكريدي والمستحقات للعميل.'), 'error');
     return;
   }
   S.tab = tabName; 
@@ -264,6 +272,22 @@ export function openModal(m, formData) {
   }
   if (m === 'editStaffMember' && !isGerant() && !hasPermission('users.edit') && !hasPermission('users.create')) {
     showToast(t('⚠️ تعديل وإضافة المستخدمين محجوز حصرياً للرئيس (Gérant).'), 'error');
+    return;
+  }
+  if (m === 'addCredit' && !hasPermission('credits.create')) {
+    showToast(t('⚠️ لا تملك صلاحية تسجيل سجل كريدي جديد.'), 'error');
+    return;
+  }
+  if (m === 'editCredit' && !hasPermission('credits.edit')) {
+    showToast(t('⚠️ لا تملك صلاحية تعديل سجلات الكريدي.'), 'error');
+    return;
+  }
+  if (m === 'recordCreditPayment' && !hasPermission('credits.collect')) {
+    showToast(t('⚠️ لا تملك صلاحية تحصيل أو تسجيل دفعات الكريدي.'), 'error');
+    return;
+  }
+  if (m === 'viewCreditPayments' && !hasPermission('credits.view')) {
+    showToast(t('⚠️ لا تملك صلاحية الاطلاع على تفاصيل الكريدي.'), 'error');
     return;
   }
 

@@ -36,7 +36,8 @@ const I = {
   building: '<rect width="16" height="20" x="4" y="2" rx="2" ry="2"/><path d="M9 22v-4h6v4"/><path d="M8 6h.01"/><path d="M16 6h.01"/><path d="M12 6h.01"/><path d="M12 10h.01"/><path d="M12 14h.01"/><path d="M16 10h.01"/><path d="M16 14h.01"/><path d="M8 10h.01"/><path d="M8 14h.01"/>',
   lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
-  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>'
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
+  wallet: '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>'
 };
 
 const ic = (name, size = 16, sw = 2) =>
@@ -94,6 +95,13 @@ function getEventIconAndTone(type) {
       return { icon: 'trash', tone: 'r' };
     case ActivityType.SYSTEM_PURGE:
       return { icon: 'warn', tone: 'r' };
+    case ActivityType.CREDIT_ADDED:
+    case ActivityType.CREDIT_UPDATED:
+      return { icon: 'wallet', tone: 'w' };
+    case ActivityType.CREDIT_PAYMENT_RECORDED:
+      return { icon: 'check', tone: 'g' };
+    case ActivityType.CREDIT_DELETED:
+      return { icon: 'trash', tone: 'r' };
     default:
       return { icon: 'clock', tone: 'b' };
   }
@@ -317,6 +325,7 @@ export function renderGlobalTimeline() {
                 <option value="programs" ${S.timelineCategoryFilter === 'programs' ? 'selected' : ''}>${t('البرامج والتراخيص')}</option>
                 <option value="requirements" ${S.timelineCategoryFilter === 'requirements' ? 'selected' : ''}>${t('المتطلبات والميزات')}</option>
                 <option value="contacts" ${S.timelineCategoryFilter === 'contacts' ? 'selected' : ''}>${t('سجل التواصل والمكالمات')}</option>
+                ${hasPermission('credits.view') ? `<option value="credits" ${S.timelineCategoryFilter === 'credits' ? 'selected' : ''}>${t('الكريدي والمستحقات المالية')}</option>` : ''}
                 <option value="backup" ${S.timelineCategoryFilter === 'backup' ? 'selected' : ''}>${t('النسخ الاحتياطي والأمان')}</option>
                 <option value="staff" ${S.timelineCategoryFilter === 'staff' ? 'selected' : ''}>${t('المستخدمون والصلاحيات')}</option>
                 <option value="system" ${S.timelineCategoryFilter === 'system' ? 'selected' : ''}>${t('عمليات النظام')}</option>
@@ -499,6 +508,7 @@ function renderTimelineReport(report, activities, locale) {
     issues: 'المشاكل والدعم',
     requirements: 'المتطلبات',
     contacts: 'التواصل',
+    credits: 'الكريدي والمستحقات المالية',
     backup: 'النسخ الاحتياطي',
     staff: 'المستخدمون والصلاحيات',
     system: 'النظام'

@@ -321,6 +321,45 @@
       },
       "required": ["id", "uid", "weekStart", "weekEnd", "wilayaScope", "generatedAt", "summary"]
     },
+    "Credit": {
+      "title": "Client Credit & Receivable",
+      "description": "Client credit/receivable ledger entry tracking service delivered, promised due date, CCP/bank/cash channel, and payment collection installments",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "clientId": { "type": "number" },
+        "clientName": { "type": "string", "maxLength": 100 },
+        "clientCompany": { "type": "string", "maxLength": 100 },
+        "clientPhone": { "type": "string", "maxLength": 30 },
+        "clientWilaya": { "type": "string", "maxLength": 50 },
+        "serviceType": { "type": "string", "maxLength": 100 },
+        "serviceDescription": { "type": "string", "maxLength": 1000 },
+        "serviceDate": { "type": "string", "maxLength": 20 },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "remainingAmount": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 10 },
+        "paymentMethod": { "type": "string", "enum": ["CCP / بريدي موب", "حساب بنكي", "نقداً (Espèces)", "شيك", "تحويل / أخرى"] },
+        "paymentAccountRef": { "type": "string", "maxLength": 120 },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["غير مدفوع", "مدفوع جزئياً", "مسدد", "ملغى"] },
+        "lastPaymentDate": { "type": "string", "maxLength": 20 },
+        "lastReminderAt": { "type": "string", "maxLength": 40 },
+        "reminderCount": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "payments": { "type": "array" },
+        "createdBy": { "type": "string", "maxLength": 100 },
+        "updatedBy": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "id", "uid", "clientId", "clientName", "serviceType", "serviceDate",
+        "totalAmount", "paidAmount", "remainingAmount", "paymentMethod", "status",
+        "payments", "createdAt", "updatedAt"
+      ]
+    },
     "TestConnection": {
       "title": "Test Connection Document",
       "description": "Ping document to test connection status to Firestore backend",
@@ -366,6 +405,10 @@
     "users/{userId}/weeklyReports/{reportId}": {
       "schema": "WeeklyReport",
       "description": "Generated weekly client activity summary reports stored in Firestore"
+    },
+    "users/{userId}/credits/{creditId}": {
+      "schema": "Credit",
+      "description": "Client credits, receivables, promised due dates, and payment installments"
     },
     "test/{docId}": {
       "schema": "TestConnection",

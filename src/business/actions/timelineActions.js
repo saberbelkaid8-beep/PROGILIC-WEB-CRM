@@ -473,6 +473,10 @@ export function buildTimelineReport(activities) {
 export function getFilteredTimelineList() {
   let list = Array.isArray(S.globalActivities) ? [...S.globalActivities] : [];
 
+  if (!hasPermission('credits.view')) {
+    list = list.filter(a => a && a.category !== 'credits' && !String(a.type || '').startsWith('CREDIT_'));
+  }
+
   // 1. Filter by User
   if (S.timelineUserFilter && S.timelineUserFilter !== 'all') {
     list = list.filter(a => {

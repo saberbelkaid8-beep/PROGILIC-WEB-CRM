@@ -1556,3 +1556,145 @@ export async function deleteTenantWeeklyReport(userId, reportId) {
   }
 }
 
+// 7. Client Credits & Receivables CRUD & Realtime Sync
+const ALLOWED_CREDIT_METHODS = ['CCP / بريدي موب', 'حساب بنكي', 'نقداً (Espèces)', 'شيك', 'تحويل / أخرى'];
+const ALLOWED_CREDIT_STATUSES = ['غير مدفوع', 'مدفوع جزئياً', 'مسدد', 'ملغى'];
+
+export function sanitizeCreditForFirestore(credit, userId) {
+  const nowIso = new Date().toISOString();
+  const fallbackYmd = nowIso.slice(0, 10);
+  const safeNum = (val, minVal = 0) => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return minVal;
+    return Math.max(minVal, Math.round(n * 100) / 100);
+  };
+
+  const safeId = String(credit?.id || `crd_${Date.now()}`)
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 128) || `crd_${Date.now()}`;
+
+  const totalAmount = Math.max(0.01, safeNum(credit?.totalAmount, 0.01));
+  const rawPayments = Array.isArray(credit?.payments) ? credit.payments.filter(Boolean).slice(0, 50) : [];
+  const safeMethod = ALLOWED_CREDIT_METHODS.includes(credit?.paymentMethod) ? credit.paymentMethod : ALLOWED_CREDIT_METHODS[0];
+
+  const payments = rawPayments.map((p, idx) => ({
+    id: String(p?.id || `pay_${Date.now()}_${idx}`).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64),
+    amount: safeNum(p?.amount, 0),
+    date: String(p?.date || fallbackYmd).slice(0, 20) || fallbackYmd,
+    method: ALLOWED_CREDIT_METHODS.includes(p?.method) ? p.method : safeMethod,
+    reference: String(p?.reference || '').trim().slice(0, 120),
+    note: String(p?.note || '').trim().slice(0, 400),
+    recordedBy: String(p?.recordedBy || '').trim().slice(0, 100),
+    recordedAt: String(p?.recordedAt || nowIso).slice(0, 40)
+  }));
+
+  const rawPaid = payments.length > 0
+    ? payments.reduce((sum, p) => sum + p.amount, 0)
+    : safeNum(credit?.paidAmount, 0);
+  const paidAmount = Math.min(totalAmount, safeNum(rawPaid, 0));
+  const remainingAmount = safeNum(Math.max(0, totalAmount - paidAmount), 0);
+
+  let status = ALLOWED_CREDIT_STATUSES.includes(credit?.status) ? credit.status : 'غير مدفوع';
+  if (status !== 'ملغى') {
+    if (remainingAmount <= 0.001) status = 'مسدد';
+    else if (paidAmount > 0) status = 'مدفوع جزئياً';
+    else status = 'غير مدفوع';
+  }
+
+  const rawServiceDate = String(credit?.serviceDate || fallbackYmd).trim().slice(0, 20);
+  const safeServiceDate = rawServiceDate.length >= 8 ? rawServiceDate : fallbackYmd;
+  const rawCreatedAt = String(credit?.createdAt || nowIso).trim().slice(0, 40);
+  const safeCreatedAt = rawCreatedAt.length >= 8 ? rawCreatedAt : nowIso.slice(0, 40);
+  const rawUpdatedAt = String(credit?.updatedAt || nowIso).trim().slice(0, 40);
+  const safeUpdatedAt = rawUpdatedAt.length >= 8 ? rawUpdatedAt : nowIso.slice(0, 40);
+
+  return {
+    id: safeId,
+    uid: String(userId || credit?.uid || ''),
+    clientId: Number(credit?.clientId) || 0,
+    clientName: String(credit?.clientName || 'عميل').trim().slice(0, 100) || 'عميل',
+    clientCompany: String(credit?.clientCompany || '').trim().slice(0, 100),
+    clientPhone: String(credit?.clientPhone || '').trim().slice(0, 30),
+    clientWilaya: String(credit?.clientWilaya || '').trim().slice(0, 50),
+    serviceType: String(credit?.serviceType || 'خدمة').trim().slice(0, 100) || 'خدمة',
+    serviceDescription: String(credit?.serviceDescription || '').trim().slice(0, 1000),
+    serviceDate: safeServiceDate,
+    totalAmount,
+    paidAmount,
+    remainingAmount,
+    currency: 'DZD',
+    paymentMethod: safeMethod,
+    paymentAccountRef: String(credit?.paymentAccountRef || '').trim().slice(0, 120),
+    dueDate: String(credit?.dueDate || '').trim().slice(0, 20),
+    status,
+    lastPaymentDate: String(credit?.lastPaymentDate || '').trim().slice(0, 20),
+    lastReminderAt: String(credit?.lastReminderAt || '').trim().slice(0, 40),
+    reminderCount: Math.max(0, Math.floor(Number(credit?.reminderCount) || 0)),
+    notes: String(credit?.notes || '').trim().slice(0, 1000),
+    payments,
+    createdBy: String(credit?.createdBy || '').trim().slice(0, 100),
+    updatedBy: String(credit?.updatedBy || '').trim().slice(0, 100),
+    createdAt: safeCreatedAt,
+    updatedAt: safeUpdatedAt
+  };
+}
+
+export async function saveCreditForTenant(tenantId, credit) {
+  assertOnlineForWrite();
+  const safeTenantId = sanitizeUserId(tenantId);
+  if (!safeTenantId || !credit || !credit.id) {
+    throw new Error('بيانات سجل الكريدي غير مكتملة للحفظ السحابي.');
+  }
+  const payload = sanitizeCreditForFirestore(credit, safeTenantId);
+  const path = `users/${safeTenantId}/credits/${payload.id}`;
+  try {
+    await setDoc(doc(db, path), payload);
+    return payload;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path, { rethrow: true });
+  }
+}
+
+export async function deleteCreditForTenant(tenantId, creditId) {
+  assertOnlineForWrite();
+  const safeTenantId = sanitizeUserId(tenantId);
+  if (!safeTenantId || !creditId) {
+    throw new Error('معرف سجل الكريدي مطلوب للحذف.');
+  }
+  const safeId = String(creditId).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const path = `users/${safeTenantId}/credits/${safeId}`;
+  try {
+    await deleteDoc(doc(db, path));
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path, { rethrow: true });
+  }
+}
+
+export function subscribeCreditsForTenant(tenantId, onUpdate, onError) {
+  const safeTenantId = sanitizeUserId(tenantId);
+  if (!safeTenantId) return () => {};
+  const path = `users/${safeTenantId}/credits`;
+  try {
+    const collRef = collection(db, path);
+    const q = query(collRef, orderBy('updatedAt', 'desc'));
+    return onSnapshot(q, { includeMetadataChanges: true }, (snapshot) => {
+      const list = snapshot.docs.map(d => ({ ...d.data(), id: d.data().id || d.id }));
+      if (typeof onUpdate === 'function') {
+        onUpdate(list, {
+          fromCache: Boolean(snapshot.metadata?.fromCache),
+          hasPendingWrites: Boolean(snapshot.metadata?.hasPendingWrites),
+          empty: snapshot.empty,
+          docChanges: typeof snapshot.docChanges === 'function' ? snapshot.docChanges() : []
+        });
+      }
+    }, (error) => {
+      if (typeof onError === 'function') onError(error);
+    });
+  } catch (err) {
+    if (typeof onError === 'function') onError(err);
+    return () => {};
+  }
+}
+
+

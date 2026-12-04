@@ -12,6 +12,7 @@ import { DEPARTMENTS, normalizeDepartmentId } from '../business/employeeService.
 import { computeFleetDeviceMetrics, filterRecentDashboardActivities } from '../business/programMetrics.js';
 import { computeProgramVersionMetrics } from '../business/programVersionSync.js';
 import { buildWeeklyClientReport } from '../business/weeklyReportService.js';
+import { computeCreditAnalytics, filterCredits, formatDzd, getDisplayCreditStatus } from '../business/creditService.js';
 
 // SVG Icons Dictionary
 const I = {
@@ -646,11 +647,13 @@ export function renderDashboard() {
     .filter(a => (a.level === 'urgent' || a.level === 'warning') && (selectedWilaya === 'all' || clIdSet.has(Number(a.cid))));
   const alertDisplayList = urgentAlerts.slice(0, 5);
 
+  const canViewCredits = hasPermission('credits.view');
   // 9. Recent Activities list (strictly sanitized, deduplicated, sorted newest first)
   const recentActivities = filterRecentDashboardActivities(
     S.globalActivities || [],
     clients,
-    selectedWilaya === 'all' ? null : clIdSet
+    selectedWilaya === 'all' ? null : clIdSet,
+    { includeCredits: canViewCredits }
   ).slice(0, 6);
 
   // 10. Department Activity (This Week) — 100% Real Live Synchronization
@@ -747,6 +750,9 @@ export function renderDashboard() {
     if (Number.isNaN(actMs) || actMs < weekStartMs || actMs >= weekEndMs) return;
 
     const tp = String(act.type || '');
+    if (!canViewCredits && tp.startsWith('CREDIT_')) {
+      return;
+    }
     if (tp.startsWith('BACKUP_') || tp.startsWith('DATA_') || tp.startsWith('STAFF_') || tp === 'SYSTEM_PURGE' || tp.endsWith('_DELETED')) {
       return;
     }
@@ -1423,6 +1429,79 @@ export function renderDashboard() {
           `}
         </div>
         ` : ''}
+
+        <!-- Client Receivables & Credits Watch (Strictly Gated by credits.view) -->
+        ${canViewCredits ? (() => {
+          const allCredits = Array.isArray(S.credits) ? S.credits.filter(Boolean) : [];
+          const scopedCredits = selectedWilaya === 'all'
+            ? allCredits
+            : allCredits.filter(c => clIdSet.has(Number(c.clientId)));
+          const crMetrics = computeCreditAnalytics(scopedCredits);
+          const urgentCredits = filterCredits(scopedCredits, { statusFilter: 'open', sortBy: 'dueDate' }).slice(0, 4);
+          return `
+            <div class="card c12 credit-db-card">
+              <div class="chd" style="margin-bottom:12px">
+                <div>
+                  <h3>${t('متابعة الكريدي والمستحقات المالية')}</h3>
+                  <p>${t('ملخص فوري للديون المعلقة عبر CCP والحساب البنكي وEspèces')}</p>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center">
+                  ${hasPermission('credits.create') ? `
+                    <button type="button" class="btn btn-xs btn-outline" onclick="openAddCreditModal()">+ ${t('تسجيل كريدي')}</button>
+                  ` : ''}
+                  <div class="act" onclick="setView('credits')">
+                    ${t('إدارة الكريدي')} ${ic('chevl', 14, 2.6)}
+                  </div>
+                </div>
+              </div>
+
+              <div class="credit-db-metrics">
+                <div class="credit-db-metric">
+                  <span>${t('المستحقات المفتوحة')}</span>
+                  <strong class="num">${formatDzd(crMetrics.totalRemaining)}</strong>
+                  <small><bdi class="num">${crMetrics.openCount}</bdi> ${t('ملف')}</small>
+                </div>
+                <div class="credit-db-metric ${crMetrics.overdueCount > 0 ? 'is-danger' : ''}">
+                  <span>${t('متأخرة السداد')}</span>
+                  <strong class="num">${formatDzd(crMetrics.overdueAmount)}</strong>
+                  <small><bdi class="num">${crMetrics.overdueCount}</bdi> ${t('متأخر')}</small>
+                </div>
+                <div class="credit-db-metric ${crMetrics.dueTodayCount > 0 ? 'is-warn' : ''}">
+                  <span>${t('مستحقة اليوم')}</span>
+                  <strong class="num">${formatDzd(crMetrics.dueTodayAmount)}</strong>
+                  <small><bdi class="num">${crMetrics.dueTodayCount}</bdi> ${t('اليوم')}</small>
+                </div>
+                <div class="credit-db-metric is-success">
+                  <span>${t('نسبة التحصيل')}</span>
+                  <strong class="num">${crMetrics.collectionRate}%</strong>
+                  <small class="num">${formatDzd(crMetrics.totalCollected)}</small>
+                </div>
+              </div>
+
+              ${urgentCredits.length > 0 ? `
+                <div class="credit-db-list">
+                  ${urgentCredits.map(cr => {
+                    const disp = getDisplayCreditStatus(cr);
+                    return `
+                      <div class="credit-db-row" onclick="openCreditDetailModal('${esc(cr.id)}')">
+                        <div>
+                          <strong>${esc(cr.clientName)}</strong>
+                          <span class="credit-db-sub">${esc(t(cr.serviceType))} · ${esc(t(cr.paymentMethod))}${cr.paymentAccountRef ? ` (<bdi class="num" dir="ltr">${esc(cr.paymentAccountRef)}</bdi>)` : ''}</span>
+                        </div>
+                        <div class="credit-db-row-end">
+                          <span class="credit-pill credit-pill-${disp.tone === 'r' ? 'r' : disp.tone === 'w' ? 'w' : disp.tone === 'g' ? 'g' : 'b'}">${esc(t(disp.label))}</span>
+                          <strong class="num">${formatDzd(cr.remainingAmount)}</strong>
+                        </div>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              ` : `
+                <div style="padding:10px 0;color:var(--muted);font-size:12.5px">${t('لا توجد مستحقات مفتوحة أو متأخرة حالياً.')}</div>
+              `}
+            </div>
+          `;
+        })() : ''}
 
         <!-- Client Activity Summary Report (Weekly, Monthly, Yearly - Realtime Auto-Sync + Firestore) -->
         ${canViewWeekly ? `

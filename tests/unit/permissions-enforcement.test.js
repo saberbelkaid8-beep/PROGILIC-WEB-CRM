@@ -191,11 +191,11 @@ describe('Permissions Enforcement & Control System', () => {
     expect(S.modal).toBe('addIssue');
   });
 
-  it('maintains 1:1 parity across PERMISSION_GROUPS, ALL_PERMISSIONS, and PERMISSION_DEFINITIONS with 12 CRM modules', async () => {
+  it('maintains 1:1 parity across PERMISSION_GROUPS, ALL_PERMISSIONS, and PERMISSION_DEFINITIONS with 13 CRM modules', async () => {
     const { PERMISSION_DEFINITIONS } = await import('../../src/business/employeeService.js');
     const flattened = PERMISSION_GROUPS.flatMap(g => (g.permissions || []).map(p => p.key));
 
-    expect(PERMISSION_GROUPS.length).toBe(12);
+    expect(PERMISSION_GROUPS.length).toBe(13);
     expect(new Set(flattened).size).toBe(flattened.length);
     expect(flattened).toEqual(ALL_PERMISSIONS);
     expect(PERMISSION_DEFINITIONS.map(d => d.key)).toEqual(ALL_PERMISSIONS);
@@ -207,6 +207,12 @@ describe('Permissions Enforcement & Control System', () => {
       'programs.sync_version',
       'programs.view_explorer',
       'programs.export',
+      'credits.view',
+      'credits.create',
+      'credits.collect',
+      'credits.edit',
+      'credits.delete',
+      'credits.export',
       'timeline.sync',
       'timeline.export',
       'tasks.view',
