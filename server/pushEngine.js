@@ -24,7 +24,10 @@ let cachedCertsExpiresAt = 0;
 let runtimeVapidKeys = null;
 
 function cleanEnvSecret(raw, keyName) {
-  let v = String(raw || '').trim();
+  let v = String(raw || '').replace(/[\r\n]+/g, '').trim();
+  if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+    v = v.slice(1, -1).trim();
+  }
   if (keyName) {
     const prefixRe = new RegExp(`^${keyName}\\s*=\\s*`, 'i');
     v = v.replace(prefixRe, '').trim();
@@ -32,7 +35,7 @@ function cleanEnvSecret(raw, keyName) {
   if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
     v = v.slice(1, -1).trim();
   }
-  return v.replace(/[\r\n]+/g, '').trim();
+  return v.trim();
 }
 
 function normalizeVapidSubject(raw) {

@@ -1,14 +1,14 @@
 {
   "appName": "crm",
-  "timestamp": "2026-12-05T19:25:22.439Z",
+  "timestamp": "2026-12-05T19:36:15.755Z",
   "nodeVersion": "v22.23.5",
   "platform": "linux",
   "build": {
-    "durationMs": 944,
-    "durationSeconds": 0.94,
-    "totalFiles": 40,
-    "totalSizeBytes": 9116689,
-    "totalSizeFormatted": "8.69 MB"
+    "durationMs": 974,
+    "durationSeconds": 0.97,
+    "totalFiles": 41,
+    "totalSizeBytes": 10909826,
+    "totalSizeFormatted": "10.4 MB"
   },
   "dependencies": {
     "productionCount": 7,
@@ -47,6 +47,11 @@
       "sizeFormatted": "363.95 KB"
     },
     {
+      "file": "assets/aistudio/Screenshot_20261205-203259_d1e139f9.png",
+      "sizeBytes": 368377,
+      "sizeFormatted": "359.74 KB"
+    },
+    {
       "file": "assets/aistudio/dashboard_dda12f21.css",
       "sizeBytes": 58796,
       "sizeFormatted": "57.42 KB"
@@ -82,39 +87,39 @@
       "sizeFormatted": "132.01 KB"
     },
     {
-      "file": "assets/clientStatus-DqdmoL2s.js",
-      "sizeBytes": 158735,
-      "sizeFormatted": "155.01 KB"
+      "file": "assets/clientStatus-B8_ck7U0.js",
+      "sizeBytes": 191916,
+      "sizeFormatted": "187.42 KB"
     },
     {
-      "file": "assets/firebase-auth-BbJZ40Bi.js",
-      "sizeBytes": 111640,
-      "sizeFormatted": "109.02 KB"
+      "file": "assets/firebase-auth-Bu2Q97TD.js",
+      "sizeBytes": 362696,
+      "sizeFormatted": "354.2 KB"
     },
     {
-      "file": "assets/firebase-core-BGGcjbEq.js",
-      "sizeBytes": 77,
-      "sizeFormatted": "77 B"
+      "file": "assets/firebase-core-NUZ187dd.js",
+      "sizeBytes": 755,
+      "sizeFormatted": "755 B"
     },
     {
-      "file": "assets/firebase-firestore-DCOq-wF2.js",
-      "sizeBytes": 554117,
-      "sizeFormatted": "541.13 KB"
+      "file": "assets/firebase-firestore-N0DZM3Fd.js",
+      "sizeBytes": 1203463,
+      "sizeFormatted": "1.15 MB"
     },
     {
-      "file": "assets/index-BEnH57Ss.css",
-      "sizeBytes": 123302,
-      "sizeFormatted": "120.41 KB"
+      "file": "assets/index-B0HUviuU.js",
+      "sizeBytes": 1652465,
+      "sizeFormatted": "1.58 MB"
     },
     {
-      "file": "assets/index-BkRJFP34.js",
-      "sizeBytes": 1248994,
-      "sizeFormatted": "1.19 MB"
+      "file": "assets/index-CAGVl4_o.css",
+      "sizeBytes": 166326,
+      "sizeFormatted": "162.43 KB"
     },
     {
-      "file": "assets/search-engine-Cypk3f61.js",
-      "sizeBytes": 17488,
-      "sizeFormatted": "17.08 KB"
+      "file": "assets/search-engine-kIVgGAHY.js",
+      "sizeBytes": 61492,
+      "sizeFormatted": "60.05 KB"
     },
     {
       "file": "css/components.css",

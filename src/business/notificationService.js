@@ -803,11 +803,23 @@ export async function sendTestPushForCurrentDevice() {
 
   try {
     const deviceId = getOrCreatePushDeviceId();
+    const prefs = getCurrentDevicePrefs();
+    let subJson = getCurrentDeviceRecordSafe(deviceId)?.subscription || null;
+    if (isPushApiSupported()) {
+      const reg = swRegistration || (await navigator.serviceWorker.getRegistration('/'));
+      const sub = reg?.pushManager ? await reg.pushManager.getSubscription() : null;
+      if (sub) {
+        subJson = typeof sub.toJSON === 'function' ? sub.toJSON() : JSON.parse(JSON.stringify(sub));
+      }
+    }
+
     const res = await authedPushFetch('/api/push/test', {
       method: 'POST',
       body: JSON.stringify({
         staffId: String(activeStaff.id),
         deviceId,
+        subscription: subJson,
+        silent: prefs.soundEnabled === false,
         title: 'اختبار إشعارات PROGILIC CRM ✓',
         body: `مرحباً ${activeStaff.fullName || activeStaff.name}، الإشعارات الفورية تعمل بنجاح وفق صلاحياتك الحالية.`
       })
