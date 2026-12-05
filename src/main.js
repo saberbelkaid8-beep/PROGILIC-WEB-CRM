@@ -77,6 +77,7 @@ import { auth } from './firebase/config.js';
 import { S, currentUser, setCurrentUser, setCurrentStaffUser, currentStaffUser, clients, getClients, setClients, subscribe, updateState, resetTenantSessionState, hasPermission } from './state/store.js';
 import { loadDataFromFirestore, stopRealtimeSync, stopClientDetailSync, startRealtimeSync, reconnectRealtimeSync, flushSyncQueue } from './business/storage.js';
 import { getStoredEmployeeSession } from './business/employeeService.js';
+import { initPwaAndServiceWorker, bindCurrentStaffToDevice, consumePendingDeepLink } from './business/notificationService.js';
 
 // Subscribe render-core's R function to state changes for automatic reactivity
 subscribe(R);
@@ -128,6 +129,7 @@ window.mergeDatabase = actions.mergeWithSessionAndUser;
 
     initAiAssistantWidget();
     actions.initWeeklyReportRealtimeAutoSync();
+    initPwaAndServiceWorker().catch(console.warn);
     const app = document.getElementById('app');
 
   // Detect password reset flow from URL on load
@@ -240,6 +242,10 @@ window.mergeDatabase = actions.mergeWithSessionAndUser;
       R();
       try {
         await loadDataFromFirestore(user);
+        if (currentStaffUser) {
+          bindCurrentStaffToDevice(currentStaffUser).catch(console.warn);
+          consumePendingDeepLink().catch(console.warn);
+        }
       } catch (loadErr) {
         console.error("loadDataFromFirestore caught gracefully:", loadErr);
       } finally {

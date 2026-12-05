@@ -267,8 +267,67 @@ service cloud.firestore {
           && (!data.keys().contains('lastReminderAt') || (data.lastReminderAt is string && data.lastReminderAt.size() <= 40))
           && (!data.keys().contains('reminderCount') || (data.reminderCount is number && data.reminderCount >= 0))
           && (!data.keys().contains('notes') || (data.notes is string && data.notes.size() <= 1000))
-          && (!data.keys().contains('createdBy') || (data.createdBy is string && data.createdBy.size() <= 100))
-          && (!data.keys().contains('updatedBy') || (data.updatedBy is string && data.updatedBy.size() <= 100));
+      && (!data.keys().contains('createdBy') || (data.createdBy is string && data.createdBy.size() <= 100))
+      && (!data.keys().contains('updatedBy') || (data.updatedBy is string && data.updatedBy.size() <= 100));
+    }
+
+    function isValidPushDevice(data, userId) {
+      return data.keys().hasAll([
+            'id', 'uid', 'staffId', 'active', 'platform', 'permissionState', 'prefs', 'createdAt', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'uid', 'staffId', 'staffName', 'active', 'platform', 'deviceLabel',
+            'permissionState', 'endpoint', 'subscription', 'prefs', 'createdAt', 'updatedAt'
+          ])
+          && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+          && data.uid == userId
+          && data.staffId is string && data.staffId.size() <= 128
+          && data.active is bool
+          && data.platform is string && data.platform.size() >= 1 && data.platform.size() <= 40
+          && data.permissionState is string && data.permissionState in ['granted', 'denied', 'default', 'unsupported']
+          && data.prefs is map
+          && data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 40
+          && data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 40
+          && (!data.keys().contains('staffName') || (data.staffName is string && data.staffName.size() <= 100))
+          && (!data.keys().contains('deviceLabel') || (data.deviceLabel is string && data.deviceLabel.size() <= 120))
+          && (!data.keys().contains('endpoint') || (data.endpoint is string && data.endpoint.size() <= 1000))
+          && (!data.keys().contains('subscription') || data.subscription == null || data.subscription is map);
+    }
+
+    function isValidNotification(data, userId) {
+      return data.keys().hasAll([
+            'id', 'uid', 'idempotencyKey', 'type', 'category', 'requiredPerm',
+            'actorStaffId', 'title', 'body', 'safeBody', 'priority', 'createdAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'uid', 'idempotencyKey', 'type', 'category', 'requiredPerm', 'secondaryPerm', 'sensitivityPerm',
+            'actorStaffId', 'actorName', 'targetStaffIds', 'targetDepartment',
+            'title', 'body', 'safeBody', 'deepLinkView', 'deepLinkTab', 'clientId', 'entityId',
+            'priority', 'readByStaffIds', 'dismissedByStaffIds', 'createdAt'
+          ])
+          && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+          && data.uid == userId
+          && data.idempotencyKey is string && data.idempotencyKey.size() >= 1 && data.idempotencyKey.size() <= 160
+          && data.type is string && data.type.size() >= 1 && data.type.size() <= 60
+          && data.category is string && data.category in ['credits', 'clients', 'tasks', 'issues', 'programs', 'requirements', 'contacts', 'admin', 'system']
+          && data.requiredPerm is string && data.requiredPerm.size() <= 80
+          && data.actorStaffId is string && data.actorStaffId.size() <= 128
+          && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+          && data.body is string && data.body.size() >= 1 && data.body.size() <= 500
+          && data.safeBody is string && data.safeBody.size() >= 1 && data.safeBody.size() <= 500
+          && data.priority is string && data.priority in ['normal', 'high', 'urgent']
+          && data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 40
+          && (!data.keys().contains('secondaryPerm') || (data.secondaryPerm is string && data.secondaryPerm.size() <= 80))
+          && (!data.keys().contains('sensitivityPerm') || (data.sensitivityPerm is string && data.sensitivityPerm.size() <= 80))
+          && (!data.keys().contains('actorName') || (data.actorName is string && data.actorName.size() <= 100))
+          && (!data.keys().contains('targetStaffIds') || (data.targetStaffIds is list && data.targetStaffIds.size() <= 50))
+          && (!data.keys().contains('targetDepartment') || (data.targetDepartment is string && data.targetDepartment.size() <= 60))
+          && (!data.keys().contains('deepLinkView') || (data.deepLinkView is string && data.deepLinkView.size() <= 40))
+          && (!data.keys().contains('deepLinkTab') || (data.deepLinkTab is string && data.deepLinkTab.size() <= 40))
+          && (!data.keys().contains('clientId') || data.clientId == null || data.clientId is number)
+          && (!data.keys().contains('entityId') || (data.entityId is string && data.entityId.size() <= 128))
+          && (!data.keys().contains('readByStaffIds') || (data.readByStaffIds is list && data.readByStaffIds.size() <= 50))
+          && (!data.keys().contains('dismissedByStaffIds') || (data.dismissedByStaffIds is list && data.dismissedByStaffIds.size() <= 50));
     }
 
     // --- COLLECTION ROUTES ---
@@ -335,7 +394,25 @@ service cloud.firestore {
       allow delete: if isOwner(userId) && isValidId(creditId);
     }
 
-    // 10. Connectivity verification test doc (Ping endpoint)
+    // 10. Push Notification Devices Subcollection
+    match /users/{userId}/pushDevices/{deviceId} {
+      allow get: if isOwner(userId) && isValidId(deviceId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidId(deviceId) && isValidPushDevice(incoming(), userId) && incoming().id == deviceId;
+      allow update: if isOwner(userId) && isValidId(deviceId) && isValidPushDevice(incoming(), userId) && incoming().id == deviceId && incoming().uid == existing().uid;
+      allow delete: if isOwner(userId) && isValidId(deviceId);
+    }
+
+    // 11. Permission-Scoped Notifications Subcollection
+    match /users/{userId}/notifications/{notificationId} {
+      allow get: if isOwner(userId) && isValidId(notificationId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidId(notificationId) && isValidNotification(incoming(), userId) && incoming().id == notificationId;
+      allow update: if isOwner(userId) && isValidId(notificationId) && isValidNotification(incoming(), userId) && incoming().id == notificationId && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['readByStaffIds', 'dismissedByStaffIds']);
+      allow delete: if isOwner(userId) && isValidId(notificationId);
+    }
+
+    // 12. Connectivity verification test doc (Ping endpoint)
     match /test/{docId} {
       allow get: if isSignedIn();
     }

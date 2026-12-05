@@ -1697,4 +1697,213 @@ export function subscribeCreditsForTenant(tenantId, onUpdate, onError) {
   }
 }
 
+// 8. Push Notification Devices & Permission-Scoped Notifications CRUD & Realtime Sync
+const ALLOWED_PUSH_PERMISSION_STATES = ['granted', 'denied', 'default', 'unsupported'];
+const ALLOWED_NOTIF_CATEGORIES = ['credits', 'clients', 'tasks', 'issues', 'programs', 'requirements', 'contacts', 'admin', 'system'];
+const ALLOWED_NOTIF_PRIORITIES = ['normal', 'high', 'urgent'];
+
+export function sanitizePushDeviceForFirestore(device, tenantId) {
+  const nowIso = new Date().toISOString();
+  const safeId = String(device?.id || `dev_${Date.now()}`)
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 128) || `dev_${Date.now()}`;
+  const permState = ALLOWED_PUSH_PERMISSION_STATES.includes(device?.permissionState)
+    ? device.permissionState
+    : 'default';
+
+  const rawSub = device?.subscription;
+  const cleanSub = (rawSub && typeof rawSub === 'object' && typeof rawSub.endpoint === 'string' && rawSub.keys)
+    ? {
+        endpoint: String(rawSub.endpoint).slice(0, 1000),
+        keys: {
+          p256dh: String(rawSub.keys.p256dh || '').slice(0, 300),
+          auth: String(rawSub.keys.auth || '').slice(0, 200)
+        }
+      }
+    : null;
+
+  const rawPrefs = device?.prefs && typeof device.prefs === 'object' ? device.prefs : {};
+  const cleanPrefs = {};
+  for (const [k, v] of Object.entries(rawPrefs)) {
+    cleanPrefs[String(k).slice(0, 60)] = Boolean(v);
+  }
+
+  return {
+    id: safeId,
+    uid: String(tenantId || device?.uid || ''),
+    staffId: String(device?.staffId || '').slice(0, 128),
+    staffName: String(device?.staffName || '').slice(0, 100),
+    active: Boolean(device?.active),
+    platform: String(device?.platform || 'web').slice(0, 40) || 'web',
+    deviceLabel: String(device?.deviceLabel || '').slice(0, 120),
+    permissionState: permState,
+    endpoint: cleanSub ? cleanSub.endpoint : String(device?.endpoint || '').slice(0, 1000),
+    subscription: cleanSub,
+    prefs: cleanPrefs,
+    createdAt: String(device?.createdAt || nowIso).slice(0, 40),
+    updatedAt: String(device?.updatedAt || nowIso).slice(0, 40)
+  };
+}
+
+export async function savePushDeviceForTenant(tenantId, device) {
+  assertOnlineForWrite();
+  const safeTenantId = sanitizeUserId(tenantId);
+  if (!safeTenantId || !device || !device.id) {
+    throw new Error('معرف الجهاز والحساب مطلوبان لحفظ الاشتراك.');
+  }
+  const payload = sanitizePushDeviceForFirestore(device, safeTenantId);
+  const path = `users/${safeTenantId}/pushDevices/${payload.id}`;
+  try {
+    await setDoc(doc(db, path), payload);
+    return payload;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path, { rethrow: true });
+  }
+}
+
+export async function deletePushDeviceForTenant(tenantId, deviceId) {
+  assertOnlineForWrite();
+  const safeTenantId = sanitizeUserId(tenantId);
+  if (!safeTenantId || !deviceId) return false;
+  const safeId = String(deviceId).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const path = `users/${safeTenantId}/pushDevices/${safeId}`;
+  try {
+    await deleteDoc(doc(db, path));
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path, { rethrow: true });
+  }
+}
+
+export function subscribePushDevicesForTenant(tenantId, onUpdate, onError) {
+  const safeTenantId = sanitizeUserId(tenantId);
+  if (!safeTenantId) return () => {};
+  const path = `users/${safeTenantId}/pushDevices`;
+  try {
+    const collRef = collection(db, path);
+    const q = query(collRef, limit(100));
+    return onSnapshot(q, { includeMetadataChanges: true }, (snapshot) => {
+      const list = snapshot.docs.map(d => ({ ...d.data(), id: d.data().id || d.id }));
+      if (typeof onUpdate === 'function') {
+        onUpdate(list, {
+          fromCache: Boolean(snapshot.metadata?.fromCache),
+          empty: snapshot.empty
+        });
+      }
+    }, (error) => {
+      if (typeof onError === 'function') onError(error);
+    });
+  } catch (err) {
+    if (typeof onError === 'function') onError(err);
+    return () => {};
+  }
+}
+
+export function sanitizeNotificationForFirestore(notif, tenantId) {
+  const nowIso = new Date().toISOString();
+  const safeId = String(notif?.id || `ntf_${Date.now()}`)
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 128) || `ntf_${Date.now()}`;
+  const category = ALLOWED_NOTIF_CATEGORIES.includes(notif?.category) ? notif.category : 'system';
+  const priority = ALLOWED_NOTIF_PRIORITIES.includes(notif?.priority) ? notif.priority : 'normal';
+  const safeArr = (arr) => (Array.isArray(arr) ? arr : []).map(x => String(x || '').slice(0, 128)).filter(Boolean).slice(0, 50);
+
+  const out = {
+    id: safeId,
+    uid: String(tenantId || notif?.uid || ''),
+    idempotencyKey: String(notif?.idempotencyKey || safeId).slice(0, 160),
+    type: String(notif?.type || 'SYSTEM').slice(0, 60),
+    category,
+    requiredPerm: String(notif?.requiredPerm || '').slice(0, 80),
+    actorStaffId: String(notif?.actorStaffId || 'gerant').slice(0, 128),
+    actorName: String(notif?.actorName || '').slice(0, 100),
+    targetStaffIds: safeArr(notif?.targetStaffIds),
+    targetDepartment: String(notif?.targetDepartment || '').slice(0, 60),
+    title: String(notif?.title || 'PROGILIC CRM').slice(0, 200) || 'PROGILIC CRM',
+    body: String(notif?.body || 'تحديث جديد').slice(0, 500) || 'تحديث جديد',
+    safeBody: String(notif?.safeBody || notif?.body || 'تحديث جديد').slice(0, 500) || 'تحديث جديد',
+    deepLinkView: String(notif?.deepLinkView || 'dashboard').slice(0, 40),
+    deepLinkTab: String(notif?.deepLinkTab || '').slice(0, 40),
+    clientId: notif?.clientId !== null && notif?.clientId !== undefined && Number.isFinite(Number(notif.clientId))
+      ? Number(notif.clientId)
+      : null,
+    entityId: String(notif?.entityId || '').slice(0, 128),
+    priority,
+    readByStaffIds: safeArr(notif?.readByStaffIds),
+    dismissedByStaffIds: safeArr(notif?.dismissedByStaffIds),
+    createdAt: String(notif?.createdAt || nowIso).slice(0, 40)
+  };
+  if (notif?.secondaryPerm) out.secondaryPerm = String(notif.secondaryPerm).slice(0, 80);
+  if (notif?.sensitivityPerm) out.sensitivityPerm = String(notif.sensitivityPerm).slice(0, 80);
+  return out;
+}
+
+export async function saveNotificationForTenant(tenantId, notif) {
+  assertOnlineForWrite();
+  const safeTenantId = sanitizeUserId(tenantId);
+  if (!safeTenantId || !notif || !notif.id) {
+    throw new Error('بيانات الإشعار غير مكتملة للحفظ السحابي.');
+  }
+  const payload = sanitizeNotificationForFirestore(notif, safeTenantId);
+  const path = `users/${safeTenantId}/notifications/${payload.id}`;
+  try {
+    await setDoc(doc(db, path), payload);
+    return payload;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path, { rethrow: true });
+  }
+}
+
+export async function updateNotificationStateForStaff(tenantId, notificationId, patchFields = {}) {
+  assertOnlineForWrite();
+  const safeTenantId = sanitizeUserId(tenantId);
+  if (!safeTenantId || !notificationId) return false;
+  const safeId = String(notificationId).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const path = `users/${safeTenantId}/notifications/${safeId}`;
+  const cleanPatch = {};
+  if (Array.isArray(patchFields.readByStaffIds)) {
+    cleanPatch.readByStaffIds = patchFields.readByStaffIds.map(x => String(x || '').slice(0, 128)).filter(Boolean).slice(0, 50);
+  }
+  if (Array.isArray(patchFields.dismissedByStaffIds)) {
+    cleanPatch.dismissedByStaffIds = patchFields.dismissedByStaffIds.map(x => String(x || '').slice(0, 128)).filter(Boolean).slice(0, 50);
+  }
+  if (Object.keys(cleanPatch).length === 0) return false;
+  try {
+    await updateDoc(doc(db, path), cleanPatch);
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path, { rethrow: true });
+  }
+}
+
+export function subscribeNotificationsForTenant(tenantId, limitCount = 60, onUpdate, onError) {
+  const safeTenantId = sanitizeUserId(tenantId);
+  if (!safeTenantId) return () => {};
+  const path = `users/${safeTenantId}/notifications`;
+  try {
+    const collRef = collection(db, path);
+    const q = query(
+      collRef,
+      orderBy('createdAt', 'desc'),
+      limit(Math.max(1, Math.min(120, Number(limitCount) || 60)))
+    );
+    return onSnapshot(q, { includeMetadataChanges: true }, (snapshot) => {
+      const list = snapshot.docs.map(d => ({ ...d.data(), id: d.data().id || d.id }));
+      if (typeof onUpdate === 'function') {
+        onUpdate(list, {
+          fromCache: Boolean(snapshot.metadata?.fromCache),
+          empty: snapshot.empty,
+          docChanges: typeof snapshot.docChanges === 'function' ? snapshot.docChanges() : []
+        });
+      }
+    }, (error) => {
+      if (typeof onError === 'function') onError(error);
+    });
+  } catch (err) {
+    if (typeof onError === 'function') onError(err);
+    return () => {};
+  }
+}
+
+
 

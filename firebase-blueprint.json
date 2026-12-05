@@ -360,6 +360,58 @@
         "payments", "createdAt", "updatedAt"
       ]
     },
+    "PushDevice": {
+      "title": "Push Notification Device Registration",
+      "description": "Registered browser/OS device linked to a specific staff member, Web Push subscription, and notification preferences",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "staffId": { "type": "string", "maxLength": 128 },
+        "staffName": { "type": "string", "maxLength": 100 },
+        "active": { "type": "boolean" },
+        "platform": { "type": "string", "maxLength": 40 },
+        "deviceLabel": { "type": "string", "maxLength": 120 },
+        "permissionState": { "type": "string", "enum": ["granted", "denied", "default", "unsupported"] },
+        "endpoint": { "type": "string", "maxLength": 1000 },
+        "subscription": { "type": "object" },
+        "prefs": { "type": "object" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "uid", "staffId", "active", "platform", "permissionState", "prefs", "createdAt", "updatedAt"]
+    },
+    "NotificationItem": {
+      "title": "Permission-Scoped CRM Notification",
+      "description": "Real-time notification event gated by exact CRM RBAC permissions and sensitive-data redaction rules",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "idempotencyKey": { "type": "string", "maxLength": 160 },
+        "type": { "type": "string", "maxLength": 60 },
+        "category": { "type": "string", "enum": ["credits", "clients", "tasks", "issues", "programs", "requirements", "contacts", "admin", "system"] },
+        "requiredPerm": { "type": "string", "maxLength": 80 },
+        "secondaryPerm": { "type": "string", "maxLength": 80 },
+        "sensitivityPerm": { "type": "string", "maxLength": 80 },
+        "actorStaffId": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 100 },
+        "targetStaffIds": { "type": "array" },
+        "targetDepartment": { "type": "string", "maxLength": 60 },
+        "title": { "type": "string", "maxLength": 200 },
+        "body": { "type": "string", "maxLength": 500 },
+        "safeBody": { "type": "string", "maxLength": 500 },
+        "deepLinkView": { "type": "string", "maxLength": 40 },
+        "deepLinkTab": { "type": "string", "maxLength": 40 },
+        "clientId": { "type": "number" },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "priority": { "type": "string", "enum": ["normal", "high", "urgent"] },
+        "readByStaffIds": { "type": "array" },
+        "dismissedByStaffIds": { "type": "array" },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "uid", "idempotencyKey", "type", "category", "requiredPerm", "actorStaffId", "title", "body", "safeBody", "priority", "createdAt"]
+    },
     "TestConnection": {
       "title": "Test Connection Document",
       "description": "Ping document to test connection status to Firestore backend",
@@ -409,6 +461,14 @@
     "users/{userId}/credits/{creditId}": {
       "schema": "Credit",
       "description": "Client credits, receivables, promised due dates, and payment installments"
+    },
+    "users/{userId}/pushDevices/{deviceId}": {
+      "schema": "PushDevice",
+      "description": "Multi-device Web Push subscriptions and per-staff notification preferences"
+    },
+    "users/{userId}/notifications/{notificationId}": {
+      "schema": "NotificationItem",
+      "description": "Permission-synchronized CRM notification events and read states"
     },
     "test/{docId}": {
       "schema": "TestConnection",

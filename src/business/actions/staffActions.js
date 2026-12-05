@@ -8,6 +8,12 @@ import { handleFirestoreQuotaExceeded } from '../storage.js';
 import { hashPassword, verifyPassword } from '../../utils/crypto.js';
 import { verifyAdminPassword, normalizeDepartmentId } from '../employeeService.js';
 import { logActivity, ActivityType } from '../timelineService.js';
+import {
+  bindCurrentStaffToDevice,
+  unbindDeviceOnStaffLogout,
+  syncStaffPoliciesToPushServer,
+  consumePendingDeepLink
+} from '../notificationService.js';
 
 function ensureOnlineForMutation() {
   const isBrowserOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
@@ -100,6 +106,8 @@ window.loginStaff = function(staffId, password) {
 
   setCurrentStaffUser(found);
   S.showStaffPortal = false;
+  bindCurrentStaffToDevice(found).catch(console.warn);
+  consumePendingDeepLink().catch(console.warn);
   showToast(t("مرحباً بك، ") + (found.name || found.fullName) + ` (${found.position || 'موظف'})`, "success");
   R();
 };
@@ -111,11 +119,13 @@ window.switchStaffDirectly = function(staffId) {
   setCurrentStaffUser({ ...found });
   S.showStaffPortal = false;
   S.showStaffManager = false;
+  bindCurrentStaffToDevice(found).catch(console.warn);
   showToast(t("تم التبديل وتجربة حساب: ") + (found.name || found.fullName), "info");
   R();
 };
 
 window.logoutStaff = function() {
+  unbindDeviceOnStaffLogout().catch(console.warn);
   setCurrentStaffUser(null);
   S.showStaffPortal = true;
   showToast(t("تم تسجيل خروج الموظف وفتح بوابة تبديل المستخدمين."), "info");
@@ -223,6 +233,7 @@ window.saveStaffMember = async function(form) {
   }
 
   setStaffUsers(staffList, tenantId);
+  syncStaffPoliciesToPushServer(tenantId, staffList).catch(console.warn);
   if (S.currentStaffUser && S.currentStaffUser.id === id) {
     setCurrentStaffUser(staffObj, tenantId);
   }
@@ -302,6 +313,7 @@ window.confirmDeleteEmployeeWithAdminPassword = async function(id, adminPassword
 
   const remaining = (S.staffUsers || []).filter(e => e.id !== targetId);
   setStaffUsers(remaining, tenantId);
+  syncStaffPoliciesToPushServer(tenantId, remaining).catch(console.warn);
   logActivity(null, ActivityType.STAFF_DELETED, "حذف حساب موظف", `تم حذف حساب الموظف (${targetId}) بواسطة كلمة مرور المسؤول العام.`).catch(console.warn);
   showToast(t("تم التحقق من كلمة مرور المسؤول وحذف حساب المستخدم من السحابة بنجاح."), "success");
   window.__deleteTargetEmpId = null;
@@ -353,6 +365,7 @@ window.toggleStaffPermission = async function(staffId, permKey) {
 
   staffList[idx] = updatedStaff;
   setStaffUsers(staffList, tenantId);
+  syncStaffPoliciesToPushServer(tenantId, staffList).catch(console.warn);
   if (S.currentStaffUser && S.currentStaffUser.id === staffId) {
     setCurrentStaffUser(updatedStaff, tenantId);
   }
@@ -405,6 +418,7 @@ window.grantAllStaffPermissions = async function(staffId, grant) {
 
   staffList[idx] = updatedStaff;
   setStaffUsers(staffList, tenantId);
+  syncStaffPoliciesToPushServer(tenantId, staffList).catch(console.warn);
   if (S.currentStaffUser && S.currentStaffUser.id === staffId) {
     setCurrentStaffUser(updatedStaff, tenantId);
   }
@@ -465,6 +479,7 @@ window.grantStaffGroupPermissions = async function(staffId, groupId, grant) {
 
   staffList[idx] = updatedStaff;
   setStaffUsers(staffList, tenantId);
+  syncStaffPoliciesToPushServer(tenantId, staffList).catch(console.warn);
 
   if (S.currentStaffUser && S.currentStaffUser.id === staffId) {
     setCurrentStaffUser(updatedStaff, tenantId);
@@ -521,6 +536,7 @@ window.applyStaffDeptPreset = async function(staffId, deptId) {
 
   staffList[idx] = updatedStaff;
   setStaffUsers(staffList, tenantId);
+  syncStaffPoliciesToPushServer(tenantId, staffList).catch(console.warn);
   if (S.currentStaffUser && S.currentStaffUser.id === staffId) {
     setCurrentStaffUser(updatedStaff, tenantId);
   }
@@ -566,6 +582,7 @@ window.toggleStaffAccountStatus = async function(staffId) {
 
   staffList[idx] = updatedStaff;
   setStaffUsers(staffList, tenantId);
+  syncStaffPoliciesToPushServer(tenantId, staffList).catch(console.warn);
   showToast(nextStatus === 'معطل' ? t("تم تعطيل حساب المستخدم وسحب وصوله فوراً.") : t("تم إعادة تنشيط حساب المستخدم بنجاح."), "success");
   if (typeof R === 'function') R();
 };

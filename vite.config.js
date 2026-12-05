@@ -1,12 +1,21 @@
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import { SYSTEM_PROMPT, buildUserPrompt } from './src/business/ai/prompts.js';
+import { attachPushApiMiddlewares } from './server/pushEngine.js';
+
+const loadedEnv = loadEnv('', process.cwd(), '');
+for (const [k, v] of Object.entries(loadedEnv)) {
+  if (!process.env[k] && v) {
+    process.env[k] = v;
+  }
+}
 
 export default defineConfig({
   plugins: [
     {
-      name: 'ai-api-middleware',
+      name: 'ai-and-push-api-middleware',
       configureServer(server) {
+        attachPushApiMiddlewares(server.middlewares);
         server.middlewares.use('/api/ai', async (req, res) => {
           if (req.method !== 'POST') {
             res.statusCode = 405;
@@ -121,6 +130,9 @@ export default defineConfig({
             }
           });
         });
+      },
+      configurePreviewServer(server) {
+        attachPushApiMiddlewares(server.middlewares);
       }
     }
   ],

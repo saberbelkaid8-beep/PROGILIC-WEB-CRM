@@ -7,6 +7,7 @@
 import { currentUser, currentStaffUser, clients, S, hasPermission, getActiveTenantId } from '../state/store.js';
 import { getTenantActivities, saveTenantActivity } from '../firebase/service.js';
 import { auth } from '../firebase/config.js';
+import { dispatchNotificationFromActivity } from './notificationService.js';
 
 const inMemoryPendingActivities = new Map();
 const autoSyncedServicesTenants = new Set();
@@ -354,7 +355,12 @@ export async function logActivity(clientId, type, title, description, source = '
   }
 
   // Maintain in-memory store for unit test suites
-  // Strictly Online: No local activity caching.
+  // 3. Dispatch permission-scoped In-App & OS Web Push notification for real mutations
+  if (tenantId && tenantId !== 'offline-tenant' && source !== 'crm-sync' && source !== 'migration') {
+    dispatchNotificationFromActivity(activity, meta).catch(err =>
+      console.warn('[Push] Activity notification dispatch notice:', err)
+    );
+  }
 
   console.log(`[Timeline] Logged event #${savedId} [${type}] by ${userName} (${userId}) under tenant ${tenantId}`);
   return savedId;

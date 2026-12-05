@@ -12,6 +12,7 @@ import { renderEmployeesView } from './render-employees.js';
 import { renderCreditsView } from './render-credits.js';
 import { computeCreditAnalytics } from '../business/creditService.js';
 import { isConfirmedClientStatus, isUnconfirmedClientStatus } from '../business/clientStatus.js';
+import { filterNotificationsForStaff } from '../business/notificationPolicy.js';
 
 
 // DOM Morphing/Reconciliation Engine (Reuses DOM, prevents recreation, maintains inputs, selection and focus)
@@ -663,11 +664,23 @@ function renderHdr(alertCount, isDark) {
       <button class="dm-btn" title="${canEditSettings ? t('الوضع الليلي') : t('⚠️ لا تملك صلاحية تعديل الإعدادات.')}" ${canEditSettings ? 'onclick="toggleDark()"' : 'disabled style="opacity:0.45;cursor:not-allowed"'} id="dmBtn">
         ${isDark ? hIc('sun', 16, 1.9) : hIc('moon', 16, 1.9)}
       </button>
-      ${alertCount > 0 && hasPermission('analytics.view') ? `
-        <button class="bell-btn" title="${alertCount} ${t('تنبيه نشط')}" onclick="S.gi=!S.gi;R()">
-          ${hIc('bell', 16, 1.9)}<span class="bell-dot"></span>
-        </button>
-      ` : ''}
+      ${(() => {
+        const visibleNotifs = filterNotificationsForStaff(S.notifications || [], currentStaffUser || null);
+        const unreadNotifs = visibleNotifs.filter((n) => !n.isRead).length;
+        const hasAnalyticsAlerts = alertCount > 0 && hasPermission('analytics.view');
+        const totalBadge = unreadNotifs > 0 ? unreadNotifs : (hasAnalyticsAlerts ? alertCount : 0);
+        const badgeTitle = unreadNotifs > 0
+          ? `${unreadNotifs} إشعار غير مقروء — فتح مركز الإشعارات`
+          : (hasAnalyticsAlerts ? `${alertCount} ${t('تنبيه نشط')} — فتح مركز الإشعارات` : 'مركز الإشعارات وإعدادات التنبيه الفوري');
+        return `
+          <button class="bell-btn" title="${esc(badgeTitle)}" onclick="openNotificationCenter()" aria-label="${esc(badgeTitle)}">
+            ${hIc('bell', 16, 1.9)}
+            ${unreadNotifs > 0
+              ? `<span class="bell-count num">${unreadNotifs > 99 ? '99+' : unreadNotifs}</span>`
+              : (totalBadge > 0 ? '<span class="bell-dot"></span>' : '')}
+          </button>
+        `;
+      })()}
       ${hasPermission('clients.create') ? `
         <button class="btn btn-primary btn-sm hdr-add-btn" onclick="openModal('addClient')">
           ${hIc('userPlus', 15, 2)} <span>${t('إضافة عميل')}</span>

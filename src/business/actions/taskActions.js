@@ -160,7 +160,12 @@ export async function saveTask(editId = null) {
       eid ? `تحديث مهمة: ${saved.title}` : `إنشاء مهمة متابعة: ${saved.title}`,
       `المكلف: ${saved.assignedStaffName || 'غير محدد'} | القسم: ${saved.department} | الموعد: ${saved.dueDate || 'غير محدد'} | الحالة: ${saved.status}${saved.resultNote ? ` | النتيجة: ${saved.resultNote}` : ''}`,
       'online-crm',
-      { clientName: saved.clientName || 'عام', taskId: saved.id, department: saved.department }
+      {
+        clientName: saved.clientName || 'عام',
+        taskId: saved.id,
+        department: saved.department,
+        assignedStaffId: saved.assignedStaffId || ''
+      }
     ).catch(console.warn);
 
     showToast(t('تم حفظ المهمة وتأكيدها في السحابة.'), 'success');
@@ -215,7 +220,12 @@ export async function updateTaskStatus(taskId, nextStatus) {
       nextStatus === 'مكتملة' ? `إنجاز مهمة: ${saved.title}` : `تغيير حالة مهمة إلى (${nextStatus})`,
       `${saved.resultNote ? `النتيجة: ${saved.resultNote} — ` : ''}المكلف: ${saved.assignedStaffName || currentStaffUser?.fullName || ''}`,
       'online-crm',
-      { clientName: saved.clientName || 'عام', taskId: saved.id, department: saved.department }
+      {
+        clientName: saved.clientName || 'عام',
+        taskId: saved.id,
+        department: saved.department,
+        assignedStaffId: saved.assignedStaffId || ''
+      }
     ).catch(console.warn);
 
     showToast(nextStatus === 'مكتملة' ? t('تم إنجاز المهمة بنجاح ✓') : t('تم تحديث حالة المهمة.'), 'success');
@@ -249,7 +259,12 @@ export async function delTask(taskId) {
       `حذف مهمة متابعة: ${existingTask?.title || String(taskId)}`,
       `تم حذف مهمة المتابعة${existingTask?.clientName ? ` للعميل "${existingTask.clientName}"` : ''}.`,
       'online-crm',
-      { clientName: existingTask?.clientName || 'عام', taskId: String(taskId), department: existingTask?.department || 'suivi' }
+      {
+        clientName: existingTask?.clientName || 'عام',
+        taskId: String(taskId),
+        department: existingTask?.department || 'suivi',
+        assignedStaffId: existingTask?.assignedStaffId || ''
+      }
     ).catch(console.warn);
     showToast(t('تم حذف المهمة من السحابة.'), 'success');
     R();

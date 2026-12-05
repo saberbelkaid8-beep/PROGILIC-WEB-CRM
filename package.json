@@ -18,7 +18,8 @@
   "dependencies": {
     "@google/genai": "^3.6.1",
     "firebase": "^13.4.0",
-    "minisearch": "^7.2.0"
+    "minisearch": "^7.2.0",
+    "web-push": "^4.0.0"
   },
   "devDependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

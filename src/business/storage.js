@@ -39,6 +39,8 @@ import {
   subscribeTasksForTenant,
   subscribeCreditsForTenant,
   subscribeTenantWeeklyReports,
+  subscribePushDevicesForTenant,
+  subscribeNotificationsForTenant,
   addClientTransaction,
   updateClientTransaction,
   deleteClientTransaction,
@@ -47,6 +49,7 @@ import {
   syncProgramVersionTransaction,
   classifyFirestoreError
 } from '../firebase/service.js';
+import { syncStaffPoliciesToPushServer } from './notificationService.js';
 import { migrateLegacyDataIfNeeded } from '../firebase/migration.js';
 import { onSnapshot, doc, collection, writeBatch } from 'firebase/firestore';
 import { db, auth } from '../firebase/config.js';
@@ -1277,6 +1280,9 @@ export function startRealtimeSync(userId) {
       const fromCache = Boolean(meta.fromCache);
       if (remoteStaff.length > 0) {
         setStaffUsers(remoteStaff, userId);
+        if (!fromCache && navigator?.onLine !== false) {
+          syncStaffPoliciesToPushServer(userId, remoteStaff).catch(console.warn);
+        }
       } else if (!fromCache && !defaultGerantProvisioned && !_quotaBlocked && navigator?.onLine !== false) {
         // Server confirmed 0 employee docs for this tenant -> create default Gerant once
         defaultGerantProvisioned = true;
@@ -1433,7 +1439,61 @@ export function startRealtimeSync(userId) {
     }
   );
 
-  activeUnsubscribers.push(unsubUser, unsubClients, unsubEmployees, unsubActivities, unsubTasks, unsubWeeklyReports, unsubCredits);
+  // 8. Listen to tenant notifications & pushDevices in real time (RBAC-filtered on render)
+  const unsubNotifications = subscribeNotificationsForTenant(
+    userId,
+    80,
+    (remoteNotifs, meta = {}) => {
+      const fromCache = Boolean(meta.fromCache);
+      const prevNotifs = Array.isArray(S.notifications) ? S.notifications : [];
+      const changed = prevNotifs.length !== remoteNotifs.length ||
+        JSON.stringify(prevNotifs) !== JSON.stringify(remoteNotifs);
+      if (!changed && fromCache) return;
+      if (changed) {
+        updateState({ notifications: remoteNotifs });
+      }
+    },
+    (error) => {
+      if (isQuotaError(error)) {
+        handleFirestoreQuotaExceeded('Notifications collection snapshot listener', error);
+        return;
+      }
+      console.warn("Notifications collection snapshot listener notice:", error);
+    }
+  );
+
+  const unsubPushDevices = subscribePushDevicesForTenant(
+    userId,
+    (remoteDevices, meta = {}) => {
+      const fromCache = Boolean(meta.fromCache);
+      const prevDevices = Array.isArray(S.pushDevices) ? S.pushDevices : [];
+      const changed = prevDevices.length !== remoteDevices.length ||
+        JSON.stringify(prevDevices) !== JSON.stringify(remoteDevices);
+      if (!changed && fromCache) return;
+      if (changed) {
+        updateState({ pushDevices: remoteDevices });
+      }
+    },
+    (error) => {
+      if (isQuotaError(error)) {
+        handleFirestoreQuotaExceeded('PushDevices collection snapshot listener', error);
+        return;
+      }
+      console.warn("PushDevices collection snapshot listener notice:", error);
+    }
+  );
+
+  activeUnsubscribers.push(
+    unsubUser,
+    unsubClients,
+    unsubEmployees,
+    unsubActivities,
+    unsubTasks,
+    unsubWeeklyReports,
+    unsubCredits,
+    unsubNotifications,
+    unsubPushDevices
+  );
 }
 
 export function stopRealtimeSync() {

@@ -9,6 +9,7 @@ export * from './actions/staffActions.js';
 export * from './actions/timelineActions.js';
 export * from './actions/weeklyReportActions.js';
 export * from './actions/creditActions.js';
+export * from './actions/notificationActions.js';
 export { showToast } from '../utils/toast.js';
 export { mergeWithSessionAndUser } from './mergeDatabase.js';
 export { setCurrentUser, setCurrentStaffUser, hasPermission, isGerant } from '../state/store.js';
