@@ -1,5 +1,5 @@
 import { SYSTEM_PROMPT, buildUserPrompt } from '../../src/business/ai/prompts.js';
-import { cleanEnvSecret } from '../_shared/webpush-edge.js';
+import { cleanEnvSecret } from '../../server/webpushEdge.js';
 
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {

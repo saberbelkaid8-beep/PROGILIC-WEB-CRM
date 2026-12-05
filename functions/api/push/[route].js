@@ -7,8 +7,8 @@ import {
   normalizeVapidSubject,
   verifyFirebaseIdTokenEdge,
   sendWebPushNotificationEdge
-} from '../../_shared/webpush-edge.js';
-import firebaseAppletConfig from '../../../firebase-applet-config.json' with { type: 'json' };
+} from '../../../server/webpushEdge.js';
+import firebaseAppletConfig from '../../../firebase-applet-config.json';
 
 const FIREBASE_PROJECT_ID = firebaseAppletConfig.projectId || 'gen-lang-client-0400245577';
 

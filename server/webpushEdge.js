@@ -203,7 +203,6 @@ async function hmacSha256(keyBytes, dataBytes) {
 }
 
 async function hkdfExpand(prkBytes, infoBytes, length) {
-  // RFC 5869 single-block HKDF-Expand (length <= 32)
   const t1 = await hmacSha256(prkBytes, concatBytes(infoBytes, new Uint8Array([0x01])));
   return t1.slice(0, length);
 }
@@ -243,7 +242,6 @@ export async function encryptWebPushPayload(subscription, payloadString) {
 
   const salt = crypto.getRandomValues(new Uint8Array(16));
 
-  // RFC 8291 Section 3.3 Key Derivation
   const prkKey = await hmacSha256(authSecret, sharedSecret);
   const keyInfo = concatBytes(
     TEXT_ENCODER.encode('WebPush: info\0'),
@@ -256,7 +254,6 @@ export async function encryptWebPushPayload(subscription, payloadString) {
   const cek = await hkdfExpand(prk, TEXT_ENCODER.encode('Content-Encoding: aes128gcm\0'), 16);
   const nonce = await hkdfExpand(prk, TEXT_ENCODER.encode('Content-Encoding: nonce\0'), 12);
 
-  // RFC 8188 record delimiter (0x02 = final record)
   const plainBytes = TEXT_ENCODER.encode(String(payloadString || ''));
   const paddedPlaintext = concatBytes(plainBytes, new Uint8Array([0x02]));
 
@@ -271,7 +268,6 @@ export async function encryptWebPushPayload(subscription, payloadString) {
     await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, aesKey, paddedPlaintext)
   );
 
-  // Header: salt(16) || rs(4 bytes BE = 4096) || idlen(1 byte = 65) || keyid(65)
   const header = new Uint8Array(16 + 4 + 1 + 65);
   header.set(salt, 0);
   const view = new DataView(header.buffer);

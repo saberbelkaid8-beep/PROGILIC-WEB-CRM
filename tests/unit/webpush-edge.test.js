@@ -7,7 +7,7 @@ import {
   normalizeVapidSubject,
   createVapidJwt,
   encryptWebPushPayload
-} from '../../functions/_shared/webpush-edge.js';
+} from '../../server/webpushEdge.js';
 import { onRequest as onPushRouteRequest } from '../../functions/api/push/[route].js';
 
 async function hmacSha256(keyBytes, dataBytes) {
