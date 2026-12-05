@@ -1,5 +1,5 @@
 /* PROGILIC CRM v3 — Service Worker for Offline App Shell & Permission-Scoped Web Push */
-const SW_VERSION = 'progilic-crm-sw-v1';
+const SW_VERSION = 'progilic-crm-sw-v2';
 const APP_SHELL_CACHE = `${SW_VERSION}-shell`;
 const PRECACHE_URLS = [
   '/manifest.webmanifest',
@@ -104,7 +104,7 @@ self.addEventListener('push', (event) => {
     icon: payload.icon || '/icons/icon-192.png',
     badge: payload.badge || '/icons/icon-192.png',
     tag,
-    renotify: Boolean(payload.renotify),
+    renotify: payload.renotify !== false,
     requireInteraction: Boolean(payload.requireInteraction),
     silent: Boolean(payload.silent),
     dir: 'rtl',

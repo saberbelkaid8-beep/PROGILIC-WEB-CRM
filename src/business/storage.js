@@ -49,7 +49,10 @@ import {
   syncProgramVersionTransaction,
   classifyFirestoreError
 } from '../firebase/service.js';
-import { syncStaffPoliciesToPushServer } from './notificationService.js';
+import {
+  syncStaffPoliciesToPushServer,
+  handleIncomingRealtimeNotification
+} from './notificationService.js';
 import { migrateLegacyDataIfNeeded } from '../firebase/migration.js';
 import { onSnapshot, doc, collection, writeBatch } from 'firebase/firestore';
 import { db, auth } from '../firebase/config.js';
@@ -1440,12 +1443,34 @@ export function startRealtimeSync(userId) {
   );
 
   // 8. Listen to tenant notifications & pushDevices in real time (RBAC-filtered on render)
+  let hasInitialNotifSnapshot = false;
+  const seenRealtimeNotifIds = new Set();
   const unsubNotifications = subscribeNotificationsForTenant(
     userId,
     80,
     (remoteNotifs, meta = {}) => {
       const fromCache = Boolean(meta.fromCache);
       const prevNotifs = Array.isArray(S.notifications) ? S.notifications : [];
+
+      if (!hasInitialNotifSnapshot) {
+        hasInitialNotifSnapshot = true;
+        for (const n of remoteNotifs) {
+          if (n && n.id) seenRealtimeNotifIds.add(String(n.id));
+        }
+      } else {
+        const nowMs = Date.now();
+        for (const n of remoteNotifs) {
+          if (!n || !n.id) continue;
+          const nid = String(n.id);
+          if (seenRealtimeNotifIds.has(nid)) continue;
+          seenRealtimeNotifIds.add(nid);
+          const createdMs = Date.parse(String(n.createdAt || ''));
+          if (!Number.isFinite(createdMs) || (nowMs - createdMs) <= 120_000) {
+            handleIncomingRealtimeNotification(n).catch(() => {});
+          }
+        }
+      }
+
       const changed = prevNotifs.length !== remoteNotifs.length ||
         JSON.stringify(prevNotifs) !== JSON.stringify(remoteNotifs);
       if (!changed && fromCache) return;

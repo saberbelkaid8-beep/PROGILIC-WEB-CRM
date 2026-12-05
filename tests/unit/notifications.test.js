@@ -295,4 +295,27 @@ describe('Permission-Synchronized Push Notification Policy, Sanitization & UI', 
     expect(settingsHtml).toContain('المهام والمتابعات');
     expect(settingsHtml).not.toContain('الكريدي والمستحقات المالية');
   });
+
+  it('delivers CLIENT_EDITED notifications across multiple devices belonging to the same active staff account', () => {
+    const editNotif = buildNotificationFromActivity({
+      id: '1796507938795-hu2r3890',
+      clientId: 555,
+      clientName: 'KINAN Abdelkader',
+      type: 'CLIENT_EDITED',
+      title: 'تعديل بيانات العميل',
+      description: 'تم تعديل: ملاحظات (الجديد: "....").',
+      source: 'online-crm',
+      userId: 'gerant',
+      userName: 'SEDIK'
+    }, 'tenant-ntf-1');
+
+    // Same staff account on second device (allowSelf: true)
+    const multiDeviceEval = evaluateStaffNotificationEligibility(gerant, editNotif, { clients: true }, { allowSelf: true, forLockScreen: true });
+    expect(multiDeviceEval.eligible).toBe(true);
+
+    // Visible by default in Notification Center for the staff member's devices
+    const visible = filterNotificationsForStaff([editNotif], gerant);
+    expect(visible).toHaveLength(1);
+    expect(visible[0].title).toBe('تعديل بيانات العميل');
+  });
 });

@@ -29,8 +29,10 @@ import {
   DEFAULT_NOTIFICATION_PREFS,
   NOTIFICATION_CATEGORIES,
   buildNotificationFromActivity,
+  evaluateStaffNotificationEligibility,
   filterNotificationsForStaff,
-  getAllowedNotificationCategoriesForStaff
+  getAllowedNotificationCategoriesForStaff,
+  redactSensitiveNotificationText
 } from './notificationPolicy.js';
 import { showToast } from '../utils/toast.js';
 
@@ -40,6 +42,20 @@ let deferredInstallPrompt = null;
 let pwaInitialized = false;
 let pendingDeepLink = null;
 let lastPolicySyncHash = '';
+let cachedServerVapidKey = '';
+const recentSwPushIds = new Set();
+const recentRealtimeHandledIds = new Set();
+const dispatchedLocallyNotifIds = new Set();
+
+function trackBoundedSet(setObj, value, max = 200) {
+  if (!value) return;
+  const key = String(value);
+  setObj.add(key);
+  if (setObj.size > max) {
+    const first = setObj.values().next().value;
+    if (first !== undefined) setObj.delete(first);
+  }
+}
 
 export function getOrCreatePushDeviceId() {
   try {
@@ -203,6 +219,137 @@ export function getCurrentPushDeviceRecord() {
   return (S.pushDevices || []).find((d) => d && d.id === deviceId) || null;
 }
 
+async function fetchExpectedServerVapidKey() {
+  if (cachedServerVapidKey) return cachedServerVapidKey;
+  try {
+    const resp = await fetch('/api/push/vapid-public-key', { method: 'GET' });
+    if (!resp.ok) return '';
+    const json = await resp.json().catch(() => ({}));
+    const pk = String(json?.publicKey || '').replace(/^VAPID_PUBLIC_KEY\s*=\s*/i, '').trim();
+    if (pk) cachedServerVapidKey = pk;
+    return pk;
+  } catch (_) {
+    return '';
+  }
+}
+
+async function ensureValidBrowserSubscription(reg, { subscribeIfMissing = false } = {}) {
+  if (!reg || !reg.pushManager) return { subscription: null, rotated: false };
+  let sub = await reg.pushManager.getSubscription();
+  let rotated = false;
+
+  const publicKey = await fetchExpectedServerVapidKey();
+  if (publicKey) {
+    const expectedAppKey = urlBase64ToUint8Array(publicKey);
+    if (sub && sub.options && sub.options.applicationServerKey) {
+      const currentKeyBytes = new Uint8Array(sub.options.applicationServerKey);
+      if (!uint8ArraysEqual(currentKeyBytes, expectedAppKey)) {
+        await sub.unsubscribe().catch(() => {});
+        sub = null;
+        rotated = true;
+      }
+    }
+    if (!sub && (subscribeIfMissing || rotated)) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: expectedAppKey
+      });
+    }
+  }
+  return { subscription: sub, rotated };
+}
+
+function playSubtleNotificationChime() {
+  if (typeof window === 'undefined') return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(1174.66, ctx.currentTime + 0.08);
+    gain.gain.setValueAtTime(0.06, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.22);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.24);
+    setTimeout(() => { try { ctx.close(); } catch (_) {} }, 350);
+  } catch (_) {}
+}
+
+export async function handleIncomingRealtimeNotification(notif) {
+  if (!notif || !notif.id || !currentStaffUser) return false;
+  const nid = String(notif.id);
+  if (dispatchedLocallyNotifIds.has(nid)) return false;
+  if (recentRealtimeHandledIds.has(nid)) return false;
+  trackBoundedSet(recentRealtimeHandledIds, nid);
+
+  const prefs = getCurrentDevicePrefs();
+  const evalRes = evaluateStaffNotificationEligibility(currentStaffUser, notif, prefs, {
+    allowSelf: true,
+    forLockScreen: false
+  });
+  if (!evalRes.eligible) return false;
+
+  const displayBody = evalRes.redactSensitive
+    ? (notif.safeBody || redactSensitiveNotificationText(notif.body))
+    : notif.body;
+
+  if (!recentSwPushIds.has(nid)) {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      showToast(notif.title ? `${notif.title} — ${displayBody}` : displayBody, 'info', 5500);
+    }
+    if (prefs.soundEnabled !== false) {
+      playSubtleNotificationChime();
+    }
+  }
+
+  // Fallback OS notification if Web Push has not arrived at SW within 1.2s (e.g. cross-origin or delayed push)
+  if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+    setTimeout(async () => {
+      if (recentSwPushIds.has(nid)) return;
+      try {
+        const reg = swRegistration || (navigator.serviceWorker ? await navigator.serviceWorker.getRegistration('/') : null);
+        const lockPrefs = evaluateStaffNotificationEligibility(currentStaffUser, notif, prefs, {
+          allowSelf: true,
+          forLockScreen: true
+        });
+        const osBody = lockPrefs.redactSensitive
+          ? String(notif.safeBody || redactSensitiveNotificationText(notif.body)).slice(0, 320)
+          : String(notif.body || '').slice(0, 320);
+        const osOpts = {
+          body: osBody,
+          icon: '/icons/icon-192.png',
+          badge: '/icons/icon-192.png',
+          tag: String(notif.idempotencyKey || nid).slice(0, 128),
+          renotify: true,
+          dir: 'rtl',
+          lang: 'ar',
+          silent: prefs.soundEnabled === false,
+          data: {
+            notificationId: nid,
+            category: notif.category || 'system',
+            view: notif.deepLinkView || '',
+            tab: notif.deepLinkTab || '',
+            clientId: notif.clientId ?? null,
+            entityId: notif.entityId || ''
+          }
+        };
+        if (reg && typeof reg.showNotification === 'function') {
+          await reg.showNotification(String(notif.title || 'PROGILIC CRM').slice(0, 140), osOpts);
+        } else {
+          new Notification(String(notif.title || 'PROGILIC CRM').slice(0, 140), osOpts);
+        }
+      } catch (_) {}
+    }, 1200);
+  }
+
+  return true;
+}
+
 export async function refreshLocalPushSubscriptionState() {
   if (typeof window === 'undefined') return;
   const supported = isPushApiSupported();
@@ -216,8 +363,10 @@ export async function refreshLocalPushSubscriptionState() {
       const reg = swRegistration || (await navigator.serviceWorker.getRegistration('/'));
       if (reg && reg.pushManager) {
         swRegistration = reg;
-        const sub = await reg.pushManager.getSubscription();
-        subscribed = Boolean(sub && sub.endpoint);
+        const { subscription } = await ensureValidBrowserSubscription(reg, {
+          subscribeIfMissing: permissionState === 'granted' && Boolean(currentStaffUser)
+        });
+        subscribed = Boolean(subscription && subscription.endpoint);
       }
     } catch (e) {
       console.warn('[Push] Subscription check failed:', e);
@@ -369,7 +518,10 @@ export async function initPwaAndServiceWorker() {
         }
       } else if (msg.type === 'PROGILIC_PUSH_RECEIVED' && msg.payload) {
         const p = msg.payload;
-        if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        const pid = String(p.id || p.data?.notificationId || '');
+        if (pid) trackBoundedSet(recentSwPushIds, pid);
+        const isOwnJustSent = pid && dispatchedLocallyNotifIds.has(pid);
+        if (!isOwnJustSent && typeof document !== 'undefined' && document.visibilityState === 'visible') {
           showToast(p.title ? `${p.title}: ${p.body}` : (p.body || 'إشعار جديد'), 'info', 5000);
         }
         const tid = resolveTenantUidSafe();
@@ -544,7 +696,16 @@ export async function enablePushOnCurrentDevice(prefsPatch = {}, options = {}) {
       updatedAt: new Date().toISOString()
     };
 
-    await savePushDeviceForTenant(tenantId, devicePayload);
+    const savedDevice = await savePushDeviceForTenant(tenantId, devicePayload);
+    const nextDevicesList = [
+      savedDevice || devicePayload,
+      ...(S.pushDevices || []).filter((d) => d && d.id !== deviceId)
+    ];
+    updateState({
+      pushDevices: nextDevicesList,
+      pushSubscribedOnDevice: true,
+      pushPermissionState: 'granted'
+    });
     await syncStaffPoliciesToPushServer(tenantId, S.staffUsers || staffUsers || []);
     await authedPushFetch('/api/push/register', {
       method: 'POST',
@@ -566,7 +727,6 @@ export async function enablePushOnCurrentDevice(prefsPatch = {}, options = {}) {
       })
     });
 
-    updateState({ pushSubscribedOnDevice: true, pushPermissionState: 'granted' });
     if (!options.silent) {
       showToast('تم تفعيل الإشعارات الفورية على هذا الجهاز بنجاح ✓', 'success');
     }
@@ -642,7 +802,7 @@ export async function bindCurrentStaffToDevice(staffMember) {
   if (!isPushApiSupported() || Notification.permission !== 'granted') return false;
   try {
     const reg = swRegistration || (await navigator.serviceWorker.getRegistration('/'));
-    const sub = reg?.pushManager ? await reg.pushManager.getSubscription() : null;
+    const { subscription: sub } = await ensureValidBrowserSubscription(reg, { subscribeIfMissing: true });
     if (!sub) return false;
 
     const subJson = typeof sub.toJSON === 'function' ? sub.toJSON() : JSON.parse(JSON.stringify(sub));
@@ -651,7 +811,7 @@ export async function bindCurrentStaffToDevice(staffMember) {
     const info = detectDeviceInfo();
     const mergedPrefs = getCurrentDevicePrefs();
 
-    await savePushDeviceForTenant(tenantId, {
+    const devicePayload = {
       id: deviceId,
       uid: tenantId,
       staffId: String(staffMember.id),
@@ -665,14 +825,23 @@ export async function bindCurrentStaffToDevice(staffMember) {
       prefs: mergedPrefs,
       createdAt: existing?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString()
-    }).catch(() => {});
+    };
+
+    const saved = await savePushDeviceForTenant(tenantId, devicePayload).catch(() => devicePayload);
+    updateState({
+      pushSubscribedOnDevice: true,
+      pushDevices: [
+        saved || devicePayload,
+        ...(S.pushDevices || []).filter((d) => d && d.id !== deviceId)
+      ]
+    });
 
     await authedPushFetch('/api/push/register', {
       method: 'POST',
       body: JSON.stringify({
         deviceId,
         staffId: String(staffMember.id),
-        staffName: String(staffMember.fullName || staffMember.name || ''),
+        staffName: devicePayload.staffName,
         active: true,
         platform: info.platform,
         deviceLabel: info.deviceLabel,
@@ -687,7 +856,6 @@ export async function bindCurrentStaffToDevice(staffMember) {
       })
     }).catch(() => {});
 
-    updateState({ pushSubscribedOnDevice: true });
     return true;
   } catch (err) {
     console.warn('[Push] Bind staff device notice:', err);
@@ -811,6 +979,7 @@ export async function removeRegisteredDeviceForStaff(deviceId) {
 
 export async function sendTestPushForCurrentDevice() {
   const activeStaff = currentStaffUser;
+  const tenantId = resolveTenantUidSafe();
   if (!activeStaff) {
     showToast('يرجى تسجيل الدخول كموظف أولاً.', 'error');
     return false;
@@ -827,9 +996,18 @@ export async function sendTestPushForCurrentDevice() {
     let subJson = getCurrentDeviceRecordSafe(deviceId)?.subscription || null;
     if (isPushApiSupported()) {
       const reg = swRegistration || (await navigator.serviceWorker.getRegistration('/'));
-      const sub = reg?.pushManager ? await reg.pushManager.getSubscription() : null;
+      const { subscription: sub } = await ensureValidBrowserSubscription(reg, { subscribeIfMissing: true });
       if (sub) {
         subJson = typeof sub.toJSON === 'function' ? sub.toJSON() : JSON.parse(JSON.stringify(sub));
+      }
+    }
+
+    let allDevices = Array.isArray(S.pushDevices) ? S.pushDevices : [];
+    if (tenantId && tenantId !== 'offline-tenant') {
+      const fresh = await getPushDevicesForTenant(tenantId).catch(() => []);
+      if (Array.isArray(fresh) && fresh.length > 0) {
+        allDevices = fresh;
+        updateState({ pushDevices: fresh });
       }
     }
 
@@ -839,13 +1017,19 @@ export async function sendTestPushForCurrentDevice() {
         staffId: String(activeStaff.id),
         deviceId,
         subscription: subJson,
+        devices: allDevices,
         silent: prefs.soundEnabled === false,
         title: 'اختبار إشعارات PROGILIC CRM ✓',
-        body: `مرحباً ${activeStaff.fullName || activeStaff.name}، الإشعارات الفورية تعمل بنجاح وفق صلاحياتك الحالية.`
+        body: `مرحباً ${activeStaff.fullName || activeStaff.name}، الإشعارات الفورية تعمل بنجاح على كافة أجهزتك النشطة.`
       })
     });
     if (res.sent > 0) {
-      showToast('تم إرسال إشعار تجريبي إلى جهازك بنجاح ✓', 'success');
+      const failedCount = Array.isArray(res.failedDevices) ? res.failedDevices.length : 0;
+      if (failedCount > 0) {
+        showToast(`تم الإرسال إلى ${res.sent} جهاز ✓ (تعذر الوصول إلى ${failedCount} جهاز قديم؛ أعد فتح التطبيق عليه لتحديث اشتراكه).`, 'info', 6500);
+      } else {
+        showToast(`تم إرسال إشعار تجريبي إلى ${res.sent} جهاز نشط بنجاح ✓`, 'success');
+      }
       return true;
     }
     showToast('تم التحقق ولكن لم يلتقط المتصفح أي جهاز نشط مسجل. أعد تفعيل الإشعارات.', 'info');
@@ -873,14 +1057,23 @@ export async function dispatchNotificationFromActivity(activity, meta = {}) {
   const notif = buildNotificationFromActivity(activity, tenantId, meta || {});
   if (!notif) return null;
 
+  trackBoundedSet(dispatchedLocallyNotifIds, notif.id);
+
+  // 1. Save persistent NotificationItem for In-App Notification Center & cross-device Firestore sync
+  // Isolated in its own try/catch so a transient Firestore error never blocks Web Push dispatch
+  let savedNotif = notif;
   try {
-    // 1. Save persistent NotificationItem for In-App Notification Center
-    const savedNotif = await saveNotificationForTenant(tenantId, notif);
+    savedNotif = await saveNotificationForTenant(tenantId, notif);
+    trackBoundedSet(dispatchedLocallyNotifIds, savedNotif.id);
     const prevNotifs = Array.isArray(S.notifications) ? S.notifications : [];
     updateState({
       notifications: [savedNotif, ...prevNotifs.filter((x) => x && x.id !== savedNotif.id)].slice(0, 120)
     });
+  } catch (saveErr) {
+    console.warn('[Notif] Firestore notification save notice (continuing push dispatch):', saveErr?.message || saveErr);
+  }
 
+  try {
     // 2. Dispatch OS Push Notifications via server VAPID engine (filtered strictly by server RBAC)
     const compactStaff = (S.staffUsers || staffUsers || []).map((s) => ({
       id: String(s.id || ''),
@@ -913,6 +1106,10 @@ export async function dispatchNotificationFromActivity(activity, meta = {}) {
     });
 
     if (dispatchRes && Array.isArray(dispatchRes.goneDeviceIds) && dispatchRes.goneDeviceIds.length > 0) {
+      const goneSet = new Set(dispatchRes.goneDeviceIds.map(String));
+      updateState({
+        pushDevices: (S.pushDevices || []).filter((d) => d && !goneSet.has(String(d.id)))
+      });
       for (const staleId of dispatchRes.goneDeviceIds) {
         deletePushDeviceForTenant(tenantId, staleId).catch(() => {});
       }
@@ -921,7 +1118,7 @@ export async function dispatchNotificationFromActivity(activity, meta = {}) {
     return savedNotif;
   } catch (err) {
     console.warn('[Push] Notification dispatch pipeline notice:', err?.message || err);
-    return null;
+    return savedNotif;
   }
 }
 

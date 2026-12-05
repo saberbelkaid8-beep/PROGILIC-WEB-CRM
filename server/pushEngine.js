@@ -461,6 +461,7 @@ export function attachPushApiMiddlewares(middlewares) {
       let sentCount = 0;
       let skippedCount = 0;
       const goneDeviceIds = [];
+      const failedDevices = [];
       const evaluatedRecipients = [];
 
       for (const [deviceId, dev] of bucket.devices.entries()) {
@@ -535,6 +536,12 @@ export function attachPushApiMiddlewares(middlewares) {
         } catch (pushErr) {
           const statusCode = Number(pushErr?.statusCode || 0);
           console.warn(`[PushEngine] Failed sending to device ${deviceId} (${dev.deviceLabel}):`, pushErr?.message || pushErr, 'Status:', statusCode);
+          failedDevices.push({
+            deviceId,
+            deviceLabel: dev.deviceLabel || deviceId,
+            statusCode,
+            error: String(pushErr?.message || pushErr || '').slice(0, 160)
+          });
           if (statusCode === 404 || statusCode === 410) {
             bucket.devices.delete(deviceId);
             goneDeviceIds.push(deviceId);
@@ -549,6 +556,7 @@ export function attachPushApiMiddlewares(middlewares) {
         sentCount,
         skippedCount,
         goneDeviceIds,
+        failedDevices,
         evaluatedRecipients
       });
     } catch (err) {
@@ -568,37 +576,85 @@ export function attachPushApiMiddlewares(middlewares) {
       }
 
       const bucket = getOrCreateTenantBucket(authUser.uid);
+      if (Array.isArray(body.devices)) {
+        for (const d of body.devices) {
+          if (!d || !d.id) continue;
+          const devId = String(d.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+          if (!devId) continue;
+          const validSub = isValidPushSubscription(d.subscription) ? d.subscription : null;
+          bucket.devices.set(devId, {
+            deviceId: devId,
+            tenantId: authUser.uid,
+            staffId: String(d.staffId || '').slice(0, 128),
+            active: Boolean(d.active) && Boolean(validSub),
+            platform: String(d.platform || 'web').slice(0, 40),
+            deviceLabel: String(d.deviceLabel || '').slice(0, 120),
+            subscription: validSub,
+            prefs: d.prefs && typeof d.prefs === 'object' ? { ...d.prefs } : {},
+            updatedAt: String(d.updatedAt || new Date().toISOString())
+          });
+        }
+      }
+
       const dev = bucket.devices.get(deviceId);
-      const subscription = isValidPushSubscription(body.subscription) ? body.subscription : dev?.subscription;
-      if (!isValidPushSubscription(subscription)) {
+      const currentSub = isValidPushSubscription(body.subscription) ? body.subscription : dev?.subscription;
+      const targetStaffId = String(body.staffId || dev?.staffId || '');
+
+      const targets = [];
+      const seenTargetIds = new Set();
+      if (isValidPushSubscription(currentSub)) {
+        seenTargetIds.add(deviceId);
+        targets.push({ deviceId, deviceLabel: dev?.deviceLabel || deviceId, subscription: currentSub, prefs: dev?.prefs || {} });
+      }
+      for (const [id, d] of bucket.devices.entries()) {
+        if (seenTargetIds.has(id)) continue;
+        if (!d || !d.active || !isValidPushSubscription(d.subscription)) continue;
+        if (targetStaffId && String(d.staffId || '') !== targetStaffId) continue;
+        seenTargetIds.add(id);
+        targets.push({ deviceId: id, deviceLabel: d.deviceLabel || id, subscription: d.subscription, prefs: d.prefs || {} });
+      }
+
+      if (targets.length === 0) {
         return sendJson(res, 404, { error: 'No active Web Push subscription found for this device' });
       }
 
       const vapid = getVapidConfig();
       webpush.setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
 
-      const testPayload = JSON.stringify({
-        id: `test_${Date.now()}`,
-        tag: `progilic_test_${deviceId}`,
-        title: String(body.title || '🔔 إشعار تجريبي — PROGILIC CRM').slice(0, 140),
-        body: String(body.body || 'تم ربط هذا الجهاز بنجاح! ستصلك الإشعارات حسب صلاحياتك الفعالة حتى عند إغلاق المتصفح.').slice(0, 320),
-        category: 'system',
-        deepLinkView: 'dashboard',
-        tenantId: authUser.uid,
-        silent: dev?.prefs?.soundEnabled === false,
-        timestamp: Date.now()
-      });
-
-      try {
-        await webpush.sendNotification(subscription, testPayload, { TTL: 300 });
-        return sendJson(res, 200, { ok: true, delivered: true, sent: 1 });
-      } catch (pushErr) {
-        const statusCode = Number(pushErr?.statusCode || 0);
-        if (statusCode === 404 || statusCode === 410) {
-          bucket.devices.delete(deviceId);
+      let sent = 0;
+      const failedDevices = [];
+      for (const target of targets) {
+        const testPayload = JSON.stringify({
+          id: `test_${Date.now()}_${target.deviceId}`,
+          tag: `progilic_test_${Date.now()}`,
+          title: String(body.title || '🔔 إشعار تجريبي — PROGILIC CRM').slice(0, 140),
+          body: String(body.body || 'تم ربط هذا الجهاز بنجاح! ستصلك الإشعارات حسب صلاحياتك الفعالة حتى عند إغلاق المتصفح.').slice(0, 320),
+          category: 'system',
+          deepLinkView: 'dashboard',
+          tenantId: authUser.uid,
+          silent: Boolean(body.silent ?? (target.prefs?.soundEnabled === false)),
+          timestamp: Date.now()
+        });
+        try {
+          await webpush.sendNotification(target.subscription, testPayload, { TTL: 300 });
+          sent++;
+        } catch (pushErr) {
+          const statusCode = Number(pushErr?.statusCode || 0);
+          failedDevices.push({ deviceId: target.deviceId, deviceLabel: target.deviceLabel, statusCode, error: pushErr?.message || 'Push rejected' });
+          if (statusCode === 404 || statusCode === 410) {
+            bucket.devices.delete(target.deviceId);
+          }
         }
-        return sendJson(res, 502, { error: pushErr?.message || 'Push service rejected delivery', statusCode });
       }
+
+      if (sent > 0) {
+        return sendJson(res, 200, { ok: true, delivered: true, sent, failedDevices });
+      }
+      return sendJson(res, 502, {
+        error: failedDevices[0]?.error || 'Push service rejected delivery',
+        statusCode: failedDevices[0]?.statusCode || 502,
+        failedDevices
+      });
     } catch (err) {
       const status = String(err.message || '').toLowerCase().includes('token') ? 401 : 400;
       return sendJson(res, status, { error: err.message || 'Test push failed' });
