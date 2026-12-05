@@ -67,13 +67,13 @@ try {
 
   firestoreDb = initializeFirestore(app, {
     localCache: localCacheConfig,
-    experimentalForceLongPolling: true
+    experimentalAutoDetectLongPolling: true
   }, firebaseConfig.firestoreDatabaseId);
 } catch (e) {
   try {
     firestoreDb = initializeFirestore(app, {
       localCache: memoryLocalCache(),
-      experimentalForceLongPolling: true
+      experimentalAutoDetectLongPolling: true
     }, firebaseConfig.firestoreDatabaseId);
   } catch (fallbackErr) {
     console.error("Firestore initialization failed:", fallbackErr || e);

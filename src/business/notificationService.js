@@ -21,7 +21,9 @@ import {
   savePushDeviceForTenant,
   deletePushDeviceForTenant,
   saveNotificationForTenant,
-  updateNotificationStateForStaff
+  updateNotificationStateForStaff,
+  getPushDevicesForTenant,
+  getNotificationsForTenant
 } from '../firebase/service.js';
 import {
   DEFAULT_NOTIFICATION_PREFS,
@@ -364,6 +366,24 @@ export async function initPwaAndServiceWorker() {
       } else if (msg.type === 'PROGILIC_PUSH_SUBSCRIPTION_CHANGED') {
         if (currentStaffUser && resolveTenantUidSafe()) {
           enablePushOnCurrentDevice({}, { silent: true }).catch(console.warn);
+        }
+      } else if (msg.type === 'PROGILIC_PUSH_RECEIVED' && msg.payload) {
+        const p = msg.payload;
+        if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+          showToast(p.title ? `${p.title}: ${p.body}` : (p.body || 'إشعار جديد'), 'info', 5000);
+        }
+        const tid = resolveTenantUidSafe();
+        if (tid && tid !== 'offline-tenant') {
+          getNotificationsForTenant(tid, 60).then((notifs) => {
+            if (Array.isArray(notifs) && notifs.length > 0) {
+              updateState({ notifications: notifs });
+            }
+          }).catch(() => {});
+          getPushDevicesForTenant(tid).then((devs) => {
+            if (Array.isArray(devs) && devs.length > 0) {
+              updateState({ pushDevices: devs });
+            }
+          }).catch(() => {});
         }
       }
     });
@@ -871,12 +891,21 @@ export async function dispatchNotificationFromActivity(activity, meta = {}) {
       permissions: s.permissions || {}
     }));
 
+    let currentDevices = Array.isArray(S.pushDevices) ? S.pushDevices : [];
+    try {
+      const freshDevices = await getPushDevicesForTenant(tenantId);
+      if (Array.isArray(freshDevices) && freshDevices.length > 0) {
+        currentDevices = freshDevices;
+        updateState({ pushDevices: freshDevices });
+      }
+    } catch (_) {}
+
     const dispatchRes = await authedPushFetch('/api/push/dispatch', {
       method: 'POST',
       body: JSON.stringify({
         notification: savedNotif,
         staffList: compactStaff,
-        devices: Array.isArray(S.pushDevices) ? S.pushDevices : []
+        devices: currentDevices
       })
     }).catch((err) => {
       console.warn('[Push] Server dispatch notice:', err?.message || err);

@@ -1799,6 +1799,35 @@ export function subscribePushDevicesForTenant(tenantId, onUpdate, onError) {
   }
 }
 
+export async function getPushDevicesForTenant(tenantId) {
+  const safeTenantId = sanitizeUserId(tenantId);
+  if (!safeTenantId) return [];
+  const path = `users/${safeTenantId}/pushDevices`;
+  try {
+    const collRef = collection(db, path);
+    const snap = await getDocs(query(collRef, limit(100)));
+    return snap.docs.map(d => ({ ...d.data(), id: d.data().id || d.id }));
+  } catch (err) {
+    console.warn('[PushDevices] Direct getDocs notice:', err?.message || err);
+    return [];
+  }
+}
+
+export async function getNotificationsForTenant(tenantId, limitCount = 60) {
+  const safeTenantId = sanitizeUserId(tenantId);
+  if (!safeTenantId) return [];
+  const path = `users/${safeTenantId}/notifications`;
+  try {
+    const collRef = collection(db, path);
+    const q = query(collRef, orderBy('createdAt', 'desc'), limit(Math.max(1, Math.min(120, Number(limitCount) || 60))));
+    const snap = await getDocs(q);
+    return snap.docs.map(d => ({ ...d.data(), id: d.data().id || d.id }));
+  } catch (err) {
+    console.warn('[Notifications] Direct getDocs notice:', err?.message || err);
+    return [];
+  }
+}
+
 export function sanitizeNotificationForFirestore(notif, tenantId) {
   const nowIso = new Date().toISOString();
   const safeId = String(notif?.id || `ntf_${Date.now()}`)

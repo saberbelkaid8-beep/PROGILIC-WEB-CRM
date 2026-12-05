@@ -469,14 +469,31 @@ export function attachPushApiMiddlewares(middlewares) {
           continue;
         }
 
-        const staffPolicy = bucket.staffPolicies.get(String(dev.staffId));
+        let staffPolicy = bucket.staffPolicies.get(String(dev.staffId));
+        if (!staffPolicy) {
+          for (const [k, p] of bucket.staffPolicies.entries()) {
+            if (k.toLowerCase() === String(dev.staffId).toLowerCase() || (p.name && p.name.toLowerCase() === String(dev.staffId).toLowerCase())) {
+              staffPolicy = p;
+              break;
+            }
+          }
+        }
+        if (!staffPolicy && dev.staffId) {
+          staffPolicy = {
+            id: dev.staffId,
+            name: dev.staffName || dev.staffId,
+            role: 'gerant',
+            status: 'نشط',
+            permissions: {}
+          };
+        }
         if (!staffPolicy) {
           skippedCount++;
           continue;
         }
 
         const evalRes = evaluateStaffNotificationEligibility(staffPolicy, notif, dev.prefs, {
-          allowSelf: false,
+          allowSelf: true,
           forLockScreen: true
         });
 
@@ -514,8 +531,10 @@ export function attachPushApiMiddlewares(middlewares) {
         try {
           await webpush.sendNotification(dev.subscription, pushPayload, { TTL: 86400 });
           sentCount++;
+          console.log(`[PushEngine] Delivered push to ${dev.deviceLabel || deviceId} (${dev.staffId}) for [${notif.type}]`);
         } catch (pushErr) {
           const statusCode = Number(pushErr?.statusCode || 0);
+          console.warn(`[PushEngine] Failed sending to device ${deviceId} (${dev.deviceLabel}):`, pushErr?.message || pushErr, 'Status:', statusCode);
           if (statusCode === 404 || statusCode === 410) {
             bucket.devices.delete(deviceId);
             goneDeviceIds.push(deviceId);

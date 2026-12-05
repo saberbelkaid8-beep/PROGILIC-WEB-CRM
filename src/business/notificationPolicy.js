@@ -371,10 +371,9 @@ export function buildNotificationFromActivity(activity, tenantId, options = {}) 
     .replace(/[^a-zA-Z0-9_-]/g, '_')
     .slice(0, 128);
 
-  // Deduplicate identical event triggers within a 15-second bucket
-  const bucket = Math.floor(Date.now() / 15000);
+  // Deduplicate identical network retries of the exact same activity while allowing distinct consecutive actions
   const idempotencyKey = String(
-    options.idempotencyKey || `${type}_${entityId || clientId || 'global'}_${actorStaffId}_${bucket}`
+    options.idempotencyKey || activity.id || `${type}_${entityId || clientId || 'global'}_${actorStaffId}_${Date.now()}`
   ).slice(0, 160);
 
   let deepLinkView = rule.deepLinkView || 'dashboard';
@@ -425,7 +424,7 @@ export function filterNotificationsForStaff(notifications, staffMember, options 
 
     const evalRes = evaluateStaffNotificationEligibility(staffMember, n, null, {
       ignorePreferences: true,
-      allowSelf: Boolean(options.includeOwnActions),
+      allowSelf: options.includeOwnActions !== false,
       forLockScreen: false
     });
     if (!evalRes.eligible) continue;

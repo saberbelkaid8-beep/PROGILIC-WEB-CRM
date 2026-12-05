@@ -1,4 +1,4 @@
-import { S, currentStaffUser, updateState } from '../../state/store.js';
+import { S, currentStaffUser, updateState, getActiveTenantId } from '../../state/store.js';
 import { R } from '../../presentation/render-core.js';
 import {
   enablePushOnCurrentDevice,
@@ -14,16 +14,35 @@ import {
   getCurrentDevicePrefs,
   refreshLocalPushSubscriptionState
 } from '../notificationService.js';
+import { getPushDevicesForTenant, getNotificationsForTenant } from '../../firebase/service.js';
 import { openModal } from './uiActions.js';
 import { showToast } from '../../utils/toast.js';
 
 export function openNotificationCenter() {
   refreshLocalPushSubscriptionState().catch(() => {});
+  const tenantId = getActiveTenantId();
+  if (tenantId && tenantId !== 'offline-tenant') {
+    getNotificationsForTenant(tenantId, 60).then((notifs) => {
+      if (Array.isArray(notifs)) {
+        updateState({ notifications: notifs });
+        R();
+      }
+    }).catch(() => {});
+  }
   openModal('notificationCenter');
 }
 
 export function openNotificationSettings() {
   refreshLocalPushSubscriptionState().catch(() => {});
+  const tenantId = getActiveTenantId();
+  if (tenantId && tenantId !== 'offline-tenant') {
+    getPushDevicesForTenant(tenantId).then((devices) => {
+      if (Array.isArray(devices)) {
+        updateState({ pushDevices: devices });
+        R();
+      }
+    }).catch(() => {});
+  }
   openModal('notificationSettings');
 }
 
