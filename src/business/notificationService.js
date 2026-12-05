@@ -156,7 +156,18 @@ async function authedPushFetch(path, options = {}) {
     ...options,
     headers
   });
-  const json = await resp.json().catch(() => ({}));
+  const contentType = String(resp.headers?.get?.('content-type') || '').toLowerCase();
+  const rawText = await resp.text();
+  let json = {};
+  if (rawText) {
+    try {
+      json = JSON.parse(rawText);
+    } catch {
+      if (resp.ok && contentType.includes('text/html')) {
+        throw new Error('خدمة الخادم للإشعارات غير متوفرة على هذا الرابط الساكن؛ افتح رابط التطبيق المباشر أو أعد نشره مع الخادم.');
+      }
+    }
+  }
   if (!resp.ok) {
     const err = new Error(json?.error || `HTTP_${resp.status}`);
     err.status = resp.status;
@@ -472,7 +483,8 @@ export async function enablePushOnCurrentDevice(prefsPatch = {}, options = {}) {
     swRegistration = reg;
     await navigator.serviceWorker.ready;
 
-    const { publicKey } = await authedPushFetch('/api/push/vapid-public-key', { method: 'GET' });
+    const keyResp = await authedPushFetch('/api/push/vapid-public-key', { method: 'GET' });
+    const publicKey = String(keyResp?.publicKey || '').replace(/^VAPID_PUBLIC_KEY\s*=\s*/i, '').trim();
     if (!publicKey) throw new Error('MISSING_VAPID_PUBLIC_KEY');
     const expectedAppKey = urlBase64ToUint8Array(publicKey);
 

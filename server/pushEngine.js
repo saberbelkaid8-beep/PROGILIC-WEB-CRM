@@ -23,19 +23,79 @@ let cachedCertsExpiresAt = 0;
 
 let runtimeVapidKeys = null;
 
-function getVapidConfig() {
-  const envPublic = (process.env.VAPID_PUBLIC_KEY || '').trim();
-  const envPrivate = (process.env.VAPID_PRIVATE_KEY || '').trim();
-  const rawSubject = (process.env.VAPID_SUBJECT || 'mailto:progilicservice@gmail.com').trim();
-  const envSubject = rawSubject.replace(/^(mailto:)\s+/i, '$1').trim();
+function cleanEnvSecret(raw, keyName) {
+  let v = String(raw || '').trim();
+  if (keyName) {
+    const prefixRe = new RegExp(`^${keyName}\\s*=\\s*`, 'i');
+    v = v.replace(prefixRe, '').trim();
+  }
+  if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+    v = v.slice(1, -1).trim();
+  }
+  return v.replace(/[\r\n]+/g, '').trim();
+}
 
-  if (envPublic && envPrivate) {
-    return {
-      publicKey: envPublic,
-      privateKey: envPrivate,
-      subject: envSubject,
-      configuredFromEnv: true
-    };
+function normalizeVapidSubject(raw) {
+  let sub = cleanEnvSecret(raw, 'VAPID_SUBJECT');
+  sub = sub.replace(/^(mailto:)\s+/i, '$1').trim();
+  if (!sub) return 'mailto:progilicservice@gmail.com';
+  if (!sub.startsWith('mailto:') && !sub.startsWith('https://')) {
+    if (sub.includes('@')) return `mailto:${sub}`;
+    return 'mailto:progilicservice@gmail.com';
+  }
+  return sub;
+}
+
+function readLocalDotEnvMap() {
+  const envMap = {};
+  try {
+    const envPath = path.resolve(process.cwd(), '.env');
+    if (!fs.existsSync(envPath)) return envMap;
+    const raw = fs.readFileSync(envPath, 'utf8');
+    for (const line of raw.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eqIdx = trimmed.indexOf('=');
+      if (eqIdx === -1) continue;
+      const k = trimmed.slice(0, eqIdx).trim();
+      const v = cleanEnvSecret(trimmed.slice(eqIdx + 1), k);
+      if (k && v) envMap[k] = v;
+    }
+  } catch (_) {}
+  return envMap;
+}
+
+function getVapidConfig() {
+  const localEnv = readLocalDotEnvMap();
+  const candidates = [
+    {
+      pub: cleanEnvSecret(process.env.VAPID_PUBLIC_KEY, 'VAPID_PUBLIC_KEY'),
+      priv: cleanEnvSecret(process.env.VAPID_PRIVATE_KEY, 'VAPID_PRIVATE_KEY'),
+      sub: normalizeVapidSubject(process.env.VAPID_SUBJECT || localEnv.VAPID_SUBJECT || 'mailto:progilicservice@gmail.com'),
+      source: 'process.env'
+    },
+    {
+      pub: localEnv.VAPID_PUBLIC_KEY || '',
+      priv: localEnv.VAPID_PRIVATE_KEY || '',
+      sub: normalizeVapidSubject(localEnv.VAPID_SUBJECT || 'mailto:progilicservice@gmail.com'),
+      source: '.env'
+    }
+  ];
+
+  for (const cand of candidates) {
+    if (cand.pub && cand.priv) {
+      try {
+        webpush.setVapidDetails(cand.sub, cand.pub, cand.priv);
+        return {
+          publicKey: cand.pub,
+          privateKey: cand.priv,
+          subject: cand.sub,
+          configuredFromEnv: true
+        };
+      } catch (err) {
+        console.warn(`[PushEngine] Invalid VAPID config from ${cand.source}:`, err?.message || err);
+      }
+    }
   }
 
   if (!runtimeVapidKeys) {
@@ -45,7 +105,7 @@ function getVapidConfig() {
   return {
     publicKey: runtimeVapidKeys.publicKey,
     privateKey: runtimeVapidKeys.privateKey,
-    subject: envSubject,
+    subject: normalizeVapidSubject(process.env.VAPID_SUBJECT || localEnv.VAPID_SUBJECT),
     configuredFromEnv: false
   };
 }
@@ -214,6 +274,9 @@ function sendJson(res, statusCode, data) {
 }
 
 function readJsonBody(req, maxBytes = 512 * 1024) {
+  if (req.body && typeof req.body === 'object') {
+    return Promise.resolve(req.body);
+  }
   return new Promise((resolve, reject) => {
     let raw = '';
     let size = 0;

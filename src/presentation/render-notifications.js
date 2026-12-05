@@ -49,7 +49,7 @@ function renderPushOnboardingBanner() {
         <div class="ntf-status-main">
           <span class="ntf-status-dot ok"></span>
           <div>
-            <div class="ntf-status-title">الإشعارات الفورية مفعلة على هذا الجهاز (${esc(deviceInfo.deviceLabel)})</div>
+            <div class="ntf-status-title">الإشعارات الفورية مفعلة على هذا الجهاز (<span dir="ltr">${esc(deviceInfo.deviceLabel)}</span>)</div>
             <div class="ntf-status-sub">تصلك تنبيهات نظام التشغيل فوراً حتى عند إغلاق المنصة، ومقيدة تلقائياً بصلاحياتك الحالية.</div>
           </div>
         </div>
@@ -134,7 +134,7 @@ function renderPushOnboardingBanner() {
         <span class="ntf-status-dot cta"></span>
         <div>
           <div class="ntf-status-title">استقبل الإشعارات الفورية على جهازك حتى عند إغلاق المنصة</div>
-          <div class="ntf-status-sub">ستظهر لك فقط إشعارات الأقسام المصرح لك بها في CRM (${esc(deviceInfo.platform)}).</div>
+          <div class="ntf-status-sub">ستظهر لك فقط إشعارات الأقسام المصرح لك بها في CRM (<span dir="ltr">${esc(deviceInfo.platform)}</span>).</div>
         </div>
       </div>
       <div class="ntf-status-actions">
@@ -323,7 +323,7 @@ export function renderNotificationSettingsModal() {
       <div class="ntf-card">
         <div class="ntf-card-hd">
           <div>
-            <div class="ntf-card-title">📲 حالة هذا الجهاز (${esc(deviceInfo.deviceLabel)})</div>
+            <div class="ntf-card-title">📲 حالة هذا الجهاز (<span dir="ltr">${esc(deviceInfo.deviceLabel)}</span>)</div>
             <div class="ntf-card-sub">حالة الإذن: <strong>${esc(permLabel)}</strong> · المستخدم النشط: <strong>${esc(activeStaff.fullName || activeStaff.name)}</strong></div>
           </div>
           <div class="ntf-status-actions">
