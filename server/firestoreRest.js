@@ -204,31 +204,105 @@ export function createFirestoreRestClient(options = {}) {
     },
 
     async listCollection(collectionPath, idToken, { pageSize = 200 } = {}) {
+      const segments = String(collectionPath || '').split('/').filter(Boolean);
+      if (segments.length === 0) return [];
+
       const safePath = encodeDocPath(collectionPath);
+      const collectionId = segments[segments.length - 1];
+      const parentPath = segments.slice(0, -1).join('/');
+      const safeParent = encodeDocPath(parentPath);
+      const runQueryUrl = safeParent ? `${baseUrl}/${safeParent}:runQuery` : `${baseUrl}:runQuery`;
+      const pageLimit = Math.max(1, Math.min(300, Number(pageSize) || 200));
+
+      async function listViaGetFallback() {
+        const docs = [];
+        let pageToken = '';
+        let pages = 0;
+
+        do {
+          const qs = new URLSearchParams({
+            pageSize: String(pageLimit),
+            showMissing: 'false'
+          });
+          if (pageToken) qs.set('pageToken', pageToken);
+          const url = `${baseUrl}/${safePath}?${qs.toString()}`;
+          const res = await requestFirestore(url, idToken, { method: 'GET' });
+          if (res.status === 404) break;
+          if (!res.ok) {
+            const apiErr = Array.isArray(res.json) ? res.json[0]?.error : res.json?.error;
+            const msg = apiErr?.message || `Firestore LIST failed (${res.status})`;
+            const err = new Error(msg);
+            err.status = res.status;
+            throw err;
+          }
+          const rawDocs = Array.isArray(res.json?.documents) ? res.json.documents : [];
+          for (const d of rawDocs) {
+            const decoded = decodeFirestoreDocument(d);
+            if (decoded) docs.push(decoded);
+          }
+          pageToken = res.json?.nextPageToken || '';
+          pages++;
+        } while (pageToken && pages < 10);
+
+        return docs;
+      }
+
       const docs = [];
-      let pageToken = '';
+      let lastDocName = '';
       let pages = 0;
 
       do {
-        const qs = new URLSearchParams({ pageSize: String(Math.max(1, Math.min(300, pageSize))) });
-        if (pageToken) qs.set('pageToken', pageToken);
-        const url = `${baseUrl}/${safePath}?${qs.toString()}`;
-        const res = await requestFirestore(url, idToken, { method: 'GET' });
-        if (res.status === 404) break;
+        const structuredQuery = {
+          from: [{ collectionId }],
+          orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+          limit: pageLimit
+        };
+        if (lastDocName) {
+          structuredQuery.startAt = {
+            values: [{ referenceValue: lastDocName }],
+            before: false
+          };
+        }
+
+        const res = await requestFirestore(runQueryUrl, idToken, {
+          method: 'POST',
+          body: JSON.stringify({ structuredQuery })
+        });
+
+        if (pages === 0 && (res.status === 404 || res.status === 405 || res.status === 501)) {
+          return await listViaGetFallback();
+        }
         if (!res.ok) {
-          const msg = res.json?.error?.message || `Firestore LIST failed (${res.status})`;
+          const apiErr = Array.isArray(res.json) ? res.json[0]?.error : res.json?.error;
+          const msg = apiErr?.message || `Firestore LIST failed (${res.status})`;
           const err = new Error(msg);
           err.status = res.status;
           throw err;
         }
-        const rawDocs = Array.isArray(res.json?.documents) ? res.json.documents : [];
-        for (const d of rawDocs) {
-          const decoded = decodeFirestoreDocument(d);
-          if (decoded) docs.push(decoded);
+        if (pages === 0 && !Array.isArray(res.json)) {
+          return await listViaGetFallback();
         }
-        pageToken = res.json?.nextPageToken || '';
+
+        const rows = Array.isArray(res.json) ? res.json : [];
+        let pageDocCount = 0;
+        let pageLastDocName = '';
+        for (const row of rows) {
+          if (row && row.document) {
+            pageDocCount++;
+            if (row.document.name) {
+              pageLastDocName = String(row.document.name);
+            }
+            const decoded = decodeFirestoreDocument(row.document);
+            if (decoded) docs.push(decoded);
+          }
+        }
+
+        if (pageDocCount < pageLimit || !pageLastDocName || pageLastDocName === lastDocName) {
+          break;
+        }
+        lastDocName = pageLastDocName;
         pages++;
-      } while (pageToken && pages < 10);
+      } while (pages < 10);
 
       return docs;
     },

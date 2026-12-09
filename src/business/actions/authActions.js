@@ -405,6 +405,9 @@ export async function loginWithGoogle() {
       showToast(t('تعذر الاتصال بخوادم المصادقة. يرجى التحقق من اتصال الإنترنت.'), 'error');
     } else if (error.code === 'auth/popup-blocked') {
       showToast(t('تم حظر النافذة المنبثقة. يرجى السماح بالنوافذ المنبثقة في المتصفح.'), 'warning');
+    } else if (error.code === 'auth/unauthorized-domain') {
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      showToast(t(`النطاق الحالي (${host || 'unknown'}) غير مصرح له في إعدادات Firebase Auth (Authorized domains).`), 'error', 7000);
     } else {
       showToast(t('فشل تسجيل الدخول بـ Google: ') + (error.message || error.code), 'error');
     }

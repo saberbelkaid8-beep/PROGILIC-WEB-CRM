@@ -1504,6 +1504,251 @@ describe('Push Notifications & PWA Reliability Regression Suite', () => {
       idbMock.restore();
     }
   });
-});
 
+  it('6) sends Firebase ID token via proxy-safe X-Firebase-Auth header (avoiding Cloud Run 403 Authorization interception) and handles non-JSON 403 cleanly', async () => {
+    const configMod = await import('../../src/firebase/config.js');
+    const notifMod = await import('../../src/business/notificationService.js');
+
+    const { hash, salt } = await hashStaffPasswordEdge('gerant-password-123');
+    const store = createMemoryFirestore([
+      { id: 'gerant', fullName: 'المدير', role: 'GERANT', status: 'نشط', passwordHash: hash, passwordSalt: salt, sessionVersion: 0 }
+    ]);
+
+    const prevAuthUser = configMod.auth.currentUser;
+    Object.defineProperty(configMod.auth, 'currentUser', {
+      configurable: true,
+      value: { uid: TENANT_UID, email: 'g@p.dz', getIdToken: async () => jwtSigner.idToken }
+    });
+
+    const capturedHeaders = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (url, init) => {
+      if (String(url).includes('googleapis.com/service_accounts/v1/jwk/securetoken')) {
+        return new Response(JSON.stringify({ keys: [jwtSigner.pubJwk] }), { status: 200 });
+      }
+      capturedHeaders.push({ url: String(url), headers: init?.headers || {} });
+      return await onPushRouteRequest({
+        request: new Request(`https://crm.test${url}`, {
+          method: init?.method || 'POST',
+          headers: init?.headers || {},
+          body: init?.body
+        }),
+        params: { route: 'staff-session' },
+        env: {
+          __firestoreClient: store.client,
+          __requireSecretInProd: true,
+          VAPID_PUBLIC_KEY: vapidKeys.publicKey,
+          VAPID_PRIVATE_KEY: vapidKeys.privateKey,
+          STAFF_SESSION_SECRET: SESSION_SECRET
+        }
+      });
+    });
+
+    try {
+      const sessionRes = await notifMod.establishStaffSessionFromServer({
+        action: 'login',
+        staffId: 'gerant',
+        password: 'gerant-password-123'
+      });
+      expect(sessionRes?.ok).toBe(true);
+      expect(typeof sessionRes?.staffSessionToken).toBe('string');
+      expect(capturedHeaders).toHaveLength(1);
+      expect(capturedHeaders[0].headers['X-Firebase-Auth']).toBe(jwtSigner.idToken);
+      expect(capturedHeaders[0].headers.Authorization).toBeUndefined();
+
+      // Verify non-JSON 403 proxy response maps to localized error + HTTP_403 code instead of raw "HTTP_403" message
+      globalThis.fetch = vi.fn(async () => new Response('<html>Forbidden</html>', {
+        status: 403,
+        headers: { 'Content-Type': 'text/html' }
+      }));
+      await expect(notifMod.establishStaffSessionFromServer({
+        action: 'login',
+        staffId: 'gerant',
+        password: 'gerant-password-123'
+      })).rejects.toMatchObject({
+        status: 403,
+        code: 'HTTP_403',
+        message: expect.stringContaining('HTTP 403')
+      });
+    } finally {
+      notifMod.clearStaffSessionToken();
+      globalThis.fetch = origFetch;
+      Object.defineProperty(configMod.auth, 'currentUser', { configurable: true, value: prevAuthUser });
+    }
+  });
+
+  it('7) returns structured JSON HTTP 500 (FIRESTORE_PERMISSION_ERROR) instead of 403/502 when Firestore lookup fails so upstream proxies do not intercept errors', async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (url) => {
+      if (String(url).includes('googleapis.com/service_accounts/v1/jwk/securetoken')) {
+        return new Response(JSON.stringify({ keys: [jwtSigner.pubJwk] }), { status: 200 });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    try {
+      const failingFirestore = {
+        async listCollection() {
+          const err = new Error('Missing or insufficient permissions.');
+          err.status = 403;
+          throw err;
+        }
+      };
+      const res = await onPushRouteRequest({
+        request: new Request('https://crm.test/api/push/staff-session', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Firebase-Auth': jwtSigner.idToken
+          },
+          body: JSON.stringify({ action: 'login', staffId: 'amira', password: 'secret' })
+        }),
+        params: { route: 'staff-session' },
+        env: {
+          __firestoreClient: failingFirestore,
+          __requireSecretInProd: true,
+          VAPID_PUBLIC_KEY: vapidKeys.publicKey,
+          VAPID_PRIVATE_KEY: vapidKeys.privateKey,
+          STAFF_SESSION_SECRET: SESSION_SECRET
+        }
+      });
+
+      expect(res.status).toBe(500);
+      const body = await res.json();
+      expect(body.code).toBe('FIRESTORE_PERMISSION_ERROR');
+      expect(body.detail).toContain('Missing or insufficient permissions');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('8) createFirestoreRestClient.listCollection queries via :runQuery (with __name__ cursor pagination & array error parsing) and falls back to GET ?showMissing=false on 404/405', async () => {
+    const { createFirestoreRestClient } = await import('../../server/firestoreRest.js');
+
+    const calls = [];
+    const paginatedFetch = vi.fn(async (url, init) => {
+      calls.push({ url: String(url), method: init?.method, body: init?.body ? JSON.parse(init.body) : null });
+      if (calls.length === 1) {
+        return new Response(JSON.stringify([
+          {
+            document: {
+              name: 'projects/p1/databases/d1/documents/users/u1/employees/amira',
+              fields: { fullName: { stringValue: 'AS AMIRA' } }
+            }
+          },
+          {
+            document: {
+              name: 'projects/p1/databases/d1/documents/users/u1/employees/gerant',
+              fields: { fullName: { stringValue: 'Gerant' } }
+            }
+          }
+        ]), { status: 200 });
+      }
+      return new Response(JSON.stringify([
+        {
+          document: {
+            name: 'projects/p1/databases/d1/documents/users/u1/employees/tech',
+            fields: { fullName: { stringValue: 'Tech' } }
+          }
+        },
+        { readTime: '2026-12-09T00:00:00Z' }
+      ]), { status: 200 });
+    });
+
+    const client = createFirestoreRestClient({ projectId: 'p1', databaseId: 'd1', fetchImpl: paginatedFetch });
+    const docs = await client.listCollection('users/u1/employees', 'tok-123', { pageSize: 2 });
+
+    expect(docs).toHaveLength(3);
+    expect(docs.map((d) => d.id)).toEqual(['amira', 'gerant', 'tech']);
+    expect(calls[0].url).toBe('https://firestore.googleapis.com/v1/projects/p1/databases/d1/documents/users/u1:runQuery');
+    expect(calls[0].method).toBe('POST');
+    expect(calls[0].body.structuredQuery).toMatchObject({
+      from: [{ collectionId: 'employees' }],
+      orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+      limit: 2
+    });
+    expect(calls[1].body.structuredQuery.startAt).toEqual({
+      values: [{ referenceValue: 'projects/p1/databases/d1/documents/users/u1/employees/gerant' }],
+      before: false
+    });
+
+    // Array error response from :runQuery must surface err.status and err.message
+    const errClient = createFirestoreRestClient({
+      projectId: 'p1',
+      databaseId: 'd1',
+      fetchImpl: vi.fn(async () => new Response(JSON.stringify([
+        { error: { code: 403, message: 'Missing or insufficient permissions.', status: 'PERMISSION_DENIED' } }
+      ]), { status: 403 }))
+    });
+    await expect(errClient.listCollection('users/u1/employees', 'tok-123')).rejects.toMatchObject({
+      status: 403,
+      message: 'Missing or insufficient permissions.'
+    });
+
+    // Fallback to GET ?showMissing=false if :runQuery returns 404/405
+    const fallbackCalls = [];
+    const fallbackClient = createFirestoreRestClient({
+      projectId: 'p1',
+      databaseId: 'd1',
+      fetchImpl: vi.fn(async (url, init) => {
+        fallbackCalls.push({ url: String(url), method: init?.method });
+        if (String(url).endsWith(':runQuery')) {
+          return new Response('', { status: 405 });
+        }
+        return new Response(JSON.stringify({
+          documents: [
+            { name: 'projects/p1/databases/d1/documents/users/u1/employees/amira', fields: { fullName: { stringValue: 'AS AMIRA' } } }
+          ]
+        }), { status: 200 });
+      })
+    });
+    const fallbackDocs = await fallbackClient.listCollection('users/u1/employees', 'tok-123', { pageSize: 50 });
+    expect(fallbackDocs).toHaveLength(1);
+    expect(fallbackDocs[0].id).toBe('amira');
+    expect(fallbackCalls[1].method).toBe('GET');
+    expect(fallbackCalls[1].url).toContain('showMissing=false');
+  });
+
+  it('9) logoutStaff preserves X-Staff-Session header for async /api/push/unregister after clearing runtime state, and removeRegisteredDeviceForStaff skips call when token is missing', async () => {
+    await import('../../src/business/actions/staffActions.js');
+    const notifMod = await import('../../src/business/notificationService.js');
+    const configMod = await import('../../src/firebase/config.js');
+    const prevAuthUser = configMod.auth.currentUser;
+    const origFetch = globalThis.fetch;
+
+    const unregisterCalls = [];
+    Object.defineProperty(configMod.auth, 'currentUser', {
+      configurable: true,
+      value: { uid: TENANT_UID, getIdToken: vi.fn(async () => 'fb-token-logout') }
+    });
+    globalThis.fetch = vi.fn(async (url, init) => {
+      unregisterCalls.push({ url: String(url), headers: init?.headers || {} });
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    try {
+      notifMod.setStaffSessionToken('active-staff-session-xyz');
+      window.logoutStaff();
+      // Runtime token is cleared immediately synchronously
+      expect(notifMod.getStaffSessionToken()).toBe('');
+
+      // Allow async getIdToken + fetch inside unbindDeviceOnStaffLogout to complete
+      await vi.waitFor(() => {
+        expect(unregisterCalls).toHaveLength(1);
+      });
+      expect(unregisterCalls[0].url).toBe('/api/push/unregister');
+      expect(unregisterCalls[0].headers['X-Staff-Session']).toBe('active-staff-session-xyz');
+      expect(unregisterCalls[0].headers['X-Firebase-Auth']).toBe('fb-token-logout');
+
+      // removeRegisteredDeviceForStaff without active staffSessionToken must not call /api/push/unregister
+      const removed = await notifMod.removeRegisteredDeviceForStaff('dev-1');
+      expect(removed).toBe(false);
+      expect(unregisterCalls).toHaveLength(1);
+    } finally {
+      notifMod.clearStaffSessionToken();
+      globalThis.fetch = origFetch;
+      Object.defineProperty(configMod.auth, 'currentUser', { configurable: true, value: prevAuthUser });
+    }
+  });
+});
 

@@ -15,6 +15,7 @@ import {
   syncStaffPoliciesToPushServer,
   consumePendingDeepLink,
   establishStaffSessionFromServer,
+  getStaffSessionToken,
   clearStaffNotificationRuntimeState
 } from '../notificationService.js';
 
@@ -164,7 +165,8 @@ window.switchStaffDirectly = async function(staffId) {
     return false;
   }
 
-  await unbindDeviceOnStaffLogout().catch(() => {});
+  const prevStaffToken = getStaffSessionToken();
+  await unbindDeviceOnStaffLogout(prevStaffToken).catch(() => {});
   clearStaffNotificationRuntimeState();
   S.notifModalOpen = false;
   S.notifSettingsModalOpen = false;
@@ -174,7 +176,8 @@ window.switchStaffDirectly = async function(staffId) {
     try {
       const sessionRes = await establishStaffSessionFromServer({
         action: 'switch',
-        targetStaffId: found.id
+        targetStaffId: found.id,
+        callerSessionToken: prevStaffToken
       });
       if (sessionRes?.staff) {
         verifiedStaff = sessionRes.staff;
@@ -198,8 +201,11 @@ window.switchStaffDirectly = async function(staffId) {
 };
 
 window.logoutStaff = function() {
-  unbindDeviceOnStaffLogout().catch(console.warn);
+  const prevStaffToken = getStaffSessionToken();
   clearStaffNotificationRuntimeState();
+  if (prevStaffToken) {
+    unbindDeviceOnStaffLogout(prevStaffToken).catch(console.warn);
+  }
   setCurrentStaffUser(null);
   S.notifModalOpen = false;
   S.notifSettingsModalOpen = false;

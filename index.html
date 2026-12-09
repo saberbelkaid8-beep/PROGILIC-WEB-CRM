@@ -19,13 +19,56 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <script>
-    // Suppress benign preview iframe WebSocket / Vite HMR disconnection logs
-    window.addEventListener('unhandledrejection', function (event) {
-      if (event && event.reason && String(event.reason.message || event.reason).includes('WebSocket closed without opened')) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
+    (function () {
+      function isViteHmrLog(val) {
+        if (!val) return false;
+        var str = typeof val === 'string' ? val : (val.message || val.reason || String(val));
+        return str.indexOf('[vite]') !== -1 ||
+               str.indexOf('WebSocket closed without opened') !== -1 ||
+               str.indexOf('vite-hmr') !== -1;
       }
-    });
+
+      var origError = console.error;
+      console.error = function () {
+        var args = Array.prototype.slice.call(arguments);
+        for (var i = 0; i < args.length; i++) {
+          if (isViteHmrLog(args[i])) return;
+        }
+        return origError.apply(console, arguments);
+      };
+
+      var origWarn = console.warn;
+      console.warn = function () {
+        var args = Array.prototype.slice.call(arguments);
+        for (var i = 0; i < args.length; i++) {
+          if (isViteHmrLog(args[i])) return;
+        }
+        return origWarn.apply(console, arguments);
+      };
+
+      var origDebug = console.debug;
+      console.debug = function () {
+        var args = Array.prototype.slice.call(arguments);
+        for (var i = 0; i < args.length; i++) {
+          if (isViteHmrLog(args[i])) return;
+        }
+        return origDebug.apply(console, arguments);
+      };
+
+      window.addEventListener('unhandledrejection', function (event) {
+        if (event && isViteHmrLog(event.reason)) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+      });
+
+      window.addEventListener('error', function (event) {
+        if (event && (isViteHmrLog(event.message) || isViteHmrLog(event.error))) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+      });
+    })();
   </script>
 </head>
 <body>

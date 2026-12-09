@@ -427,6 +427,26 @@ describe('Comprehensive Notification Lifecycle & Deep-Link RBAC', () => {
           return new Response(JSON.stringify({ error: { message: 'Not found' } }), { status: 404 });
         }
 
+        if (method === 'POST' && relPath.endsWith(':runQuery')) {
+          const parsedBody = JSON.parse(String(init?.body || '{}'));
+          const parentRel = relPath.slice(0, -':runQuery'.length);
+          const colId = String(parsedBody?.structuredQuery?.from?.[0]?.collectionId || '');
+          const colPrefix = parentRel ? `${parentRel}/${colId}/` : `${colId}/`;
+          const rows = [];
+          for (const [k, v] of firestoreDocs.entries()) {
+            if (k.startsWith(colPrefix) && !k.slice(colPrefix.length).includes('/')) {
+              rows.push({
+                document: {
+                  name: `projects/${projectId}/databases/${databaseId}/documents/${k}`,
+                  fields: encodeFirestoreFields(v)
+                }
+              });
+            }
+          }
+          if (rows.length === 0) rows.push({ readTime: new Date().toISOString() });
+          return new Response(JSON.stringify(rows), { status: 200 });
+        }
+
         if (method === 'POST') {
           const docId = u.searchParams.get('documentId') || '';
           const fullPath = `${relPath}/${docId}`;

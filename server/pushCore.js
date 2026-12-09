@@ -1124,12 +1124,20 @@ export async function handlePushApiRequest({
     return { status: 405, body: { error: 'Method Not Allowed' } };
   }
 
-  // 2. Authenticate Firebase Auth ID Token
+  // 2. Authenticate Firebase Auth ID Token (supports X-Firebase-Auth for proxy-safe transport and Authorization: Bearer)
+  const firebaseAuthHeader = getHeader('x-firebase-auth');
   const authHeader = getHeader('authorization');
-  if (!authHeader.startsWith('Bearer ')) {
+  let idToken = '';
+  if (firebaseAuthHeader) {
+    idToken = firebaseAuthHeader.startsWith('Bearer ')
+      ? firebaseAuthHeader.slice(7).trim()
+      : firebaseAuthHeader.trim();
+  } else if (authHeader.startsWith('Bearer ')) {
+    idToken = authHeader.slice(7).trim();
+  }
+  if (!idToken) {
     return { status: 401, body: { error: 'Missing Bearer Firebase ID token' } };
   }
-  const idToken = authHeader.slice(7).trim();
   let authUser;
   try {
     authUser = await verifyIdToken(idToken);
@@ -1183,8 +1191,20 @@ export async function handlePushApiRequest({
     try {
       employees = await firestoreClient.listCollection(`users/${uid}/employees`, idToken);
     } catch (err) {
-      const code = Number(err?.status) === 401 || Number(err?.status) === 403 ? 403 : 502;
-      return { status: code, body: { error: 'تعذر التحقق من سجل الموظفين في Firestore.' } };
+      const upstreamStatus = Number(err?.status || 0);
+      const isPermErr = upstreamStatus === 401 || upstreamStatus === 403;
+      console.warn(
+        `[PushCore] Firestore employees lookup failed (${upstreamStatus || 'ERR'}) for staff-session:`,
+        err?.message || err
+      );
+      return {
+        status: 500,
+        body: {
+          error: 'تعذر التحقق من سجل الموظفين في Firestore.',
+          code: isPermErr ? 'FIRESTORE_PERMISSION_ERROR' : 'FIRESTORE_UNAVAILABLE',
+          detail: String(err?.message || '').slice(0, 200)
+        }
+      };
     }
 
     if (action === 'switch') {
@@ -1377,8 +1397,20 @@ export async function handlePushApiRequest({
   try {
     employees = await firestoreClient.listCollection(`users/${uid}/employees`, idToken);
   } catch (err) {
-    const code = Number(err?.status) === 401 || Number(err?.status) === 403 ? 403 : 502;
-    return { status: code, body: { error: 'تعذر قراءة صلاحيات الموظفين الموثوقة من Firestore.' } };
+    const upstreamStatus = Number(err?.status || 0);
+    const isPermErr = upstreamStatus === 401 || upstreamStatus === 403;
+    console.warn(
+      `[PushCore] Firestore employees lookup failed (${upstreamStatus || 'ERR'}) for route=${cleanRoute}:`,
+      err?.message || err
+    );
+    return {
+      status: 500,
+      body: {
+        error: 'تعذر قراءة صلاحيات الموظفين الموثوقة من Firestore.',
+        code: isPermErr ? 'FIRESTORE_PERMISSION_ERROR' : 'FIRESTORE_UNAVAILABLE',
+        detail: String(err?.message || '').slice(0, 200)
+      }
+    };
   }
 
   const staffMap = new Map();

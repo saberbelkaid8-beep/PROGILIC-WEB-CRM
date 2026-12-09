@@ -326,6 +326,10 @@ export function attachPushApiMiddlewares(middlewares, options = {}) {
         retryDelayMs: options.retryDelayMs ?? 150
       });
 
+      if (result.status >= 400) {
+        console.warn(`[PushEngine] ${req.method} /api/push/${routeName} -> ${result.status}`, result.body);
+      }
+
       return sendJson(res, result.status, result.body, result.headers);
     });
   }

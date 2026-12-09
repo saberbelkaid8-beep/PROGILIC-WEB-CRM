@@ -1,6 +1,24 @@
 import { defineConfig } from 'vite';
 
+function silenceViteHmrPlugin() {
+  return {
+    name: 'silence-vite-hmr-client',
+    transform(code, id) {
+      if (id.includes('client.mjs')) {
+        return code
+          .replace('console.debug("[vite] connecting...");', '// silenced connecting')
+          .replace(/console\.error\(`\[vite\] failed to connect to websocket[^`]*`\);/g, '// silenced')
+          .replace(
+            'const createWebSocketModuleRunnerTransport = (options) => {',
+            'const createWebSocketModuleRunnerTransport = () => ({ async connect() {}, disconnect() {}, send() {} }); const _origTransport = (options) => {'
+          );
+      }
+    }
+  };
+}
+
 export default defineConfig({
+  plugins: [silenceViteHmrPlugin()],
   build: {
     chunkSizeWarningLimit: 800,
     rollupOptions: {
@@ -27,8 +45,9 @@ export default defineConfig({
     port: 3000,
     host: '0.0.0.0',
     allowedHosts: true,
-    hmr: process.env.DISABLE_HMR !== 'true',
-    watch: process.env.DISABLE_HMR === 'true' ? null : {},
+    hmr: false,
+    ws: false,
+    watch: null,
   },
   preview: {
     port: 3000,

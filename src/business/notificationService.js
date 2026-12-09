@@ -164,10 +164,10 @@ function urlBase64ToUint8Array(base64String) {
   return outputArray;
 }
 
-async function getFirebaseIdTokenSafe() {
+async function getFirebaseIdTokenSafe(forceRefresh = false) {
   try {
     if (auth && auth.currentUser && typeof auth.currentUser.getIdToken === 'function') {
-      return await auth.currentUser.getIdToken();
+      return await auth.currentUser.getIdToken(forceRefresh);
     }
   } catch (e) {
     console.warn('[Push] Failed getting Firebase ID token:', e);
@@ -176,26 +176,30 @@ async function getFirebaseIdTokenSafe() {
 }
 
 async function authedPushFetch(path, options = {}) {
-  const token = await getFirebaseIdTokenSafe();
+  const capturedStaffToken = staffSessionToken;
+  const token = await getFirebaseIdTokenSafe(Boolean(options._forceRefreshToken));
   if (!token) {
     throw new Error('UNAUTHENTICATED');
   }
   const headers = {
     'Content-Type': 'application/json',
-    Authorization: `Bearer ${token}`,
-    ...(staffSessionToken ? { 'X-Staff-Session': staffSessionToken } : {}),
+    'X-Firebase-Auth': token,
+    ...(capturedStaffToken ? { 'X-Staff-Session': capturedStaffToken } : {}),
     ...(options.headers || {})
   };
   const resp = await fetch(path, {
+    credentials: options.credentials || 'same-origin',
     ...options,
     headers
   });
   const contentType = String(resp.headers?.get?.('content-type') || '').toLowerCase();
   const rawText = await resp.text();
   let json = {};
+  let parsedJsonOk = false;
   if (rawText) {
     try {
       json = JSON.parse(rawText);
+      parsedJsonOk = true;
     } catch {
       if (resp.ok && contentType.includes('text/html')) {
         throw new Error('خدمة الخادم للإشعارات غير متوفرة على هذا الرابط الساكن؛ افتح رابط التطبيق المباشر أو أعد نشره مع الخادم.');
@@ -203,6 +207,19 @@ async function authedPushFetch(path, options = {}) {
     }
   }
   if (!resp.ok) {
+    if (
+      resp.status === 401 &&
+      json?.code !== 'SESSION_REVOKED' &&
+      !options._retriedTokenRefresh &&
+      auth?.currentUser &&
+      typeof auth.currentUser.getIdToken === 'function'
+    ) {
+      return await authedPushFetch(path, {
+        ...options,
+        _retriedTokenRefresh: true,
+        _forceRefreshToken: true
+      });
+    }
     if (resp.status === 401 && json?.code === 'SESSION_REVOKED') {
       clearStaffNotificationRuntimeState();
       if (!String(path).includes('/api/push/staff-session')) {
@@ -220,16 +237,26 @@ async function authedPushFetch(path, options = {}) {
         } catch (_) {}
       }
     }
-    const err = new Error(json?.error || `HTTP_${resp.status}`);
+    if (!parsedJsonOk || !json?.error) {
+      const safeSnippet = rawText ? rawText.replace(/\s+/g, ' ').trim().slice(0, 140) : '';
+      console.warn(`[Push] HTTP ${resp.status} non-JSON or empty error response from ${path}`, {
+        contentType,
+        snippet: safeSnippet
+      });
+    }
+    const fallbackMsg = resp.status === 403
+      ? 'تم رفض الطلب من الخادم أو البوابة الوسيطة (HTTP 403). يرجى تحديث الصفحة والمحاولة مجدداً.'
+      : `تعذر إتمام الطلب على الخادم (HTTP ${resp.status}).`;
+    const err = new Error(json?.error || fallbackMsg);
     err.status = resp.status;
-    err.code = json?.code || '';
+    err.code = json?.code || `HTTP_${resp.status}`;
     err.payload = json;
     throw err;
   }
   return json;
 }
 
-export async function establishStaffSessionFromServer({ action = 'login', staffId = '', password = '', targetStaffId = '' } = {}) {
+export async function establishStaffSessionFromServer({ action = 'login', staffId = '', password = '', targetStaffId = '', callerSessionToken = '' } = {}) {
   if (!auth?.currentUser) return null;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
 
@@ -237,8 +264,10 @@ export async function establishStaffSessionFromServer({ action = 'login', staffI
     ? { action: 'switch', targetStaffId: String(targetStaffId || staffId || '') }
     : { action: 'login', staffId: String(staffId || ''), password: String(password || '') };
 
+  const cleanCallerToken = String(callerSessionToken || '').trim();
   const res = await authedPushFetch('/api/push/staff-session', {
     method: 'POST',
+    ...(cleanCallerToken ? { headers: { 'X-Staff-Session': cleanCallerToken } } : {}),
     body: JSON.stringify(payload)
   });
 
@@ -898,6 +927,7 @@ export async function enablePushOnCurrentDevice(prefsPatch = {}, options = {}) {
 export async function disablePushOnCurrentDevice({ unsubscribeBrowser = true, silent = false } = {}) {
   const tenantId = resolveTenantUidSafe();
   const deviceId = getOrCreatePushDeviceId();
+  const activeToken = staffSessionToken;
   updateState({ pushSyncBusy: true });
 
   try {
@@ -911,9 +941,10 @@ export async function disablePushOnCurrentDevice({ unsubscribeBrowser = true, si
       }
     }
 
-    if (tenantId && auth?.currentUser && staffSessionToken && navigator.onLine !== false) {
+    if (tenantId && auth?.currentUser && activeToken && navigator.onLine !== false) {
       await authedPushFetch('/api/push/unregister', {
         method: 'POST',
+        headers: { 'X-Staff-Session': activeToken },
         body: JSON.stringify({ deviceId, remove: false })
       }).catch(() => {});
     }
@@ -1026,13 +1057,15 @@ export async function bindCurrentStaffToDevice(staffMember) {
   }
 }
 
-export async function unbindDeviceOnStaffLogout() {
+export async function unbindDeviceOnStaffLogout(explicitStaffToken = '') {
   const deviceId = getOrCreatePushDeviceId();
-  if (!auth?.currentUser || !staffSessionToken) return;
+  const activeToken = String(explicitStaffToken || staffSessionToken || '').trim();
+  if (!auth?.currentUser || !activeToken) return;
 
   try {
     await authedPushFetch('/api/push/unregister', {
       method: 'POST',
+      headers: { 'X-Staff-Session': activeToken },
       body: JSON.stringify({ deviceId, remove: false })
     }).catch(() => {});
   } catch (e) {}
@@ -1143,10 +1176,16 @@ export async function saveNotificationPreferencesForDevice(prefsPatch = {}) {
 
 export async function removeRegisteredDeviceForStaff(deviceId) {
   const tenantId = resolveTenantUidSafe();
+  const activeToken = staffSessionToken;
   if (!tenantId || !deviceId) return false;
+  if (!auth?.currentUser || !activeToken) {
+    showToast('جلسة الموظف غير نشطة حالياً لإزالة الجهاز من الخادم.', 'error');
+    return false;
+  }
   try {
     await authedPushFetch('/api/push/unregister', {
       method: 'POST',
+      headers: { 'X-Staff-Session': activeToken },
       body: JSON.stringify({ deviceId, remove: true })
     });
     updateState({
