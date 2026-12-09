@@ -39,8 +39,6 @@ import {
   subscribeTasksForTenant,
   subscribeCreditsForTenant,
   subscribeTenantWeeklyReports,
-  subscribePushDevicesForTenant,
-  subscribeNotificationsForTenant,
   addClientTransaction,
   updateClientTransaction,
   deleteClientTransaction,
@@ -51,7 +49,9 @@ import {
 } from '../firebase/service.js';
 import {
   syncStaffPoliciesToPushServer,
-  handleIncomingRealtimeNotification
+  fetchNotificationsViaApi,
+  fetchPushDevicesViaApi,
+  recoverPendingPushOutbox
 } from './notificationService.js';
 import { migrateLegacyDataIfNeeded } from '../firebase/migration.js';
 import { onSnapshot, doc, collection, writeBatch } from 'firebase/firestore';
@@ -1442,71 +1442,18 @@ export function startRealtimeSync(userId) {
     }
   );
 
-  // 8. Listen to tenant notifications & pushDevices in real time (RBAC-filtered on render)
-  let hasInitialNotifSnapshot = false;
-  const seenRealtimeNotifIds = new Set();
-  const unsubNotifications = subscribeNotificationsForTenant(
-    userId,
-    80,
-    (remoteNotifs, meta = {}) => {
-      const fromCache = Boolean(meta.fromCache);
-      const prevNotifs = Array.isArray(S.notifications) ? S.notifications : [];
-
-      if (!hasInitialNotifSnapshot) {
-        hasInitialNotifSnapshot = true;
-        for (const n of remoteNotifs) {
-          if (n && n.id) seenRealtimeNotifIds.add(String(n.id));
-        }
-      } else {
-        const nowMs = Date.now();
-        for (const n of remoteNotifs) {
-          if (!n || !n.id) continue;
-          const nid = String(n.id);
-          if (seenRealtimeNotifIds.has(nid)) continue;
-          seenRealtimeNotifIds.add(nid);
-          const createdMs = Date.parse(String(n.createdAt || ''));
-          if (!Number.isFinite(createdMs) || (nowMs - createdMs) <= 120_000) {
-            handleIncomingRealtimeNotification(n).catch(() => {});
-          }
-        }
-      }
-
-      const changed = prevNotifs.length !== remoteNotifs.length ||
-        JSON.stringify(prevNotifs) !== JSON.stringify(remoteNotifs);
-      if (!changed && fromCache) return;
-      if (changed) {
-        updateState({ notifications: remoteNotifs });
-      }
-    },
-    (error) => {
-      if (isQuotaError(error)) {
-        handleFirestoreQuotaExceeded('Notifications collection snapshot listener', error);
-        return;
-      }
-      console.warn("Notifications collection snapshot listener notice:", error);
-    }
-  );
-
-  const unsubPushDevices = subscribePushDevicesForTenant(
-    userId,
-    (remoteDevices, meta = {}) => {
-      const fromCache = Boolean(meta.fromCache);
-      const prevDevices = Array.isArray(S.pushDevices) ? S.pushDevices : [];
-      const changed = prevDevices.length !== remoteDevices.length ||
-        JSON.stringify(prevDevices) !== JSON.stringify(remoteDevices);
-      if (!changed && fromCache) return;
-      if (changed) {
-        updateState({ pushDevices: remoteDevices });
-      }
-    },
-    (error) => {
-      if (isQuotaError(error)) {
-        handleFirestoreQuotaExceeded('PushDevices collection snapshot listener', error);
-        return;
-      }
-      console.warn("PushDevices collection snapshot listener notice:", error);
-    }
-  );
+  // 8. Server-mediated notifications & devices sync (strictly scoped by X-Staff-Session)
+  const syncNotifsAndDevices = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    fetchNotificationsViaApi({ triggerIncoming: true }).catch(() => {});
+    fetchPushDevicesViaApi().catch(() => {});
+  };
+  syncNotifsAndDevices();
+  const notifPollTimer = setInterval(syncNotifsAndDevices, 20_000);
+  if (typeof notifPollTimer?.unref === 'function') notifPollTimer.unref();
+  const unsubServerNotifSync = () => {
+    clearInterval(notifPollTimer);
+  };
 
   activeUnsubscribers.push(
     unsubUser,
@@ -1516,8 +1463,7 @@ export function startRealtimeSync(userId) {
     unsubTasks,
     unsubWeeklyReports,
     unsubCredits,
-    unsubNotifications,
-    unsubPushDevices
+    unsubServerNotifSync
   );
 }
 
@@ -1566,11 +1512,29 @@ export async function reconnectRealtimeSync() {
 
   // Flush any pending local edits BEFORE reloading from Firestore so edits are NEVER wiped!
   const pendingQueue = getEffectiveSyncQueue(activeAuthUser.uid);
+  let flushedOk = true;
   if (pendingQueue.length > 0) {
-    await flushSyncQueue(activeAuthUser.uid);
+    flushedOk = await flushSyncQueue(activeAuthUser.uid);
+  }
+  if (flushedOk !== false) {
+    try {
+      const tl = await import('./timelineService.js');
+      if (typeof tl.syncPendingBackupMirrors === 'function') {
+        await tl.syncPendingBackupMirrors(activeAuthUser.uid);
+      }
+      if (typeof tl.syncPendingActivities === 'function') {
+        await tl.syncPendingActivities(activeAuthUser.uid);
+      }
+      if (typeof tl.syncPendingNotificationIntents === 'function') {
+        await tl.syncPendingNotificationIntents(activeAuthUser.uid);
+      }
+    } catch (_) {}
   }
 
   await loadDataFromFirestore(activeAuthUser);
+  fetchNotificationsViaApi({ triggerIncoming: false }).catch(() => {});
+  fetchPushDevicesViaApi().catch(() => {});
+  recoverPendingPushOutbox().catch(() => {});
   return !_quotaBlocked;
 }
 
@@ -1763,9 +1727,31 @@ async function doLoadDataFromFirestore(user) {
       }
     }
 
-    // Flush persisted offline writes automatically when online, then attach listeners
-    if (persistedQueue.length > 0 && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
-      await flushSyncQueue(user.uid);
+    // Flush persisted offline writes automatically when online, then replay activities/intents & attach listeners
+    const isOnlineAtBoot = typeof navigator === 'undefined' || navigator.onLine !== false;
+    let bootFlushOk = true;
+    if (persistedQueue.length > 0 && isOnlineAtBoot) {
+      bootFlushOk = await flushSyncQueue(user.uid);
+    }
+    if (bootFlushOk !== false && isOnlineAtBoot) {
+      try {
+        const tlMod = await import('./timelineService.js');
+        if (typeof tlMod.syncPendingBackupMirrors === 'function') {
+          await tlMod.syncPendingBackupMirrors(user.uid);
+        }
+        if (typeof tlMod.syncPendingActivities === 'function') {
+          await tlMod.syncPendingActivities(user.uid);
+        }
+        if (typeof tlMod.syncPendingNotificationIntents === 'function') {
+          await tlMod.syncPendingNotificationIntents(user.uid);
+        }
+        const notifMod = await import('./notificationService.js');
+        if (typeof notifMod.recoverPendingPushOutbox === 'function') {
+          await notifMod.recoverPendingPushOutbox();
+        }
+      } catch (replayErr) {
+        console.warn('[Storage] Deferred notification replay notice:', replayErr);
+      }
     }
 
     // Start real-time listeners (clients, user profile, employees, bounded activities)

@@ -296,26 +296,82 @@ describe('Permission-Synchronized Push Notification Policy, Sanitization & UI', 
     expect(settingsHtml).not.toContain('الكريدي والمستحقات المالية');
   });
 
-  it('delivers CLIENT_EDITED notifications across multiple devices belonging to the same active staff account', () => {
+  it('excludes actor across ALL of their devices while delivering to multiple devices of authorized colleagues', () => {
     const editNotif = buildNotificationFromActivity({
       id: '1796507938795-hu2r3890',
       clientId: 555,
       clientName: 'KINAN Abdelkader',
       type: 'CLIENT_EDITED',
       title: 'تعديل بيانات العميل',
-      description: 'تم تعديل: ملاحظات (الجديد: "....").',
+      description: 'تم تعديل: ملاحظات (الجديد: "تم الاتصال").',
       source: 'online-crm',
-      userId: 'gerant',
-      userName: 'SEDIK'
+      userId: 'staff-tech',
+      userName: 'أحمد'
     }, 'tenant-ntf-1');
 
-    // Same staff account on second device (allowSelf: true)
-    const multiDeviceEval = evaluateStaffNotificationEligibility(gerant, editNotif, { clients: true }, { allowSelf: true, forLockScreen: true });
-    expect(multiDeviceEval.eligible).toBe(true);
+    // Actor (staff-tech) must be excluded across ALL their devices (PC + Mobile) and Notification Center
+    const actorPcEval = evaluateStaffNotificationEligibility(techStaff, editNotif, { clients: true }, { allowSelf: false, forLockScreen: true });
+    const actorPhoneEval = evaluateStaffNotificationEligibility(techStaff, editNotif, { clients: true }, { allowSelf: false, forLockScreen: false });
+    expect(actorPcEval.eligible).toBe(false);
+    expect(actorPcEval.reason).toBe('actor_excluded');
+    expect(actorPhoneEval.eligible).toBe(false);
+    expect(actorPhoneEval.reason).toBe('actor_excluded');
+    expect(filterNotificationsForStaff([editNotif], techStaff)).toHaveLength(0);
 
-    // Visible by default in Notification Center for the staff member's devices
-    const visible = filterNotificationsForStaff([editNotif], gerant);
-    expect(visible).toHaveLength(1);
-    expect(visible[0].title).toBe('تعديل بيانات العميل');
+    // Authorized colleague (accountant has clients.view) receives across all their devices
+    const colleagueDevice1 = evaluateStaffNotificationEligibility(accountant, editNotif, { clients: true }, { allowSelf: false, forLockScreen: true });
+    const colleagueDevice2 = evaluateStaffNotificationEligibility(accountant, editNotif, { clients: true }, { allowSelf: false, forLockScreen: true });
+    expect(colleagueDevice1.eligible).toBe(true);
+    expect(colleagueDevice2.eligible).toBe(true);
+
+    // Gerant (not the actor here) also sees it in Notification Center
+    const visibleForGerant = filterNotificationsForStaff([editNotif], gerant);
+    expect(visibleForGerant).toHaveLength(1);
+    expect(visibleForGerant[0].title).toBe('تعديل بيانات العميل');
+  });
+
+  it('never defaults missing actor identity to gerant and redacts monetary amounts & phones', () => {
+    const missingActorNotif = buildNotificationFromActivity({
+      id: 'act-no-actor',
+      clientId: 12,
+      clientName: 'عميل',
+      type: 'TASK_ADDED',
+      title: 'متابعة تحصيل كريدي: عميل (45,000 دج)',
+      description: 'هاتف: 0555112233 | المتبقي: 45,000 دج',
+      source: 'online-crm',
+      userId: '',
+      userName: ''
+    }, 'tenant-ntf-1');
+
+    expect(missingActorNotif.actorStaffId).toBe('unknown_actor');
+    expect(missingActorNotif.actorStaffId).not.toBe('gerant');
+    expect(missingActorNotif.sensitivityPerm).toBe('clients.view_sensitive');
+    expect(missingActorNotif.safeBody).not.toContain('45,000');
+    expect(missingActorNotif.safeBody).not.toContain('0555112233');
+
+    const cleanNotif = sanitizeNotificationForFirestore({
+      id: 'ntf_no_actor',
+      title: 'تنبيه',
+      body: 'تفاصيل'
+    }, 'tenant-ntf-1');
+    expect(cleanNotif.actorStaffId).toBe('unknown_actor');
+    expect(cleanNotif.actorStaffId).not.toBe('gerant');
+
+    // Canonical clients.view_contact_history also grants contacts notifications
+    const contactOnlyStaff = {
+      id: 'staff-ch',
+      role: 'employee',
+      status: 'نشط',
+      permissions: { 'clients.view_contact_history': true }
+    };
+    const contactNotif = buildNotificationFromActivity({
+      id: 'act-ch-1',
+      type: 'CONTACT_ADDED',
+      title: 'تسجيل مكالمة',
+      description: 'مكالمة متابعة',
+      userId: 'staff-tech'
+    }, 'tenant-ntf-1');
+    expect(evaluateStaffNotificationEligibility(contactOnlyStaff, contactNotif).eligible).toBe(true);
   });
 });
+

@@ -462,8 +462,8 @@ export async function confirmProgramVersionSync(clientId = null) {
   }
 
   const actor = currentStaffUser || S.currentStaffUser || currentUser || S.currentUser || {};
-  const employeeName = actor.displayName || actor.fullName || actor.username || actor.email || 'المسؤول العام';
-  const employeeId = actor.id || actor.uid || 'gerant';
+  const employeeName = actor.fullName || actor.name || actor.displayName || actor.username || actor.email || 'مستخدم النظام';
+  const employeeId = actor.id || actor.employeeId || (actor.uid ? `uid:${actor.uid}` : 'unknown_actor');
 
   let plan;
   try {

@@ -1,14 +1,14 @@
 {
   "appName": "crm",
-  "timestamp": "2026-12-05T19:54:26.914Z",
+  "timestamp": "2026-12-08T13:09:54.914Z",
   "nodeVersion": "v22.23.5",
   "platform": "linux",
   "build": {
-    "durationMs": 1206,
-    "durationSeconds": 1.21,
-    "totalFiles": 41,
-    "totalSizeBytes": 10909826,
-    "totalSizeFormatted": "10.4 MB"
+    "durationMs": 1233,
+    "durationSeconds": 1.23,
+    "totalFiles": 21,
+    "totalSizeBytes": 2586505,
+    "totalSizeFormatted": "2.47 MB"
   },
   "dependencies": {
     "productionCount": 7,
@@ -17,109 +17,59 @@
   },
   "artifacts": [
     {
-      "file": "assets/aistudio/IMG_20261026_215144_238_49d29eb5.png",
-      "sizeBytes": 1330915,
-      "sizeFormatted": "1.27 MB"
-    },
-    {
-      "file": "assets/aistudio/Paste_November_15__2026_-_7_08PM_4eaba1d6",
-      "sizeBytes": 36701,
-      "sizeFormatted": "35.84 KB"
-    },
-    {
-      "file": "assets/aistudio/Paste_November_15__2026_-_7_18PM_0f360518",
-      "sizeBytes": 69659,
-      "sizeFormatted": "68.03 KB"
-    },
-    {
-      "file": "assets/aistudio/Paste_November_18__2026_-_12_34PM_998b7e69",
-      "sizeBytes": 117015,
-      "sizeFormatted": "114.27 KB"
-    },
-    {
-      "file": "assets/aistudio/Screenshot_20261205-200811_8e6a1215.png",
-      "sizeBytes": 241107,
-      "sizeFormatted": "235.46 KB"
-    },
-    {
-      "file": "assets/aistudio/Screenshot_20261205-201854_6391c7ca.png",
-      "sizeBytes": 372685,
-      "sizeFormatted": "363.95 KB"
-    },
-    {
-      "file": "assets/aistudio/Screenshot_20261205-203259_d1e139f9.png",
-      "sizeBytes": 368377,
-      "sizeFormatted": "359.74 KB"
-    },
-    {
-      "file": "assets/aistudio/dashboard_dda12f21.css",
-      "sizeBytes": 58796,
-      "sizeFormatted": "57.42 KB"
-    },
-    {
-      "file": "assets/aistudio/photo_2026-11-28_18-22-45_8ff7868a.jpg",
-      "sizeBytes": 23592,
-      "sizeFormatted": "23.04 KB"
-    },
-    {
       "file": "assets/aistudio/progilic-logo-p.png",
       "sizeBytes": 103372,
       "sizeFormatted": "100.95 KB"
     },
     {
-      "file": "assets/aistudio/progilic_crm_clients_since_2025-11-15_99a66b12.md",
-      "sizeBytes": 968755,
-      "sizeFormatted": "946.05 KB"
+      "file": "assets/clientStatus-ERLvCg9J.js",
+      "sizeBytes": 158745,
+      "sizeFormatted": "155.02 KB"
     },
     {
-      "file": "assets/aistudio/progilic_dashboard_349c4566.html",
-      "sizeBytes": 191560,
-      "sizeFormatted": "187.07 KB"
+      "file": "assets/firebase-auth-BbJZ40Bi.js",
+      "sizeBytes": 111640,
+      "sizeFormatted": "109.02 KB"
     },
     {
-      "file": "assets/aistudio/render-dashboard_76eb6b40.js",
-      "sizeBytes": 88275,
-      "sizeFormatted": "86.21 KB"
+      "file": "assets/firebase-core-BGGcjbEq.js",
+      "sizeBytes": 77,
+      "sizeFormatted": "77 B"
     },
     {
-      "file": "assets/aistudio/screenshot_1_79a32f71.png",
-      "sizeBytes": 135180,
-      "sizeFormatted": "132.01 KB"
+      "file": "assets/firebase-firestore-DCOq-wF2.js",
+      "sizeBytes": 554117,
+      "sizeFormatted": "541.13 KB"
     },
     {
-      "file": "assets/clientStatus-B8_ck7U0.js",
-      "sizeBytes": 191916,
-      "sizeFormatted": "187.42 KB"
+      "file": "assets/index-BEnH57Ss.css",
+      "sizeBytes": 123302,
+      "sizeFormatted": "120.41 KB"
     },
     {
-      "file": "assets/firebase-auth-Bu2Q97TD.js",
-      "sizeBytes": 362696,
-      "sizeFormatted": "354.2 KB"
+      "file": "assets/index-COJfY5Tt.js",
+      "sizeBytes": 1001479,
+      "sizeFormatted": "978.01 KB"
     },
     {
-      "file": "assets/firebase-core-NUZ187dd.js",
-      "sizeBytes": 755,
-      "sizeFormatted": "755 B"
+      "file": "assets/notificationService-DAQZ4MvI.js",
+      "sizeBytes": 46123,
+      "sizeFormatted": "45.04 KB"
     },
     {
-      "file": "assets/firebase-firestore-N0DZM3Fd.js",
-      "sizeBytes": 1203463,
-      "sizeFormatted": "1.15 MB"
+      "file": "assets/rolldown-runtime-P3Pd_6ND.js",
+      "sizeBytes": 220,
+      "sizeFormatted": "220 B"
     },
     {
-      "file": "assets/index-B0HUviuU.js",
-      "sizeBytes": 1652465,
-      "sizeFormatted": "1.58 MB"
+      "file": "assets/search-engine-Cypk3f61.js",
+      "sizeBytes": 17488,
+      "sizeFormatted": "17.08 KB"
     },
     {
-      "file": "assets/index-CAGVl4_o.css",
-      "sizeBytes": 166326,
-      "sizeFormatted": "162.43 KB"
-    },
-    {
-      "file": "assets/search-engine-kIVgGAHY.js",
-      "sizeBytes": 61492,
-      "sizeFormatted": "60.05 KB"
+      "file": "assets/store-Bn2CZg9_.js",
+      "sizeBytes": 246871,
+      "sizeFormatted": "241.08 KB"
     },
     {
       "file": "css/components.css",
@@ -142,21 +92,6 @@
       "sizeFormatted": "1018 B"
     },
     {
-      "file": "current_view_1920.png",
-      "sizeBytes": 630988,
-      "sizeFormatted": "616.2 KB"
-    },
-    {
-      "file": "final_login_desktop.png",
-      "sizeBytes": 481579,
-      "sizeFormatted": "470.29 KB"
-    },
-    {
-      "file": "final_login_mobile.png",
-      "sizeBytes": 112967,
-      "sizeFormatted": "110.32 KB"
-    },
-    {
       "file": "icons/icon-192.png",
       "sizeBytes": 12984,
       "sizeFormatted": "12.68 KB"
@@ -173,53 +108,18 @@
     },
     {
       "file": "index.html",
-      "sizeBytes": 2165,
-      "sizeFormatted": "2.11 KB"
+      "sizeBytes": 2802,
+      "sizeFormatted": "2.74 KB"
     },
     {
       "file": "manifest.webmanifest",
-      "sizeBytes": 954,
-      "sizeFormatted": "954 B"
-    },
-    {
-      "file": "pixel_perfect_1920.png",
-      "sizeBytes": 480146,
-      "sizeFormatted": "468.89 KB"
-    },
-    {
-      "file": "pixel_perfect_mobile.png",
-      "sizeBytes": 69825,
-      "sizeFormatted": "68.19 KB"
-    },
-    {
-      "file": "reference_comparison_desktop.png",
-      "sizeBytes": 472080,
-      "sizeFormatted": "461.02 KB"
-    },
-    {
-      "file": "reference_comparison_mobile.png",
-      "sizeBytes": 92994,
-      "sizeFormatted": "90.81 KB"
-    },
-    {
-      "file": "screenshot_desktop.png",
-      "sizeBytes": 480800,
-      "sizeFormatted": "469.53 KB"
-    },
-    {
-      "file": "screenshot_mobile.png",
-      "sizeBytes": 119571,
-      "sizeFormatted": "116.77 KB"
+      "sizeBytes": 967,
+      "sizeFormatted": "967 B"
     },
     {
       "file": "sw.js",
-      "sizeBytes": 5969,
+      "sizeBytes": 5970,
       "sizeFormatted": "5.83 KB"
-    },
-    {
-      "file": "test_logo.png",
-      "sizeBytes": 1354,
-      "sizeFormatted": "1.32 KB"
     }
   ]
 }

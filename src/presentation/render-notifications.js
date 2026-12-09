@@ -238,7 +238,7 @@ export function renderNotificationCenterModal() {
             <div class="ntf-item-ico">${meta.icon}</div>
             <div class="ntf-item-body">
               <div class="ntf-item-head">
-                <span class="ntf-item-title">${esc(n.title)}</span>
+                <span class="ntf-item-title">${esc(n.displayTitle || n.title)}</span>
                 ${prioBadge}
                 ${!n.isRead ? '<span class="ntf-unread-dot" title="غير مقروء"></span>' : ''}
               </div>
@@ -281,7 +281,7 @@ export function renderNotificationSettingsModal() {
   const prefs = getCurrentDevicePrefs();
   const allowedCategories = getAllowedNotificationCategoriesForStaff(activeStaff);
   const staffDevices = (S.pushDevices || []).filter(
-    (d) => d && String(d.staffId || '') === String(activeStaff.id || '')
+    (d) => d && d.removed !== true && String(d.staffId || '') === String(activeStaff.id || '')
   );
 
   const inIframe = isEmbeddedInIframe();

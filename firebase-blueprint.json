@@ -278,7 +278,8 @@
         "lastLogin": { "type": "string" },
         "adminEmail": { "type": "string" },
         "passwordHash": { "type": "string" },
-        "passwordSalt": { "type": "string" }
+        "passwordSalt": { "type": "string" },
+        "sessionVersion": { "type": "number", "description": "Monotonic counter incremented on password, status, role, or permission changes to revoke active staff sessions" }
       },
       "required": ["id", "tenantId", "fullName", "username", "department", "position", "status"]
     },
@@ -362,7 +363,7 @@
     },
     "PushDevice": {
       "title": "Push Notification Device Registration",
-      "description": "Registered browser/OS device linked to a specific staff member, Web Push subscription, and notification preferences",
+      "description": "Registered browser/OS device linked to a specific staff member, Web Push subscription, server HMAC attestation, and notification preferences",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
@@ -370,24 +371,29 @@
         "staffId": { "type": "string", "maxLength": 128 },
         "staffName": { "type": "string", "maxLength": 100 },
         "active": { "type": "boolean" },
+        "removed": { "type": "boolean" },
+        "removedReason": { "type": "string", "maxLength": 60 },
         "platform": { "type": "string", "maxLength": 40 },
         "deviceLabel": { "type": "string", "maxLength": 120 },
         "permissionState": { "type": "string", "enum": ["granted", "denied", "default", "unsupported"] },
         "endpoint": { "type": "string", "maxLength": 1000 },
         "subscription": { "type": "object" },
         "prefs": { "type": "object" },
+        "prefsUpdatedAt": { "type": "number" },
+        "deviceAttestation": { "type": "string", "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
         "createdAt": { "type": "string", "maxLength": 40 },
         "updatedAt": { "type": "string", "maxLength": 40 }
       },
-      "required": ["id", "uid", "staffId", "active", "platform", "permissionState", "prefs", "createdAt", "updatedAt"]
+      "required": ["id", "uid", "staffId", "active", "removed", "platform", "permissionState", "prefs", "deviceAttestation", "createdAt", "updatedAt"]
     },
     "NotificationItem": {
       "title": "Permission-Scoped CRM Notification",
-      "description": "Real-time notification event gated by exact CRM RBAC permissions and sensitive-data redaction rules",
+      "description": "Real-time notification event bound to an authoritative CRM activity record, gated by exact RBAC permissions and sensitive-data redaction rules",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
         "uid": { "type": "string", "maxLength": 128 },
+        "activityId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
         "idempotencyKey": { "type": "string", "maxLength": 160 },
         "type": { "type": "string", "maxLength": 60 },
         "category": { "type": "string", "enum": ["credits", "clients", "tasks", "issues", "programs", "requirements", "contacts", "admin", "system"] },
@@ -410,7 +416,52 @@
         "dismissedByStaffIds": { "type": "array" },
         "createdAt": { "type": "string", "maxLength": 40 }
       },
-      "required": ["id", "uid", "idempotencyKey", "type", "category", "requiredPerm", "actorStaffId", "title", "body", "safeBody", "priority", "createdAt"]
+      "required": ["id", "uid", "activityId", "idempotencyKey", "type", "category", "requiredPerm", "actorStaffId", "title", "body", "safeBody", "priority", "createdAt"]
+    },
+    "PushOutbox": {
+      "title": "Durable Web Push Outbox Record",
+      "description": "Server/Edge authoritative audit log of push notification delivery attempts, retries, deliveredDeviceIds tracking, and stale subscription pruning",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "notificationId": { "type": "string", "maxLength": 128 },
+        "idempotencyKey": { "type": "string", "maxLength": 160 },
+        "type": { "type": "string", "maxLength": 60 },
+        "category": { "type": "string", "enum": ["credits", "clients", "tasks", "issues", "programs", "requirements", "contacts", "admin", "system"] },
+        "actorStaffId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["processing", "completed", "partial", "failed", "exhausted"] },
+        "attempts": { "type": "number" },
+        "maxAttempts": { "type": "number" },
+        "sentCount": { "type": "number" },
+        "skippedCount": { "type": "number" },
+        "failedCount": { "type": "number" },
+        "deliveredDeviceIds": { "type": "array" },
+        "goneDeviceIds": { "type": "array" },
+        "leaseOwner": { "type": "string", "maxLength": 128 },
+        "leaseUntil": { "type": "string", "maxLength": 40 },
+        "nextRetryAt": { "type": "string", "maxLength": 40 },
+        "lastError": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "uid", "notificationId", "idempotencyKey", "type", "category", "actorStaffId", "status", "createdAt", "updatedAt"]
+    },
+    "PushIdempotency": {
+      "title": "Push Notification Idempotency Lock",
+      "description": "Durable cross-isolate deduplication lock preventing duplicate Web Push delivery across retries or restarts",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "idempotencyKey": { "type": "string", "maxLength": 160 },
+        "notificationId": { "type": "string", "maxLength": 128 },
+        "outboxId": { "type": "string", "maxLength": 128 },
+        "actorStaffId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "expiresAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "uid", "idempotencyKey", "notificationId", "actorStaffId", "createdAt", "expiresAt"]
     },
     "TestConnection": {
       "title": "Test Connection Document",
@@ -469,6 +520,14 @@
     "users/{userId}/notifications/{notificationId}": {
       "schema": "NotificationItem",
       "description": "Permission-synchronized CRM notification events and read states"
+    },
+    "users/{userId}/pushOutbox/{outboxId}": {
+      "schema": "PushOutbox",
+      "description": "Durable server/edge push delivery audit records and retry outcomes"
+    },
+    "users/{userId}/pushIdempotency/{idemId}": {
+      "schema": "PushIdempotency",
+      "description": "Durable deduplication locks preventing duplicate push sends"
     },
     "test/{docId}": {
       "schema": "TestConnection",

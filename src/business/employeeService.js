@@ -251,13 +251,27 @@ export function upsertEmployee(employeeData) {
   let finalEmp = null;
 
   if (index >= 0) {
+    const prev = list[index];
+    const nextStatus = sanitizedData.status || prev.status || 'نشط';
+    const nextRole = sanitizedData.role !== undefined ? sanitizedData.role : prev.role;
+    const nextPermissions = sanitizedData.permissions !== undefined ? sanitizedData.permissions : prev.permissions;
+    const permissionsChanged = sanitizedData.permissions !== undefined && JSON.stringify(prev.permissions || {}) !== JSON.stringify(nextPermissions || {});
+    const shouldRevokeSession = Boolean(
+      passwordHash ||
+      nextStatus !== (prev.status || 'نشط') ||
+      nextRole !== prev.role ||
+      permissionsChanged
+    );
+    const prevSessionVersion = Math.max(0, Math.floor(Number(prev.sessionVersion || 0)));
+
     list[index] = {
-      ...list[index],
+      ...prev,
       ...sanitizedData,
-      tenantId: list[index].tenantId || uid,
-      name: sanitizedData.fullName || sanitizedData.name || list[index].name,
-      fullName: sanitizedData.fullName || sanitizedData.name || list[index].fullName,
-      status: sanitizedData.status || list[index].status || 'نشط',
+      tenantId: prev.tenantId || uid,
+      name: sanitizedData.fullName || sanitizedData.name || prev.name,
+      fullName: sanitizedData.fullName || sanitizedData.name || prev.fullName,
+      status: nextStatus,
+      sessionVersion: shouldRevokeSession ? prevSessionVersion + 1 : prevSessionVersion,
       updatedAt: new Date().toISOString()
     };
     // Ensure any legacy plaintext password is scrubbed
@@ -283,6 +297,7 @@ export function upsertEmployee(employeeData) {
       tasks: employeeData.tasks || getDepartment(employeeData.department).descriptionAr,
       status: employeeData.status || 'نشط',
       role: employeeData.role || 'employee',
+      sessionVersion: 0,
       createdAt: employeeData.createdAt || new Date().toISOString().split('T')[0],
       updatedAt: new Date().toISOString(),
       lastLogin: null,
@@ -418,6 +433,7 @@ export function updateEmployeePermissions(id, permissions) {
   const emp = list.find(e => e.id === id);
   if (!emp) return false;
   emp.permissions = { ...permissions };
+  emp.sessionVersion = Math.max(0, Math.floor(Number(emp.sessionVersion || 0))) + 1;
   emp.updatedAt = new Date().toISOString();
   saveEmployees(list);
 
@@ -448,6 +464,7 @@ export function updateEmployeePassword(id, newPassword) {
   const { hash, salt } = hashPassword(cleanPass);
   emp.passwordHash = hash;
   emp.passwordSalt = salt;
+  emp.sessionVersion = Math.max(0, Math.floor(Number(emp.sessionVersion || 0))) + 1;
   emp.updatedAt = new Date().toISOString();
   // Remove any legacy plaintext password
   delete emp.password;

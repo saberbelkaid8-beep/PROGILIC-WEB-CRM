@@ -316,13 +316,34 @@ window.addEventListener('online', async () => {
     connectionState: isQuotaBlocked ? 'quota-exceeded' : 'connecting'
   });
   if (!isQuotaBlocked && currentUser && currentUser.uid) {
+    let flushedOk = true;
     try {
       const storageMod = await import('./business/storage.js');
       if (typeof storageMod.flushSyncQueue === 'function') {
-        await storageMod.flushSyncQueue(currentUser.uid);
+        flushedOk = await storageMod.flushSyncQueue(currentUser.uid);
       }
     } catch (flushErr) {
       console.warn('[Online Sync] Pending queue flush notice:', flushErr);
+    }
+    if (flushedOk !== false) {
+      try {
+        const timelineMod = await import('./business/timelineService.js');
+        if (typeof timelineMod.syncPendingBackupMirrors === 'function') {
+          await timelineMod.syncPendingBackupMirrors(currentUser.uid);
+        }
+        if (typeof timelineMod.syncPendingActivities === 'function') {
+          await timelineMod.syncPendingActivities(currentUser.uid);
+        }
+        if (typeof timelineMod.syncPendingNotificationIntents === 'function') {
+          await timelineMod.syncPendingNotificationIntents(currentUser.uid);
+        }
+        const notifMod = await import('./business/notificationService.js');
+        if (typeof notifMod.recoverPendingPushOutbox === 'function') {
+          await notifMod.recoverPendingPushOutbox();
+        }
+      } catch (tlErr) {
+        console.warn('[Online Sync] Pending activity sync notice:', tlErr);
+      }
     }
     startRealtimeSync(currentUser.uid);
   }

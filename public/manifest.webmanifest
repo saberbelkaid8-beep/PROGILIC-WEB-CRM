@@ -2,6 +2,7 @@
   "name": "PROGILIC CRM v3 — مركز إدارة العملاء والذكاء",
   "short_name": "PROGILIC CRM",
   "description": "منصة PROGILIC لإدارة العملاء، الكريدي، المهام، الدعم الفني، والإشعارات الفورية المتزامنة مع الصلاحيات.",
+  "id": "/",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

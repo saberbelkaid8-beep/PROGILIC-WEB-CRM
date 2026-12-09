@@ -5,16 +5,48 @@
  */
 
 import { currentUser, currentStaffUser, clients, S, hasPermission, getActiveTenantId } from '../state/store.js';
-import { getTenantActivities, saveTenantActivity } from '../firebase/service.js';
+import { getTenantActivities, saveTenantActivity, saveTenantBackup } from '../firebase/service.js';
 import { auth } from '../firebase/config.js';
-import { dispatchNotificationFromActivity } from './notificationService.js';
+import { dispatchNotificationFromActivity, getStaffSessionToken } from './notificationService.js';
+import { showToast } from '../utils/toast.js';
+import {
+  hydrateDurableQueue,
+  mergeQueueItemsById,
+  persistQueueDurably,
+  readQueueLocalSync,
+  recordLocalQueueMetaSync,
+  resetDurableQueueMemoryForTests,
+  writeQueueLocalSync
+} from './durableQueueStorage.js';
 
+const PENDING_ACTIVITIES_PREFIX = 'progilic_pending_activities_v1:';
+const PENDING_PUSH_INTENTS_PREFIX = 'progilic_pending_push_intents_v1:';
+const PENDING_BACKUP_MIRRORS_PREFIX = 'progilic_pending_backup_mirrors_v1:';
+const FAILED_BACKUP_MIRRORS_PREFIX = 'progilic_failed_backup_mirrors_v1:';
 const inMemoryPendingActivities = new Map();
+const inMemoryPendingPushIntents = new Map();
+const inMemoryPendingBackupMirrors = new Map();
+const inMemoryFailedBackupMirrors = new Map();
 const autoSyncedServicesTenants = new Set();
 const attemptedSyncActivityIdsByTenant = new Map();
 const backfillBlockedByPermissionTenants = new Set();
 let activitySyncPromise = null;
+let intentSyncPromise = null;
+let backupMirrorSyncPromise = null;
 
+function isPermanentBackupMirrorError(err) {
+  const code = String(err?.code || err?.classification || '').toLowerCase();
+  const status = Number(err?.status || err?.statusCode || 0);
+  if (code === 'permission-denied' || code === 'invalid-argument') return true;
+  if (status === 400 || status === 403) return true;
+  return false;
+}
+
+/**
+ * Resets ONLY in-memory sync throttling/backfill guards.
+ * Persisted offline backup mirrors, pending activities, and pending push intents MUST survive
+ * reload, logout, account switching, and stopRealtimeSync().
+ */
 export function resetTimelineSyncGuards(uid = null) {
   if (uid) {
     autoSyncedServicesTenants.delete(uid);
@@ -27,13 +59,375 @@ export function resetTimelineSyncGuards(uid = null) {
   backfillBlockedByPermissionTenants.clear();
 }
 
-function readPendingActivities(uid) {
-  return inMemoryPendingActivities.get(uid) || [];
+/**
+ * Simulates a clean browser page reload in tests: resets ONLY in-memory caches/guards
+ * WITHOUT touching `localStorage` or `IndexedDB`.
+ */
+export function resetTimelineMemoryForReloadTests(uid = null) {
+  resetTimelineSyncGuards(uid);
+  if (uid) {
+    inMemoryPendingActivities.delete(uid);
+    inMemoryPendingPushIntents.delete(uid);
+    inMemoryPendingBackupMirrors.delete(uid);
+    inMemoryFailedBackupMirrors.delete(uid);
+    resetDurableQueueMemoryForTests();
+    return;
+  }
+  inMemoryPendingActivities.clear();
+  inMemoryPendingPushIntents.clear();
+  inMemoryPendingBackupMirrors.clear();
+  inMemoryFailedBackupMirrors.clear();
+  resetDurableQueueMemoryForTests();
 }
 
-function writePendingActivities(uid, pending) {
-  inMemoryPendingActivities.set(uid, pending);
-  return true;
+/**
+ * Explicit test/maintenance helper to purge persisted offline notification queues.
+ */
+export async function clearPendingTimelineQueues(uid = null) {
+  if (uid) {
+    inMemoryPendingActivities.delete(uid);
+    inMemoryPendingPushIntents.delete(uid);
+    inMemoryPendingBackupMirrors.delete(uid);
+    inMemoryFailedBackupMirrors.delete(uid);
+    await Promise.all([
+      persistQueueDurably(`${PENDING_ACTIVITIES_PREFIX}${uid}`, [], { idSelector: (it) => it?.id }),
+      persistQueueDurably(`${PENDING_PUSH_INTENTS_PREFIX}${uid}`, [], { idSelector: (it) => it?.activityId }),
+      persistQueueDurably(`${PENDING_BACKUP_MIRRORS_PREFIX}${uid}`, [], { idSelector: (it) => it?.backupId }),
+      persistQueueDurably(`${FAILED_BACKUP_MIRRORS_PREFIX}${uid}`, [], { idSelector: (it) => it?.backupId })
+    ]);
+    return;
+  }
+  const allUids = new Set([
+    ...inMemoryPendingActivities.keys(),
+    ...inMemoryPendingPushIntents.keys(),
+    ...inMemoryPendingBackupMirrors.keys(),
+    ...inMemoryFailedBackupMirrors.keys()
+  ]);
+  inMemoryPendingActivities.clear();
+  inMemoryPendingPushIntents.clear();
+  inMemoryPendingBackupMirrors.clear();
+  inMemoryFailedBackupMirrors.clear();
+  await Promise.all(
+    Array.from(allUids).flatMap((tenantKey) => [
+      persistQueueDurably(`${PENDING_ACTIVITIES_PREFIX}${tenantKey}`, [], { idSelector: (it) => it?.id }),
+      persistQueueDurably(`${PENDING_PUSH_INTENTS_PREFIX}${tenantKey}`, [], { idSelector: (it) => it?.activityId }),
+      persistQueueDurably(`${PENDING_BACKUP_MIRRORS_PREFIX}${tenantKey}`, [], { idSelector: (it) => it?.backupId }),
+      persistQueueDurably(`${FAILED_BACKUP_MIRRORS_PREFIX}${tenantKey}`, [], { idSelector: (it) => it?.backupId })
+    ])
+  );
+}
+
+function retainUndeletedMemoryItems(previousList, nextList, deletedIds, idSelector) {
+  if (!Array.isArray(deletedIds) || deletedIds.length === 0) return nextList;
+  const delSet = new Set(deletedIds.map((d) => String(d || '').trim()).filter(Boolean));
+  const retained = [];
+  for (const prevItem of Array.isArray(previousList) ? previousList : []) {
+    const id = String(idSelector(prevItem) || '').trim();
+    if (id && delSet.has(id) && !nextList.some((n) => String(idSelector(n) || '').trim() === id)) {
+      retained.push(prevItem);
+    }
+  }
+  return mergeQueueItemsById(nextList, retained, idSelector);
+}
+
+function readPendingBackupMirrors(uid) {
+  if (!uid) return [];
+  const key = `${PENDING_BACKUP_MIRRORS_PREFIX}${uid}`;
+  const localRes = readQueueLocalSync(key);
+  const mem = inMemoryPendingBackupMirrors.get(uid) || [];
+  if (Array.isArray(localRes.items)) {
+    const merged = mergeQueueItemsById(localRes.items, mem, (it) => it?.backupId);
+    inMemoryPendingBackupMirrors.set(uid, merged);
+    return merged;
+  }
+  return mem;
+}
+
+async function writePendingBackupMirrors(uid, mirrors, { deletedIds = [] } = {}) {
+  if (!uid) return { ok: false, error: 'MISSING_UID' };
+  const idSelector = (it) => it?.backupId;
+  const prev = inMemoryPendingBackupMirrors.get(uid) || [];
+  const list = Array.isArray(mirrors) ? mirrors.slice(-100) : [];
+  const res = await persistQueueDurably(`${PENDING_BACKUP_MIRRORS_PREFIX}${uid}`, list, {
+    idSelector,
+    deletedIds
+  });
+  if (res.ok) {
+    inMemoryPendingBackupMirrors.set(uid, list);
+  } else if (deletedIds.length > 0) {
+    inMemoryPendingBackupMirrors.set(uid, retainUndeletedMemoryItems(prev, list, deletedIds, idSelector));
+  } else {
+    inMemoryPendingBackupMirrors.set(uid, mergeQueueItemsById(list, prev, idSelector));
+  }
+  return res;
+}
+
+
+async function writeFailedBackupMirrors(uid, entries, { deletedIds = [] } = {}) {
+  if (!uid) return { ok: false, error: 'MISSING_UID' };
+  const idSelector = (it) => it?.backupId;
+  const prev = inMemoryFailedBackupMirrors.get(uid) || [];
+  const list = Array.isArray(entries) ? entries.slice(-200) : [];
+  const res = await persistQueueDurably(`${FAILED_BACKUP_MIRRORS_PREFIX}${uid}`, list, {
+    idSelector,
+    deletedIds
+  });
+  if (res.ok || deletedIds.length === 0) {
+    inMemoryFailedBackupMirrors.set(uid, res.ok ? list : mergeQueueItemsById(list, prev, idSelector));
+  } else {
+    inMemoryFailedBackupMirrors.set(uid, retainUndeletedMemoryItems(prev, list, deletedIds, idSelector));
+  }
+  return res;
+}
+
+async function scrubBackupNotificationIntents(uid, backupId) {
+  const targetBackupId = String(backupId || '').trim();
+  if (!uid || !targetBackupId) return { ok: true, scrubbedCount: 0 };
+  const existing = await hydrateDurableQueue(
+    `${PENDING_PUSH_INTENTS_PREFIX}${uid}`,
+    inMemoryPendingPushIntents.get(uid) || [],
+    (it) => it?.activityId
+  );
+  const deletedIds = [];
+  const remaining = existing.filter((intent) => {
+    const actType = String(intent?.activity?.type || '').toUpperCase();
+    const refId = String(intent?.meta?.backupId || intent?.activity?.meta?.backupId || '').trim();
+    const isMatch = (actType === 'BACKUP_CREATED' || actType === 'BACKUP_RESTORED') && refId === targetBackupId;
+    if (isMatch) {
+      if (intent?.activityId) deletedIds.push(String(intent.activityId));
+      return false;
+    }
+    return true;
+  });
+  if (deletedIds.length === 0) return { ok: true, scrubbedCount: 0 };
+  const writeRes = await writePendingPushIntents(uid, remaining, { deletedIds });
+  return { ...writeRes, scrubbedCount: deletedIds.length };
+}
+
+async function tagPendingActivitiesBackupFailed(uid, backupId, reason) {
+  const targetBackupId = String(backupId || '').trim();
+  if (!uid || !targetBackupId) return { ok: true, updatedCount: 0 };
+  const pending = await hydrateDurableQueue(
+    `${PENDING_ACTIVITIES_PREFIX}${uid}`,
+    inMemoryPendingActivities.get(uid) || [],
+    (it) => it?.id
+  );
+  let changed = 0;
+  const next = pending.map((act) => {
+    const actType = String(act?.type || '').toUpperCase();
+    const refId = String(act?.meta?.backupId || '').trim();
+    if ((actType === 'BACKUP_CREATED' || actType === 'BACKUP_RESTORED') && refId === targetBackupId) {
+      changed++;
+      return {
+        ...act,
+        meta: {
+          ...(act.meta || {}),
+          backupMirrorPermanentError: true,
+          backupMirrorErrorReason: String(reason || 'PERMANENT_REJECTED')
+        }
+      };
+    }
+    return act;
+  });
+  if (changed === 0) return { ok: true, updatedCount: 0 };
+  const writeRes = await writePendingActivities(uid, next);
+  return { ...writeRes, updatedCount: changed };
+}
+
+export async function markBackupMirrorPermanentlyFailed(uid, backupId, reason = 'PERMANENT_REJECTED') {
+  const cleanId = String(backupId || '').trim();
+  if (!uid || !cleanId) return { ok: false };
+  const existing = await hydrateDurableQueue(
+    `${FAILED_BACKUP_MIRRORS_PREFIX}${uid}`,
+    inMemoryFailedBackupMirrors.get(uid) || [],
+    (it) => it?.backupId
+  );
+  const filtered = existing.filter((it) => it && String(it.backupId) !== cleanId);
+  filtered.push({
+    backupId: cleanId,
+    reason: String(reason || 'PERMANENT_REJECTED'),
+    failedAt: new Date().toISOString()
+  });
+  const writeRes = await writeFailedBackupMirrors(uid, filtered);
+  await scrubBackupNotificationIntents(uid, cleanId);
+  await tagPendingActivitiesBackupFailed(uid, cleanId, reason);
+  return writeRes;
+}
+
+async function clearFailedBackupMirror(uid, backupId) {
+  const cleanId = String(backupId || '').trim();
+  if (!uid || !cleanId) return { ok: true };
+  const existing = await hydrateDurableQueue(
+    `${FAILED_BACKUP_MIRRORS_PREFIX}${uid}`,
+    inMemoryFailedBackupMirrors.get(uid) || [],
+    (it) => it?.backupId
+  );
+  const filtered = existing.filter((it) => it && String(it.backupId) !== cleanId);
+  if (filtered.length !== existing.length) {
+    return writeFailedBackupMirrors(uid, filtered, { deletedIds: [cleanId] });
+  }
+  return { ok: true };
+}
+
+export async function enqueuePendingBackupMirror(uid, mirrorPayload) {
+  if (!uid || uid === 'offline-tenant' || !mirrorPayload || !mirrorPayload.id) {
+    return { ok: false, error: 'INVALID_BACKUP_MIRROR' };
+  }
+  const backupId = String(mirrorPayload.id);
+  const existing = await hydrateDurableQueue(
+    `${PENDING_BACKUP_MIRRORS_PREFIX}${uid}`,
+    inMemoryPendingBackupMirrors.get(uid) || [],
+    (it) => it?.backupId
+  );
+  const filtered = existing.filter((it) => it && String(it.backupId) !== backupId);
+  filtered.push({
+    backupId,
+    payload: mirrorPayload,
+    createdAt: String(mirrorPayload.timestamp || new Date().toISOString())
+  });
+  return writePendingBackupMirrors(uid, filtered);
+}
+
+export async function removePendingBackupMirror(uid, backupId) {
+  if (!uid || !backupId) return { ok: true };
+  const targetId = String(backupId);
+  const existing = await hydrateDurableQueue(
+    `${PENDING_BACKUP_MIRRORS_PREFIX}${uid}`,
+    inMemoryPendingBackupMirrors.get(uid) || [],
+    (it) => it?.backupId
+  );
+  const filtered = existing.filter((it) => it && String(it.backupId) !== targetId);
+  if (filtered.length !== existing.length) {
+    return writePendingBackupMirrors(uid, filtered, { deletedIds: [targetId] });
+  }
+  return { ok: true };
+}
+
+function readPendingActivities(uid) {
+  if (!uid) return [];
+  const key = `${PENDING_ACTIVITIES_PREFIX}${uid}`;
+  const localRes = readQueueLocalSync(key);
+  const mem = inMemoryPendingActivities.get(uid) || [];
+  if (Array.isArray(localRes.items)) {
+    const merged = mergeQueueItemsById(localRes.items, mem, (it) => it?.id);
+    inMemoryPendingActivities.set(uid, merged);
+    return merged;
+  }
+  return mem;
+}
+
+async function writePendingActivities(uid, pending, { deletedIds = [] } = {}) {
+  if (!uid) return { ok: false, error: 'MISSING_UID' };
+  const idSelector = (it) => it?.id;
+  const prev = inMemoryPendingActivities.get(uid) || [];
+  const list = Array.isArray(pending) ? pending.slice(-300) : [];
+  const res = await persistQueueDurably(`${PENDING_ACTIVITIES_PREFIX}${uid}`, list, {
+    idSelector,
+    deletedIds
+  });
+  if (res.ok) {
+    inMemoryPendingActivities.set(uid, list);
+  } else if (deletedIds.length > 0) {
+    inMemoryPendingActivities.set(uid, retainUndeletedMemoryItems(prev, list, deletedIds, idSelector));
+  } else {
+    inMemoryPendingActivities.set(uid, mergeQueueItemsById(list, prev, idSelector));
+  }
+  return res;
+}
+
+function readPendingPushIntents(uid) {
+  if (!uid) return [];
+  const key = `${PENDING_PUSH_INTENTS_PREFIX}${uid}`;
+  const localRes = readQueueLocalSync(key);
+  const mem = inMemoryPendingPushIntents.get(uid) || [];
+  if (Array.isArray(localRes.items)) {
+    const merged = mergeQueueItemsById(localRes.items, mem, (it) => it?.activityId);
+    inMemoryPendingPushIntents.set(uid, merged);
+    return merged;
+  }
+  return mem;
+}
+
+async function writePendingPushIntents(uid, intents, { deletedIds = [] } = {}) {
+  if (!uid) return { ok: false, error: 'MISSING_UID' };
+  const idSelector = (it) => it?.activityId;
+  const prev = inMemoryPendingPushIntents.get(uid) || [];
+  const list = Array.isArray(intents) ? intents.slice(-300) : [];
+  const res = await persistQueueDurably(`${PENDING_PUSH_INTENTS_PREFIX}${uid}`, list, {
+    idSelector,
+    deletedIds
+  });
+  if (res.ok) {
+    inMemoryPendingPushIntents.set(uid, list);
+  } else if (deletedIds.length > 0) {
+    inMemoryPendingPushIntents.set(uid, retainUndeletedMemoryItems(prev, list, deletedIds, idSelector));
+  } else {
+    inMemoryPendingPushIntents.set(uid, mergeQueueItemsById(list, prev, idSelector));
+  }
+  return res;
+}
+
+async function enqueuePendingPushIntent(uid, activity, meta = {}) {
+  if (!uid || !activity || !activity.id) return { ok: false, error: 'INVALID_INTENT' };
+  const actSource = String(activity.source || '').toLowerCase();
+  if (actSource === 'crm-sync' || actSource === 'migration') return { ok: true, skipped: true };
+  const existing = readPendingPushIntents(uid);
+  const actId = String(activity.id);
+  const next = existing.filter((it) => it && String(it.activityId) !== actId);
+  next.push({
+    activityId: actId,
+    activity,
+    meta: meta && typeof meta === 'object' ? meta : {},
+    createdAt: String(activity.timestamp || new Date().toISOString())
+  });
+  const sliced = next.slice(-300);
+  inMemoryPendingPushIntents.set(uid, sliced);
+  const lsRes = writeQueueLocalSync(`${PENDING_PUSH_INTENTS_PREFIX}${uid}`, sliced);
+  if (lsRes.ok) {
+    recordLocalQueueMetaSync(`${PENDING_PUSH_INTENTS_PREFIX}${uid}`, sliced, (it) => it?.activityId);
+    if (S.pendingQueueStorageError) S.pendingQueueStorageError = null;
+    return { ok: true, backend: 'localStorage' };
+  }
+  return writePendingPushIntents(uid, sliced);
+}
+
+function enqueuePendingPushIntentFast(uid, activity, meta = {}) {
+  if (!uid || !activity || !activity.id) return null;
+  const actSource = String(activity.source || '').toLowerCase();
+  if (actSource === 'crm-sync' || actSource === 'migration') return null;
+  const existing = readPendingPushIntents(uid);
+  const actId = String(activity.id);
+  const next = existing.filter((it) => it && String(it.activityId) !== actId);
+  next.push({
+    activityId: actId,
+    activity,
+    meta: meta && typeof meta === 'object' ? meta : {},
+    createdAt: String(activity.timestamp || new Date().toISOString())
+  });
+  const sliced = next.slice(-300);
+  inMemoryPendingPushIntents.set(uid, sliced);
+  const lsRes = writeQueueLocalSync(`${PENDING_PUSH_INTENTS_PREFIX}${uid}`, sliced);
+  if (lsRes.ok) {
+    recordLocalQueueMetaSync(`${PENDING_PUSH_INTENTS_PREFIX}${uid}`, sliced, (it) => it?.activityId);
+    if (S.pendingQueueStorageError) S.pendingQueueStorageError = null;
+    return null;
+  }
+  return writePendingPushIntents(uid, sliced);
+}
+
+export async function removePendingPushIntent(uid, activityId) {
+  if (!uid || !activityId) return { ok: true };
+  const actId = String(activityId);
+  const existing = await hydrateDurableQueue(
+    `${PENDING_PUSH_INTENTS_PREFIX}${uid}`,
+    inMemoryPendingPushIntents.get(uid) || [],
+    (it) => it?.activityId
+  );
+  const filtered = existing.filter((it) => it && String(it.activityId) !== actId);
+  if (filtered.length !== existing.length) {
+    return writePendingPushIntents(uid, filtered, { deletedIds: [actId] });
+  }
+  return { ok: true };
 }
 
 function mergeActivities(...lists) {
@@ -69,7 +463,8 @@ async function migrateLocalActivities(uid) {
       batch.forEach(activity => {
         if (!queued.has(String(activity.id)) && !pendingIds.has(String(activity.id))) pending.push(activity);
       });
-      if (!writePendingActivities(uid, pending) || !(await syncPendingActivities(uid))) {
+      const writeRes = await writePendingActivities(uid, pending);
+      if (!writeRes.ok || !(await syncPendingActivities(uid))) {
         S.timelineCloudStatus = 'pending';
         return;
       }
@@ -82,39 +477,255 @@ async function migrateLocalActivities(uid) {
   }
 }
 
+export async function syncPendingBackupMirrors(
+  uid = (auth && auth.currentUser && auth.currentUser.uid) || currentUser?.tenantId || currentUser?.uid || getActiveTenantId(),
+  { saveTenantBackupFn = saveTenantBackup } = {}
+) {
+  if (!uid || uid === 'offline-tenant') return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  if (S.quotaExceeded || (typeof globalThis !== 'undefined' && globalThis.__progilicFirestoreQuotaExceeded)) {
+    return false;
+  }
+  if (typeof saveTenantBackupFn !== 'function') return false;
+  if (backupMirrorSyncPromise) return backupMirrorSyncPromise;
+
+  backupMirrorSyncPromise = (async () => {
+    const mirrors = await hydrateDurableQueue(
+      `${PENDING_BACKUP_MIRRORS_PREFIX}${uid}`,
+      inMemoryPendingBackupMirrors.get(uid) || [],
+      (it) => it?.backupId
+    );
+    if (mirrors.length === 0) return true;
+
+    let remaining = [...mirrors];
+    for (const item of mirrors) {
+      const backupId = String(item?.backupId || item?.payload?.id || '').trim();
+      if (!backupId || !item?.payload) {
+        remaining = remaining.filter((it) => it !== item);
+        await writePendingBackupMirrors(uid, remaining);
+        continue;
+      }
+      try {
+        await saveTenantBackupFn(uid, item.payload);
+        const nextRemaining = remaining.filter((it) => String(it?.backupId) !== backupId);
+        const writeRes = await writePendingBackupMirrors(uid, nextRemaining, { deletedIds: [backupId] });
+        if (writeRes.ok) {
+          remaining = nextRemaining;
+        }
+        await clearFailedBackupMirror(uid, backupId);
+      } catch (err) {
+        if (isPermanentBackupMirrorError(err)) {
+          console.warn('[Backup] Permanent cloud mirror failure during retry; retaining local backup only and blocking notification:', backupId, err);
+          await markBackupMirrorPermanentlyFailed(uid, backupId, err?.code || err?.message || 'PERMANENT_REJECTED');
+          const nextRemaining = remaining.filter((it) => String(it?.backupId) !== backupId);
+          const writeRes = await writePendingBackupMirrors(uid, nextRemaining, { deletedIds: [backupId] });
+          if (writeRes.ok) {
+            remaining = nextRemaining;
+          }
+          try {
+            showToast('بقيت النسخة الاحتياطية محلية فقط ولم تُرفع إلى السحابة بسبب رفض الحفظ؛ لن يتم إرسال إشعار لها.', 'error', 7000);
+          } catch {}
+        } else {
+          console.warn('[Backup] Pending cloud mirror replay notice (kept queued for retry):', err);
+        }
+      }
+    }
+
+    return remaining.length === 0;
+  })().finally(() => {
+    backupMirrorSyncPromise = null;
+  });
+
+  return backupMirrorSyncPromise;
+}
+
+export async function syncPendingNotificationIntents(
+  uid = (auth && auth.currentUser && auth.currentUser.uid) || currentUser?.tenantId || currentUser?.uid || getActiveTenantId()
+) {
+  if (!uid || uid === 'offline-tenant') return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  if (S.quotaExceeded || (typeof globalThis !== 'undefined' && globalThis.__progilicFirestoreQuotaExceeded)) {
+    return false;
+  }
+  if (!auth?.currentUser || !getStaffSessionToken()) {
+    return false;
+  }
+  if (intentSyncPromise) return intentSyncPromise;
+
+  intentSyncPromise = (async () => {
+    const [intents, pendingActivities, pendingMirrors, failedMirrors] = await Promise.all([
+      hydrateDurableQueue(
+        `${PENDING_PUSH_INTENTS_PREFIX}${uid}`,
+        inMemoryPendingPushIntents.get(uid) || [],
+        (it) => it?.activityId
+      ),
+      hydrateDurableQueue(
+        `${PENDING_ACTIVITIES_PREFIX}${uid}`,
+        inMemoryPendingActivities.get(uid) || [],
+        (it) => it?.id
+      ),
+      hydrateDurableQueue(
+        `${PENDING_BACKUP_MIRRORS_PREFIX}${uid}`,
+        inMemoryPendingBackupMirrors.get(uid) || [],
+        (it) => it?.backupId
+      ),
+      hydrateDurableQueue(
+        `${FAILED_BACKUP_MIRRORS_PREFIX}${uid}`,
+        inMemoryFailedBackupMirrors.get(uid) || [],
+        (it) => it?.backupId
+      )
+    ]);
+    if (intents.length === 0) return true;
+
+    const pendingActivityIds = new Set(pendingActivities.map((a) => String(a?.id || '')));
+    const pendingBackupIds = new Set(pendingMirrors.map((b) => String(b?.backupId || '')));
+    const failedBackupIds = new Set(failedMirrors.map((b) => String(b?.backupId || '')));
+    let remaining = [...intents];
+
+    for (const intent of intents) {
+      if (!intent || !intent.activityId || !intent.activity) {
+        remaining = remaining.filter((it) => it !== intent);
+        await writePendingPushIntents(uid, remaining);
+        continue;
+      }
+      const actId = String(intent.activityId);
+      const actSource = String(intent.activity.source || '').toLowerCase();
+      if (actSource === 'crm-sync' || actSource === 'migration') {
+        const nextRemaining = remaining.filter((it) => String(it?.activityId) !== actId);
+        const writeRes = await writePendingPushIntents(uid, nextRemaining, { deletedIds: [actId] });
+        if (writeRes.ok) remaining = nextRemaining;
+        continue;
+      }
+
+      // Block / scrub any backup notification intent whose mirror failed permanently
+      const actType = String(intent.activity.type || '').toUpperCase();
+      const backupId = String(intent.meta?.backupId || intent.activity.meta?.backupId || '').trim();
+      const isBackupEvent = actType === 'BACKUP_CREATED' || actType === 'BACKUP_RESTORED';
+      const isBackupRejected = Boolean(
+        isBackupEvent && (
+          intent.activity.meta?.backupMirrorPermanentError ||
+          intent.meta?.backupMirrorPermanentError ||
+          (backupId && failedBackupIds.has(backupId))
+        )
+      );
+      if (isBackupRejected) {
+        const nextRemaining = remaining.filter((it) => String(it?.activityId) !== actId);
+        const writeRes = await writePendingPushIntents(uid, nextRemaining, { deletedIds: [actId] });
+        if (writeRes.ok) remaining = nextRemaining;
+        continue;
+      }
+
+      // Strict ordering invariant: activity AND any referenced backup doc must exist in Firestore before push dispatch
+      if (pendingActivityIds.has(actId)) {
+        continue;
+      }
+      if (isBackupEvent && backupId && pendingBackupIds.has(backupId)) {
+        continue;
+      }
+
+      try {
+        const res = await dispatchNotificationFromActivity(intent.activity, {
+          ...(intent.meta || intent.activity.meta || {}),
+          detailed: true
+        });
+        if (res && (res.ok || res.permanentFailure)) {
+          const nextRemaining = remaining.filter((it) => String(it?.activityId) !== actId);
+          const writeRes = await writePendingPushIntents(uid, nextRemaining, { deletedIds: [actId] });
+          if (writeRes.ok) {
+            remaining = nextRemaining;
+          }
+        }
+      } catch (err) {
+        console.warn('[Push] Pending notification intent replay notice:', err);
+      }
+    }
+
+    return remaining.length === 0;
+  })().finally(() => {
+    intentSyncPromise = null;
+  });
+
+  return intentSyncPromise;
+}
+
 export async function syncPendingActivities(uid = (auth && auth.currentUser && auth.currentUser.uid) || currentUser?.tenantId || currentUser?.uid || getActiveTenantId()) {
-  if (!uid) return false;
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+  if (!uid || uid === 'offline-tenant') return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     S.timelineCloudStatus = 'pending';
     return false;
   }
   if (activitySyncPromise) return activitySyncPromise;
 
   activitySyncPromise = (async () => {
-    const pending = readPendingActivities(uid);
-    let remaining = pending;
+    // Always flush pending backup mirrors BEFORE uploading BACKUP_CREATED / BACKUP_RESTORED activities
+    await syncPendingBackupMirrors(uid).catch(() => false);
+    const [pendingMirrors, failedMirrors, pending] = await Promise.all([
+      hydrateDurableQueue(
+        `${PENDING_BACKUP_MIRRORS_PREFIX}${uid}`,
+        inMemoryPendingBackupMirrors.get(uid) || [],
+        (it) => it?.backupId
+      ),
+      hydrateDurableQueue(
+        `${FAILED_BACKUP_MIRRORS_PREFIX}${uid}`,
+        inMemoryFailedBackupMirrors.get(uid) || [],
+        (it) => it?.backupId
+      ),
+      hydrateDurableQueue(
+        `${PENDING_ACTIVITIES_PREFIX}${uid}`,
+        inMemoryPendingActivities.get(uid) || [],
+        (it) => it?.id
+      )
+    ]);
+    const pendingBackupIds = new Set(pendingMirrors.map((b) => String(b?.backupId || '')));
+    const failedBackupIds = new Set(failedMirrors.map((b) => String(b?.backupId || '')));
+
+    let remaining = [...pending];
+    let storageWriteFailed = false;
     for (const activity of pending) {
+      const actId = String(activity?.id || '');
+      const actType = String(activity?.type || '').toUpperCase();
+      const refBackupId = String(activity?.meta?.backupId || '').trim();
+      const isBackupEvent = actType === 'BACKUP_CREATED' || actType === 'BACKUP_RESTORED';
+
+      if (isBackupEvent && refBackupId && pendingBackupIds.has(refBackupId)) {
+        continue;
+      }
+
+      const isRejectedBackup = Boolean(
+        activity?.meta?.backupMirrorPermanentError ||
+        (isBackupEvent && refBackupId && failedBackupIds.has(refBackupId))
+      );
+
       try {
         const savedId = await saveTenantActivity(uid, activity);
-        if (savedId) remaining = remaining.filter(item => String(item.id) !== String(activity.id));
+        if (savedId) {
+          const nextRemaining = remaining.filter(item => String(item.id) !== actId);
+          const writeRes = await writePendingActivities(uid, nextRemaining, { deletedIds: [actId] });
+          if (writeRes.ok) {
+            remaining = nextRemaining;
+          } else {
+            storageWriteFailed = true;
+          }
+          const actSource = String(activity.source || '').toLowerCase();
+          if (isRejectedBackup) {
+            if (refBackupId) await scrubBackupNotificationIntents(uid, refBackupId);
+            await removePendingPushIntent(uid, actId);
+          } else if (actSource !== 'crm-sync' && actSource !== 'migration') {
+            await enqueuePendingPushIntent(uid, activity, activity.meta || {});
+          }
+        }
       } catch (error) {
         console.error('[Timeline] Failed to sync activity to the tenant audit log:', error);
       }
-      writePendingActivities(uid, remaining);
     }
-    S.timelineCloudStatus = remaining.length ? 'pending' : 'synced';
+    S.timelineCloudStatus = remaining.length ? (storageWriteFailed ? 'storage-failed' : 'pending') : 'synced';
+    await syncPendingNotificationIntents(uid).catch(() => false);
     return remaining.length === 0;
   })().finally(() => {
     activitySyncPromise = null;
   });
 
   return activitySyncPromise;
-}
-
-if (typeof window !== 'undefined') {
-  window.addEventListener('online', () => {
-    syncPendingActivities().catch(error => console.error('[Timeline] Online sync failed:', error));
-  });
 }
 
 export const ActivityType = {
@@ -279,20 +890,24 @@ export function getActivityVisuals(type) {
 export async function logActivity(clientId, type, title, description, source = 'local', meta = {}) {
   const tenantId = (auth && auth.currentUser && auth.currentUser.uid) || (currentUser && currentUser.tenantId) || (currentUser && !currentUser.isEmployee ? currentUser.uid : null) || getActiveTenantId() || 'offline-tenant';
 
-  // Determine user identity
-  const activeStaff = currentStaffUser;
-  let userName = 'المسؤول العام';
-  let userRole = 'الإدارة العامة (Gérant)';
-  let userId = 'gerant';
+  // Determine user identity reliably without ever assuming GERANT when staff identity is missing
+  const activeStaff = currentStaffUser || S.currentStaffUser || null;
+  let userName = 'مستخدم النظام';
+  let userRole = 'غير محدد';
+  let userId = 'unknown_actor';
 
-  if (activeStaff) {
-    userName = activeStaff.name || activeStaff.fullName || 'موظف';
-    userRole = activeStaff.department || activeStaff.position || (activeStaff.role === 'GERANT' ? 'المسؤول العام (Gérant)' : 'فريق العمل');
-    userId = activeStaff.id || 'staff';
-  } else if (currentUser) {
-    userName = currentUser.displayName || (currentUser.email ? currentUser.email.split('@')[0] : 'المسؤول العام');
-    userRole = currentUser.isEmployee ? (currentUser.department || currentUser.position || 'فريق العمل') : 'المسؤول العام (Gérant)';
-    userId = currentUser.employeeId || currentUser.id || (currentUser.isEmployee ? 'staff' : 'gerant');
+  if (activeStaff && typeof activeStaff === 'object') {
+    const isStaffGerant = String(activeStaff.role || '').toUpperCase() === 'GERANT' ||
+      activeStaff.id === 'gerant' ||
+      activeStaff.id === 'gerant-1';
+    userName = activeStaff.name || activeStaff.fullName || activeStaff.username || 'موظف';
+    userRole = activeStaff.department || activeStaff.position || (isStaffGerant ? 'المسؤول العام (Gérant)' : 'فريق العمل');
+    userId = String(activeStaff.id || '').trim() || (isStaffGerant ? 'gerant' : 'unknown_actor');
+  } else if (currentUser && typeof currentUser === 'object') {
+    const explicitStaffId = String(currentUser.employeeId || currentUser.staffId || currentUser.id || '').trim();
+    userName = currentUser.displayName || (currentUser.email ? currentUser.email.split('@')[0] : 'مستخدم النظام');
+    userRole = currentUser.isEmployee ? (currentUser.department || currentUser.position || 'فريق العمل') : 'حساب المؤسسة';
+    userId = explicitStaffId || (currentUser.uid ? `uid:${String(currentUser.uid)}` : 'unknown_actor');
   }
 
   // Determine target client name if linked
@@ -335,31 +950,122 @@ export async function logActivity(clientId, type, title, description, source = '
     S.clientActivities = [activity, ...S.clientActivities.filter(a => String(a.id) !== String(actId))];
   }
 
-  // 2. Direct Online Cloud Persistence to Cloud Firestore
+  // 2. Persist durable push notification intent BEFORE async cloud dispatch (for live CRM actions),
+  //    EXCEPT when backup mirror permanently failed or notifications are suppressed for this entry.
   let savedId = activity.id;
+  const refBackupId = String(meta?.backupId || '').trim();
+  const isBackupEvent = type === ActivityType.BACKUP_CREATED || type === ActivityType.BACKUP_RESTORED;
+  let hasBackupPermanentFail = Boolean(meta?.backupMirrorPermanentError);
+  let hasPendingBackupMirrorHydrated = false;
+  if (isBackupEvent && refBackupId && tenantId && tenantId !== 'offline-tenant') {
+    const [failedMirrorsList, pendingMirrorsList] = await Promise.all([
+      hydrateDurableQueue(
+        `${FAILED_BACKUP_MIRRORS_PREFIX}${tenantId}`,
+        inMemoryFailedBackupMirrors.get(tenantId) || [],
+        (it) => it?.backupId
+      ),
+      hydrateDurableQueue(
+        `${PENDING_BACKUP_MIRRORS_PREFIX}${tenantId}`,
+        inMemoryPendingBackupMirrors.get(tenantId) || [],
+        (it) => it?.backupId
+      )
+    ]);
+    if (failedMirrorsList.some((b) => String(b?.backupId) === refBackupId)) {
+      hasBackupPermanentFail = true;
+    }
+    hasPendingBackupMirrorHydrated = pendingMirrorsList.some((b) => b && String(b.backupId) === refBackupId);
+  }
+  const isNotificationEligible =
+    Boolean(tenantId) &&
+    tenantId !== 'offline-tenant' &&
+    source !== 'crm-sync' &&
+    source !== 'migration' &&
+    !hasBackupPermanentFail &&
+    !meta?.skipPushNotification;
+
+  let intentPersistFailed = false;
+  if (isNotificationEligible) {
+    const fallbackPromise = enqueuePendingPushIntentFast(tenantId, activity, meta || {});
+    if (fallbackPromise) {
+      const intentRes = await fallbackPromise;
+      if (!intentRes?.ok) {
+        intentPersistFailed = true;
+      }
+    }
+  }
+
+  // 3. Direct Online Cloud Persistence to Cloud Firestore (with durable offline fallback)
   if (tenantId && tenantId !== 'offline-tenant') {
-    try {
-      const saved = await saveTenantActivity(tenantId, activity);
-      if (saved) {
-        S.timelineCloudStatus = 'synced';
-        savedId = saved;
-      } else {
+    const isBrowserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    const hasPendingMirror = Boolean(
+      isBackupEvent &&
+      refBackupId &&
+      (hasPendingBackupMirrorHydrated || readPendingBackupMirrors(tenantId).some((b) => b && String(b.backupId) === refBackupId))
+    );
+
+    if (isBrowserOffline || hasPendingMirror) {
+      S.timelineCloudStatus = 'pending';
+    } else {
+      try {
+        const saved = await saveTenantActivity(tenantId, activity);
+        if (saved) {
+          S.timelineCloudStatus = 'synced';
+          savedId = saved;
+          const memOrLs = readPendingActivities(tenantId);
+          if (memOrLs.some((a) => a && String(a.id) === String(activity.id))) {
+            const currentPending = await hydrateDurableQueue(
+              `${PENDING_ACTIVITIES_PREFIX}${tenantId}`,
+              inMemoryPendingActivities.get(tenantId) || [],
+              (it) => it?.id
+            );
+            const remainingPending = currentPending.filter(
+              (a) => a && String(a.id) !== String(activity.id)
+            );
+            await writePendingActivities(tenantId, remainingPending, { deletedIds: [String(activity.id)] });
+          }
+        } else {
+          S.timelineCloudStatus = 'pending';
+        }
+      } catch (err) {
+        console.error("[Timeline] Direct online cloud write notice:", err);
         S.timelineCloudStatus = 'pending';
       }
-    } catch (err) {
-      console.error("[Timeline] Direct online cloud write notice:", err);
-      S.timelineCloudStatus = 'pending';
+    }
+
+    if (S.timelineCloudStatus === 'pending') {
+      const pending = await hydrateDurableQueue(
+        `${PENDING_ACTIVITIES_PREFIX}${tenantId}`,
+        inMemoryPendingActivities.get(tenantId) || [],
+        (it) => it?.id
+      );
+      if (!pending.some((a) => a && String(a.id) === String(activity.id))) {
+        const actWriteRes = await writePendingActivities(tenantId, [...pending, activity]);
+        if (!actWriteRes?.ok || intentPersistFailed) {
+          S.timelineCloudStatus = 'storage-failed';
+          await removePendingPushIntent(tenantId, activity.id).catch(() => {});
+        }
+      } else if (intentPersistFailed) {
+        S.timelineCloudStatus = 'storage-failed';
+      }
     }
   } else {
     S.timelineCloudStatus = 'local-only';
   }
 
-  // Maintain in-memory store for unit test suites
-  // 3. Dispatch permission-scoped In-App & OS Web Push notification for real mutations
-  if (tenantId && tenantId !== 'offline-tenant' && source !== 'crm-sync' && source !== 'migration') {
-    dispatchNotificationFromActivity(activity, meta).catch(err =>
-      console.warn('[Push] Activity notification dispatch notice:', err)
-    );
+  // 4. Dispatch permission-scoped In-App & OS Web Push notification ONLY after activity exists in Firestore,
+  // and clear the persisted push intent ONLY on confirmed dispatch or permanent 4xx rejection.
+  if (isNotificationEligible && S.timelineCloudStatus === 'synced') {
+    try {
+      const dispatchRes = await dispatchNotificationFromActivity(activity, {
+        ...(meta || {}),
+        detailed: true
+      });
+      if (dispatchRes && (dispatchRes.ok || dispatchRes.permanentFailure)) {
+        await removePendingPushIntent(tenantId, activity.id);
+      }
+    } catch (err) {
+      console.warn('[Push] Activity notification dispatch notice:', err);
+    }
   }
 
   console.log(`[Timeline] Logged event #${savedId} [${type}] by ${userName} (${userId}) under tenant ${tenantId}`);

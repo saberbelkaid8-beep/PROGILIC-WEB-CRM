@@ -28,7 +28,7 @@ import {
   saveClientSubItemTransaction, 
   deleteClientSubItemTransaction 
 } from '../../firebase/service.js';
-import { unbindDeviceOnStaffLogout } from '../notificationService.js';
+import { unbindDeviceOnStaffLogout, clearStaffNotificationRuntimeState } from '../notificationService.js';
 
 
 
@@ -211,6 +211,7 @@ export async function logout(force = false) {
   const confirmed = force ? true : await showConfirm("هل أنت متأكد من رغبتك في تسجيل الخروج؟", "تسجيل الخروج");
   if (confirmed) {
     await unbindDeviceOnStaffLogout().catch(() => {});
+    clearStaffNotificationRuntimeState();
     stopRealtimeSync();
     stopClientDetailSync();
     resetTenantSessionState();

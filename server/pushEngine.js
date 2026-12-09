@@ -2,51 +2,49 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as webpush from 'web-push';
-import {
-  evaluateStaffNotificationEligibility,
-  redactSensitiveNotificationText
-} from '../src/business/notificationPolicy.js';
+import { cleanEnvSecret, normalizeVapidSubject } from './webpushEdge.js';
+import { createFirestoreRestClient } from './firestoreRest.js';
+import { handlePushApiRequest, runOutboxRecoveryForTenant } from './pushCore.js';
 
 const firebaseAppletConfig = JSON.parse(
   fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8')
 );
 
 const FIREBASE_PROJECT_ID = firebaseAppletConfig.projectId || 'gen-lang-client-0400245577';
+const FIRESTORE_DATABASE_ID = firebaseAppletConfig.firestoreDatabaseId || 'ai-studio-a76fe77b-fa2a-40a8-80e2-11da4bb068c7';
 const GOOGLE_CERTS_URL = 'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
-
-// Server-side in-memory stores scoped strictly by verified Firebase tenant UID
-const tenantStore = new Map(); // tenantId -> { staffPolicies: Map<staffId, staffObj>, devices: Map<deviceId, deviceObj> }
-const idempotencyCache = new Map(); // `${tenantId}:${key}` -> expiresAtMs
 
 let cachedCerts = null;
 let cachedCertsExpiresAt = 0;
+let runtimeDevVapidKeys = null;
+let loggedDevVapidNotice = false;
+const activeTenantContexts = new Map();
 
-let runtimeVapidKeys = null;
-
-function cleanEnvSecret(raw, keyName) {
-  let v = String(raw || '').replace(/[\r\n]+/g, '').trim();
-  if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-    v = v.slice(1, -1).trim();
+function trackActiveTenantToken(uid, idToken, expSec = 0) {
+  if (!uid || !idToken) return;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expiresAtMs = (expSec > nowSec ? expSec : nowSec + 3300) * 1000;
+  activeTenantContexts.set(String(uid), {
+    uid: String(uid),
+    idToken: String(idToken),
+    expiresAtMs,
+    lastSeenAtMs: Date.now()
+  });
+  if (activeTenantContexts.size > 100) {
+    const oldest = activeTenantContexts.keys().next().value;
+    if (oldest !== undefined) activeTenantContexts.delete(oldest);
   }
-  if (keyName) {
-    const prefixRe = new RegExp(`^${keyName}\\s*=\\s*`, 'i');
-    v = v.replace(prefixRe, '').trim();
-  }
-  if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-    v = v.slice(1, -1).trim();
-  }
-  return v.trim();
 }
 
-function normalizeVapidSubject(raw) {
-  let sub = cleanEnvSecret(raw, 'VAPID_SUBJECT');
-  sub = sub.replace(/^(mailto:)\s+/i, '$1').trim();
-  if (!sub) return 'mailto:progilicservice@gmail.com';
-  if (!sub.startsWith('mailto:') && !sub.startsWith('https://')) {
-    if (sub.includes('@')) return `mailto:${sub}`;
-    return 'mailto:progilicservice@gmail.com';
+function decodeJwtExpSecSafe(token) {
+  try {
+    const parts = String(token || '').split('.');
+    if (parts.length !== 3) return 0;
+    const payload = JSON.parse(base64UrlToBuffer(parts[1]).toString('utf8'));
+    return Number(payload?.exp || 0);
+  } catch {
+    return 0;
   }
-  return sub;
 }
 
 function readLocalDotEnvMap() {
@@ -68,60 +66,57 @@ function readLocalDotEnvMap() {
   return envMap;
 }
 
-function getVapidConfig() {
-  const localEnv = readLocalDotEnvMap();
-  const candidates = [
-    {
-      pub: cleanEnvSecret(process.env.VAPID_PUBLIC_KEY, 'VAPID_PUBLIC_KEY'),
-      priv: cleanEnvSecret(process.env.VAPID_PRIVATE_KEY, 'VAPID_PRIVATE_KEY'),
-      sub: normalizeVapidSubject(process.env.VAPID_SUBJECT || localEnv.VAPID_SUBJECT || 'mailto:progilicservice@gmail.com'),
-      source: 'process.env'
-    },
-    {
-      pub: localEnv.VAPID_PUBLIC_KEY || '',
-      priv: localEnv.VAPID_PRIVATE_KEY || '',
-      sub: normalizeVapidSubject(localEnv.VAPID_SUBJECT || 'mailto:progilicservice@gmail.com'),
-      source: '.env'
-    }
-  ];
+function getEffectiveSecrets(options = {}) {
+  const localEnv = options.ignoreDotEnv ? {} : readLocalDotEnvMap();
+  const isProd = process.env.NODE_ENV === 'production';
 
-  for (const cand of candidates) {
-    if (cand.pub && cand.priv) {
-      try {
-        webpush.setVapidDetails(cand.sub, cand.pub, cand.priv);
-        return {
-          publicKey: cand.pub,
-          privateKey: cand.priv,
-          subject: cand.sub,
-          configuredFromEnv: true
-        };
-      } catch (err) {
-        console.warn(`[PushEngine] Invalid VAPID config from ${cand.source}:`, err?.message || err);
-      }
-    }
-  }
+  const pub = cleanEnvSecret(process.env.VAPID_PUBLIC_KEY || localEnv.VAPID_PUBLIC_KEY || '', 'VAPID_PUBLIC_KEY');
+  const priv = cleanEnvSecret(process.env.VAPID_PRIVATE_KEY || localEnv.VAPID_PRIVATE_KEY || '', 'VAPID_PRIVATE_KEY');
+  const sub = normalizeVapidSubject(process.env.VAPID_SUBJECT || localEnv.VAPID_SUBJECT || 'mailto:progilicservice@gmail.com');
+  const sessionSecret = cleanEnvSecret(process.env.STAFF_SESSION_SECRET || localEnv.STAFF_SESSION_SECRET || '', 'STAFF_SESSION_SECRET');
+  const cronSecret = cleanEnvSecret(process.env.CRON_SECRET || localEnv.CRON_SECRET || '', 'CRON_SECRET');
 
-  if (!runtimeVapidKeys) {
-    runtimeVapidKeys = webpush.generateVAPIDKeys();
-  }
-
-  return {
-    publicKey: runtimeVapidKeys.publicKey,
-    privateKey: runtimeVapidKeys.privateKey,
-    subject: normalizeVapidSubject(process.env.VAPID_SUBJECT || localEnv.VAPID_SUBJECT),
-    configuredFromEnv: false
-  };
+  return { isProd, pub, priv, sub, sessionSecret, cronSecret };
 }
 
-function getOrCreateTenantBucket(tenantId) {
-  const key = String(tenantId || '').trim();
-  if (!tenantStore.has(key)) {
-    tenantStore.set(key, {
-      staffPolicies: new Map(),
-      devices: new Map()
-    });
+function getVapidConfig(options = {}) {
+  const { isProd, pub, priv, sub } = getEffectiveSecrets(options);
+
+  if (pub && priv) {
+    try {
+      webpush.setVapidDetails(sub, pub, priv);
+      return {
+        publicKey: pub,
+        privateKey: priv,
+        subject: sub,
+        configuredFromEnv: true
+      };
+    } catch (err) {
+      console.warn('[PushEngine] Invalid VAPID config from environment:', err?.message || err);
+      if (isProd) return null;
+    }
   }
-  return tenantStore.get(key);
+
+  // Fail closed in production so subscriptions are never minted against ephemeral keys
+  if (isProd) {
+    return null;
+  }
+
+  if (!runtimeDevVapidKeys) {
+    runtimeDevVapidKeys = webpush.generateVAPIDKeys();
+  }
+  if (!loggedDevVapidNotice) {
+    loggedDevVapidNotice = true;
+    console.warn('[PushEngine] Development mode: VAPID env keys missing; using ephemeral dev keys.');
+  }
+
+  webpush.setVapidDetails(sub, runtimeDevVapidKeys.publicKey, runtimeDevVapidKeys.privateKey);
+  return {
+    publicKey: runtimeDevVapidKeys.publicKey,
+    privateKey: runtimeDevVapidKeys.privateKey,
+    subject: sub,
+    configuredFromEnv: false
+  };
 }
 
 function base64UrlToBuffer(str) {
@@ -151,7 +146,6 @@ async function fetchGooglePublicCerts() {
 
 /**
  * Cryptographically verifies a Firebase Auth ID Token (RS256) against Google's X.509 certificates.
- * Requires ZERO GCP IAM permissions (works on Spark/Starter Tier and Cloud Run/Node).
  */
 export async function verifyFirebaseIdToken(idToken) {
   if (!idToken || typeof idToken !== 'string') {
@@ -190,7 +184,6 @@ export async function verifyFirebaseIdToken(idToken) {
   const certs = await fetchGooglePublicCerts();
   const certPem = certs[header.kid];
   if (!certPem) {
-    // Force refresh certificates once in case of key rotation
     cachedCertsExpiresAt = 0;
     const freshCerts = await fetchGooglePublicCerts();
     if (!freshCerts[header.kid]) {
@@ -219,64 +212,17 @@ function verifySignatureAndReturn(encodedHeader, encodedPayload, encodedSig, cer
   };
 }
 
-function isValidPushSubscription(sub) {
-  if (!sub || typeof sub !== 'object') return false;
-  if (typeof sub.endpoint !== 'string' || sub.endpoint.length > 1000) return false;
-  try {
-    const parsed = new URL(sub.endpoint);
-    if (parsed.protocol !== 'https:') return false;
-  } catch (_) {
-    return false;
-  }
-  if (!sub.keys || typeof sub.keys.p256dh !== 'string' || typeof sub.keys.auth !== 'string') {
-    return false;
-  }
-  return true;
-}
-
-function upsertTenantPolicies(tenantId, staffList) {
-  if (!Array.isArray(staffList)) return 0;
-  const bucket = getOrCreateTenantBucket(tenantId);
-  const seenIds = new Set();
-
-  for (const s of staffList) {
-    if (!s || !s.id) continue;
-    const sid = String(s.id).slice(0, 128);
-    seenIds.add(sid);
-    bucket.staffPolicies.set(sid, {
-      id: sid,
-      name: String(s.name || s.fullName || '').slice(0, 100),
-      role: String(s.role || 'employee').slice(0, 50),
-      department: String(s.department || '').slice(0, 60),
-      status: String(s.status || 'نشط').slice(0, 30),
-      permissions: s.permissions && typeof s.permissions === 'object' ? { ...s.permissions } : {},
-      updatedAt: String(s.updatedAt || new Date().toISOString())
-    });
-  }
-
-  // Prune staff members removed from tenant
-  for (const existingId of Array.from(bucket.staffPolicies.keys())) {
-    if (!seenIds.has(existingId)) {
-      bucket.staffPolicies.delete(existingId);
-    }
-  }
-  return bucket.staffPolicies.size;
-}
-
-function cleanupExpiredDedupKeys() {
-  const now = Date.now();
-  for (const [k, exp] of idempotencyCache.entries()) {
-    if (exp <= now) idempotencyCache.delete(k);
-  }
-}
-
-function sendJson(res, statusCode, data) {
+function sendJson(res, statusCode, data, extraHeaders = {}) {
   res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  for (const [k, v] of Object.entries(extraHeaders || {})) {
+    res.setHeader(k, v);
+  }
   res.end(JSON.stringify(data));
 }
 
-function readJsonBody(req, maxBytes = 512 * 1024) {
+function readJsonBody(req, maxBytes = 256 * 1024) {
   if (req.body && typeof req.body === 'object') {
     return Promise.resolve(req.body);
   }
@@ -286,7 +232,9 @@ function readJsonBody(req, maxBytes = 512 * 1024) {
     req.on('data', (chunk) => {
       size += chunk.length;
       if (size > maxBytes) {
-        reject(new Error('Payload too large'));
+        const err = new Error('Payload too large');
+        err.status = 413;
+        reject(err);
         req.destroy();
         return;
       }
@@ -296,368 +244,166 @@ function readJsonBody(req, maxBytes = 512 * 1024) {
       try {
         resolve(raw ? JSON.parse(raw) : {});
       } catch (_) {
-        reject(new Error('Invalid JSON body'));
+        const err = new Error('Invalid JSON body');
+        err.status = 400;
+        reject(err);
       }
     });
     req.on('error', reject);
   });
 }
 
-async function authenticateRequest(req) {
-  const authHeader = String(req.headers?.authorization || '');
-  if (!authHeader.startsWith('Bearer ')) {
-    throw new Error('Missing Bearer token');
-  }
-  const token = authHeader.slice(7).trim();
-  return await verifyFirebaseIdToken(token);
+function resolveClientIp(req) {
+  const fwd = String(req.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
+  return fwd || String(req.socket?.remoteAddress || 'local');
 }
 
 /**
- * Attaches `/api/push/*` routes to Vite / Connect / Node HTTP middleware stack.
+ * Attaches hardened `/api/push/*` routes to Vite / Connect / Express middleware stack.
  */
-export function attachPushApiMiddlewares(middlewares) {
-  middlewares.use('/api/push/vapid-public-key', (req, res) => {
-    if (req.method !== 'GET') {
-      return sendJson(res, 405, { error: 'Method Not Allowed' });
-    }
-    const { publicKey, configuredFromEnv } = getVapidConfig();
-    return sendJson(res, 200, { publicKey, configuredFromEnv });
+export function attachPushApiMiddlewares(middlewares, options = {}) {
+  const firestoreClient = options.firestoreClient || createFirestoreRestClient({
+    projectId: FIREBASE_PROJECT_ID,
+    databaseId: FIRESTORE_DATABASE_ID
+  });
+  const sendPushFn = options.sendPushNotification || (async (sub, payload, vapid, opts) => {
+    webpush.setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
+    return await webpush.sendNotification(sub, payload, opts);
   });
 
-  middlewares.use('/api/push/sync-policies', async (req, res) => {
-    if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method Not Allowed' });
-    try {
-      const authUser = await authenticateRequest(req);
-      const body = await readJsonBody(req);
-      const count = upsertTenantPolicies(authUser.uid, body.staffList || []);
-      return sendJson(res, 200, { ok: true, syncedCount: count });
-    } catch (err) {
-      const status = String(err.message || '').toLowerCase().includes('token') ? 401 : 400;
-      return sendJson(res, status, { error: err.message || 'Sync policies failed' });
+  const routes = [
+    'vapid-public-key',
+    'staff-session',
+    'sync-policies',
+    'notifications',
+    'notifications-state',
+    'devices',
+    'register',
+    'unregister',
+    'recover-outbox',
+    'dispatch',
+    'test'
+  ];
+
+  const baseVerifyIdToken = options.verifyIdToken || verifyFirebaseIdToken;
+  const wrappedVerifyIdToken = async (token) => {
+    const authUser = await baseVerifyIdToken(token);
+    if (authUser && authUser.uid) {
+      trackActiveTenantToken(authUser.uid, token, decodeJwtExpSecSafe(token));
     }
-  });
+    return authUser;
+  };
 
-  middlewares.use('/api/push/register', async (req, res) => {
-    if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method Not Allowed' });
-    try {
-      const authUser = await authenticateRequest(req);
-      const body = await readJsonBody(req);
-      const deviceId = String(body.deviceId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-      const staffId = String(body.staffId || '').slice(0, 128);
-      if (!deviceId || !staffId) {
-        return sendJson(res, 400, { error: 'deviceId and staffId are required' });
-      }
-
-      if (Array.isArray(body.staffList) && body.staffList.length > 0) {
-        upsertTenantPolicies(authUser.uid, body.staffList);
-      }
-
-      const bucket = getOrCreateTenantBucket(authUser.uid);
-      const subscription = isValidPushSubscription(body.subscription) ? body.subscription : null;
-      const existing = bucket.devices.get(deviceId);
-
-      bucket.devices.set(deviceId, {
-        deviceId,
-        tenantId: authUser.uid,
-        staffId,
-        active: body.active !== false,
-        platform: String(body.platform || existing?.platform || 'web').slice(0, 40),
-        deviceLabel: String(body.deviceLabel || existing?.deviceLabel || '').slice(0, 120),
-        subscription: subscription || existing?.subscription || null,
-        prefs: body.prefs && typeof body.prefs === 'object' ? { ...body.prefs } : (existing?.prefs || {}),
-        updatedAt: new Date().toISOString()
-      });
-
-      return sendJson(res, 200, {
-        ok: true,
-        deviceId,
-        staffId,
-        hasSubscription: Boolean(bucket.devices.get(deviceId)?.subscription)
-      });
-    } catch (err) {
-      const status = String(err.message || '').toLowerCase().includes('token') ? 401 : 400;
-      return sendJson(res, status, { error: err.message || 'Register failed' });
-    }
-  });
-
-  middlewares.use('/api/push/unregister', async (req, res) => {
-    if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method Not Allowed' });
-    try {
-      const authUser = await authenticateRequest(req);
-      const body = await readJsonBody(req);
-      const deviceId = String(body.deviceId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-      if (!deviceId) {
-        return sendJson(res, 400, { error: 'deviceId is required' });
-      }
-
-      const bucket = getOrCreateTenantBucket(authUser.uid);
-      if (body.remove === true) {
-        bucket.devices.delete(deviceId);
-      } else {
-        const existing = bucket.devices.get(deviceId);
-        if (existing) {
-          bucket.devices.set(deviceId, {
-            ...existing,
-            active: false,
-            updatedAt: new Date().toISOString()
-          });
-        }
-      }
-      return sendJson(res, 200, { ok: true, deviceId });
-    } catch (err) {
-      const status = String(err.message || '').toLowerCase().includes('token') ? 401 : 400;
-      return sendJson(res, status, { error: err.message || 'Unregister failed' });
-    }
-  });
-
-  middlewares.use('/api/push/dispatch', async (req, res) => {
-    if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method Not Allowed' });
-    try {
-      const authUser = await authenticateRequest(req);
-      const body = await readJsonBody(req);
-      const notif = body.notification;
-      if (!notif || typeof notif !== 'object') {
-        return sendJson(res, 400, { error: 'notification payload is required' });
-      }
-
-      if (Array.isArray(body.staffList) && body.staffList.length > 0) {
-        upsertTenantPolicies(authUser.uid, body.staffList);
-      }
-
-      const bucket = getOrCreateTenantBucket(authUser.uid);
-
-      if (Array.isArray(body.devices)) {
-        for (const d of body.devices) {
-          if (!d || !d.id) continue;
-          const devId = String(d.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-          if (!devId) continue;
-          const validSub = isValidPushSubscription(d.subscription) ? d.subscription : null;
-          bucket.devices.set(devId, {
-            deviceId: devId,
-            tenantId: authUser.uid,
-            staffId: String(d.staffId || '').slice(0, 128),
-            active: Boolean(d.active) && Boolean(validSub),
-            platform: String(d.platform || 'web').slice(0, 40),
-            deviceLabel: String(d.deviceLabel || '').slice(0, 120),
-            subscription: validSub,
-            prefs: d.prefs && typeof d.prefs === 'object' ? { ...d.prefs } : {},
-            updatedAt: String(d.updatedAt || new Date().toISOString())
-          });
-        }
-      }
-
-      cleanupExpiredDedupKeys();
-      const dedupKey = `${authUser.uid}:${String(notif.idempotencyKey || notif.id || '')}`;
-      if (notif.idempotencyKey && idempotencyCache.has(dedupKey)) {
-        return sendJson(res, 200, { ok: true, deduplicated: true, sentCount: 0, skippedCount: 0, goneDeviceIds: [] });
-      }
-      if (notif.idempotencyKey) {
-        idempotencyCache.set(dedupKey, Date.now() + 60_000);
-      }
-
-      const vapid = getVapidConfig();
-      webpush.setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
-
-      let sentCount = 0;
-      let skippedCount = 0;
-      const goneDeviceIds = [];
-      const failedDevices = [];
-      const evaluatedRecipients = [];
-
-      for (const [deviceId, dev] of bucket.devices.entries()) {
-        if (!dev || !dev.active || !isValidPushSubscription(dev.subscription)) {
-          skippedCount++;
-          continue;
-        }
-
-        let staffPolicy = bucket.staffPolicies.get(String(dev.staffId));
-        if (!staffPolicy) {
-          for (const [k, p] of bucket.staffPolicies.entries()) {
-            if (k.toLowerCase() === String(dev.staffId).toLowerCase() || (p.name && p.name.toLowerCase() === String(dev.staffId).toLowerCase())) {
-              staffPolicy = p;
-              break;
-            }
-          }
-        }
-        if (!staffPolicy && dev.staffId) {
-          staffPolicy = {
-            id: dev.staffId,
-            name: dev.staffName || dev.staffId,
-            role: 'gerant',
-            status: 'نشط',
-            permissions: {}
-          };
-        }
-        if (!staffPolicy) {
-          skippedCount++;
-          continue;
-        }
-
-        const evalRes = evaluateStaffNotificationEligibility(staffPolicy, notif, dev.prefs, {
-          allowSelf: true,
-          forLockScreen: true
-        });
-
-        evaluatedRecipients.push({
-          deviceId,
-          staffId: dev.staffId,
-          eligible: evalRes.eligible,
-          reason: evalRes.reason
-        });
-
-        if (!evalRes.eligible) {
-          skippedCount++;
-          continue;
-        }
-
-        const pushPayload = JSON.stringify({
-          id: notif.id,
-          tag: notif.idempotencyKey || notif.id,
-          title: String(notif.title || 'PROGILIC CRM').slice(0, 140),
-          body: evalRes.redactSensitive
-            ? String(notif.safeBody || redactSensitiveNotificationText(notif.body)).slice(0, 320)
-            : String(notif.body || '').slice(0, 320),
-          category: notif.category || 'system',
-          deepLinkView: notif.deepLinkView || 'dashboard',
-          deepLinkTab: notif.deepLinkTab || '',
-          clientId: notif.clientId ?? null,
-          entityId: notif.entityId || '',
-          tenantId: authUser.uid,
-          targetStaffIds: [dev.staffId],
-          requireInteraction: notif.priority === 'urgent',
-          silent: dev.prefs?.soundEnabled === false,
-          timestamp: Date.now()
-        });
-
+  for (const routeName of routes) {
+    middlewares.use(`/api/push/${routeName}`, async (req, res) => {
+      let body = {};
+      if (req.method === 'POST') {
         try {
-          await webpush.sendNotification(dev.subscription, pushPayload, { TTL: 86400 });
-          sentCount++;
-          console.log(`[PushEngine] Delivered push to ${dev.deviceLabel || deviceId} (${dev.staffId}) for [${notif.type}]`);
-        } catch (pushErr) {
-          const statusCode = Number(pushErr?.statusCode || 0);
-          console.warn(`[PushEngine] Failed sending to device ${deviceId} (${dev.deviceLabel}):`, pushErr?.message || pushErr, 'Status:', statusCode);
-          failedDevices.push({
-            deviceId,
-            deviceLabel: dev.deviceLabel || deviceId,
-            statusCode,
-            error: String(pushErr?.message || pushErr || '').slice(0, 160)
-          });
-          if (statusCode === 404 || statusCode === 410) {
-            bucket.devices.delete(deviceId);
-            goneDeviceIds.push(deviceId);
-          } else {
-            skippedCount++;
-          }
+          body = await readJsonBody(req);
+        } catch (err) {
+          return sendJson(res, err?.status || 400, { error: err?.message || 'Invalid request body' });
         }
       }
 
-      return sendJson(res, 200, {
-        ok: true,
-        sentCount,
-        skippedCount,
-        goneDeviceIds,
-        failedDevices,
-        evaluatedRecipients
+      const secretOpts = { ignoreDotEnv: Boolean(options.ignoreDotEnv) };
+      const { isProd, priv, sessionSecret, cronSecret } = getEffectiveSecrets(secretOpts);
+      const result = await handlePushApiRequest({
+        route: routeName,
+        method: String(req.method || 'GET').toUpperCase(),
+        headers: req.headers || {},
+        body,
+        clientIp: resolveClientIp(req),
+        getVapidConfig: options.getVapidConfig || (() => getVapidConfig(secretOpts)),
+        verifyIdToken: wrappedVerifyIdToken,
+        firestoreClient,
+        sendPushNotification: sendPushFn,
+        envSecrets: {
+          STAFF_SESSION_SECRET: options.staffSessionSecret ?? sessionSecret,
+          VAPID_PRIVATE_KEY: options.vapidPrivateKey ?? priv,
+          CRON_SECRET: options.cronSecret ?? cronSecret
+        },
+        requireSecretInProd: options.requireSecretInProd ?? isProd,
+        retryDelayMs: options.retryDelayMs ?? 150
       });
-    } catch (err) {
-      const status = String(err.message || '').toLowerCase().includes('token') ? 401 : 400;
-      return sendJson(res, status, { error: err.message || 'Dispatch failed' });
-    }
-  });
 
-  middlewares.use('/api/push/test', async (req, res) => {
-    if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method Not Allowed' });
+      return sendJson(res, result.status, result.body, result.headers);
+    });
+  }
+}
+
+/**
+ * Runs an autonomous background sweep of incomplete `pushOutbox` items across active tenants,
+ * independent of user login events, strictly preserving `deliveredDeviceIds`.
+ */
+export function startAutonomousOutboxScheduler(options = {}) {
+  const intervalMs = Math.max(5_000, Number(options.intervalMs) || 60_000);
+  const firestoreClient = options.firestoreClient || createFirestoreRestClient({
+    projectId: FIREBASE_PROJECT_ID,
+    databaseId: FIRESTORE_DATABASE_ID
+  });
+  const secretOpts = { ignoreDotEnv: Boolean(options.ignoreDotEnv) };
+  const sendPushFn = options.sendPushNotification || (async (sub, payload, vapid, opts) => {
+    webpush.setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
+    return await webpush.sendNotification(sub, payload, opts);
+  });
+  const getVapid = options.getVapidConfig || (() => getVapidConfig(secretOpts));
+
+  let running = false;
+
+  const runCycle = async () => {
+    if (running) return { skipped: true, recovered: 0 };
+    running = true;
+    let totalSent = 0;
+    let tenantsChecked = 0;
     try {
-      const authUser = await authenticateRequest(req);
-      const body = await readJsonBody(req);
-      const deviceId = String(body.deviceId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-      if (!deviceId) {
-        return sendJson(res, 400, { error: 'deviceId is required' });
-      }
+      const { isProd, priv, sessionSecret, cronSecret } = getEffectiveSecrets(secretOpts);
+      const envSecrets = {
+        STAFF_SESSION_SECRET: options.staffSessionSecret ?? sessionSecret,
+        VAPID_PRIVATE_KEY: options.vapidPrivateKey ?? priv,
+        CRON_SECRET: options.cronSecret ?? cronSecret
+      };
+      const sourceContexts = Array.isArray(options.tenantContexts)
+        ? options.tenantContexts
+        : Array.from(activeTenantContexts.values());
 
-      const bucket = getOrCreateTenantBucket(authUser.uid);
-      if (Array.isArray(body.devices)) {
-        for (const d of body.devices) {
-          if (!d || !d.id) continue;
-          const devId = String(d.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-          if (!devId) continue;
-          const validSub = isValidPushSubscription(d.subscription) ? d.subscription : null;
-          bucket.devices.set(devId, {
-            deviceId: devId,
-            tenantId: authUser.uid,
-            staffId: String(d.staffId || '').slice(0, 128),
-            active: Boolean(d.active) && Boolean(validSub),
-            platform: String(d.platform || 'web').slice(0, 40),
-            deviceLabel: String(d.deviceLabel || '').slice(0, 120),
-            subscription: validSub,
-            prefs: d.prefs && typeof d.prefs === 'object' ? { ...d.prefs } : {},
-            updatedAt: String(d.updatedAt || new Date().toISOString())
-          });
+      const now = Date.now();
+      for (const ctx of sourceContexts) {
+        if (!ctx || !ctx.uid) continue;
+        if (ctx.expiresAtMs && ctx.expiresAtMs <= now + 10_000) {
+          activeTenantContexts.delete(String(ctx.uid));
+          continue;
         }
+        tenantsChecked++;
+        const res = await runOutboxRecoveryForTenant({
+          uid: ctx.uid,
+          idToken: ctx.idToken || '',
+          firestoreClient,
+          getVapidConfig: getVapid,
+          sendPushNotification: sendPushFn,
+          envSecrets,
+          requireSecretInProd: options.requireSecretInProd ?? isProd,
+          retryDelayMs: options.retryDelayMs ?? 150
+        }).catch(() => ({ sentCount: 0 }));
+        totalSent += Number(res?.sentCount || 0);
       }
-
-      const dev = bucket.devices.get(deviceId);
-      const currentSub = isValidPushSubscription(body.subscription) ? body.subscription : dev?.subscription;
-      const targetStaffId = String(body.staffId || dev?.staffId || '');
-
-      const targets = [];
-      const seenTargetIds = new Set();
-      if (isValidPushSubscription(currentSub)) {
-        seenTargetIds.add(deviceId);
-        targets.push({ deviceId, deviceLabel: dev?.deviceLabel || deviceId, subscription: currentSub, prefs: dev?.prefs || {} });
-      }
-      for (const [id, d] of bucket.devices.entries()) {
-        if (seenTargetIds.has(id)) continue;
-        if (!d || !d.active || !isValidPushSubscription(d.subscription)) continue;
-        if (targetStaffId && String(d.staffId || '') !== targetStaffId) continue;
-        seenTargetIds.add(id);
-        targets.push({ deviceId: id, deviceLabel: d.deviceLabel || id, subscription: d.subscription, prefs: d.prefs || {} });
-      }
-
-      if (targets.length === 0) {
-        return sendJson(res, 404, { error: 'No active Web Push subscription found for this device' });
-      }
-
-      const vapid = getVapidConfig();
-      webpush.setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
-
-      let sent = 0;
-      const failedDevices = [];
-      for (const target of targets) {
-        const testPayload = JSON.stringify({
-          id: `test_${Date.now()}_${target.deviceId}`,
-          tag: `progilic_test_${Date.now()}`,
-          title: String(body.title || '🔔 إشعار تجريبي — PROGILIC CRM').slice(0, 140),
-          body: String(body.body || 'تم ربط هذا الجهاز بنجاح! ستصلك الإشعارات حسب صلاحياتك الفعالة حتى عند إغلاق المتصفح.').slice(0, 320),
-          category: 'system',
-          deepLinkView: 'dashboard',
-          tenantId: authUser.uid,
-          silent: Boolean(body.silent ?? (target.prefs?.soundEnabled === false)),
-          timestamp: Date.now()
-        });
-        try {
-          await webpush.sendNotification(target.subscription, testPayload, { TTL: 300 });
-          sent++;
-        } catch (pushErr) {
-          const statusCode = Number(pushErr?.statusCode || 0);
-          failedDevices.push({ deviceId: target.deviceId, deviceLabel: target.deviceLabel, statusCode, error: pushErr?.message || 'Push rejected' });
-          if (statusCode === 404 || statusCode === 410) {
-            bucket.devices.delete(target.deviceId);
-          }
-        }
-      }
-
-      if (sent > 0) {
-        return sendJson(res, 200, { ok: true, delivered: true, sent, failedDevices });
-      }
-      return sendJson(res, 502, {
-        error: failedDevices[0]?.error || 'Push service rejected delivery',
-        statusCode: failedDevices[0]?.statusCode || 502,
-        failedDevices
-      });
-    } catch (err) {
-      const status = String(err.message || '').toLowerCase().includes('token') ? 401 : 400;
-      return sendJson(res, status, { error: err.message || 'Test push failed' });
+      return { skipped: false, tenantsChecked, totalSent };
+    } finally {
+      running = false;
     }
-  });
+  };
+
+  const timer = setInterval(() => {
+    runCycle().catch((err) => console.warn('[OutboxScheduler] Cycle notice:', err?.message || err));
+  }, intervalMs);
+
+  if (typeof timer?.unref === 'function') {
+    timer.unref();
+  }
+
+  return {
+    runCycle,
+    stop() {
+      clearInterval(timer);
+    }
+  };
 }

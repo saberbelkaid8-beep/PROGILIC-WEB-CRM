@@ -54,7 +54,7 @@ function getActorDisplayName() {
     currentStaffUser?.fullName ||
     currentUser?.displayName ||
     currentUser?.email ||
-    'المسؤول العام'
+    'مستخدم النظام'
   );
 }
 
@@ -609,7 +609,13 @@ export async function createCreditFollowUpTask(creditId) {
       `مهمة متابعة تحصيل: ${target.clientName}`,
       taskPayload.description,
       'online-crm',
-      { clientName: target.clientName, taskId: savedTask.id, creditId: target.id, department: 'commercial' }
+      {
+        clientName: target.clientName,
+        taskId: savedTask.id,
+        creditId: target.id,
+        department: 'commercial',
+        assignedStaffId: savedTask.assignedStaffId || ''
+      }
     ).catch(console.warn);
 
     showToast(t('تم إنشاء مهمة متابعة للتحصيل وربطها بسجل الكريدي.'), 'success');

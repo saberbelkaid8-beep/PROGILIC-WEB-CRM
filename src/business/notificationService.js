@@ -11,20 +11,11 @@ import {
   currentUser,
   currentStaffUser,
   clients,
-  staffUsers,
   updateState,
   hasPermission,
   isGerant,
   getActiveTenantId
 } from '../state/store.js';
-import {
-  savePushDeviceForTenant,
-  deletePushDeviceForTenant,
-  saveNotificationForTenant,
-  updateNotificationStateForStaff,
-  getPushDevicesForTenant,
-  getNotificationsForTenant
-} from '../firebase/service.js';
 import {
   DEFAULT_NOTIFICATION_PREFS,
   NOTIFICATION_CATEGORIES,
@@ -41,11 +32,35 @@ let swRegistration = null;
 let deferredInstallPrompt = null;
 let pwaInitialized = false;
 let pendingDeepLink = null;
-let lastPolicySyncHash = '';
 let cachedServerVapidKey = '';
+let staffSessionToken = '';
+let hasInitialServerNotifFetch = false;
+const seenServerNotifIds = new Set();
 const recentSwPushIds = new Set();
 const recentRealtimeHandledIds = new Set();
 const dispatchedLocallyNotifIds = new Set();
+
+export function setStaffSessionToken(token) {
+  staffSessionToken = typeof token === 'string' ? token.trim() : '';
+}
+
+export function getStaffSessionToken() {
+  return staffSessionToken;
+}
+
+export function clearStaffSessionToken() {
+  staffSessionToken = '';
+}
+
+export function clearStaffNotificationRuntimeState() {
+  staffSessionToken = '';
+  pendingDeepLink = null;
+  hasInitialServerNotifFetch = false;
+  seenServerNotifIds.clear();
+  recentSwPushIds.clear();
+  recentRealtimeHandledIds.clear();
+  dispatchedLocallyNotifIds.clear();
+}
 
 function trackBoundedSet(setObj, value, max = 200) {
   if (!value) return;
@@ -168,6 +183,7 @@ async function authedPushFetch(path, options = {}) {
   const headers = {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${token}`,
+    ...(staffSessionToken ? { 'X-Staff-Session': staffSessionToken } : {}),
     ...(options.headers || {})
   };
   const resp = await fetch(path, {
@@ -187,12 +203,116 @@ async function authedPushFetch(path, options = {}) {
     }
   }
   if (!resp.ok) {
+    if (resp.status === 401 && json?.code === 'SESSION_REVOKED') {
+      clearStaffNotificationRuntimeState();
+      if (!String(path).includes('/api/push/staff-session')) {
+        try {
+          const storeMod = await import('../state/store.js');
+          if (storeMod.currentStaffUser) {
+            storeMod.setCurrentStaffUser(null);
+            storeMod.S.notifModalOpen = false;
+            storeMod.S.notifSettingsModalOpen = false;
+            storeMod.S.showStaffPortal = true;
+            showToast(json?.error || 'تم إنهاء الجلسة لأن صلاحيات الموظف أو بياناته تغيرت. يرجى إعادة تسجيل الدخول.', 'error', 6500);
+            const renderMod = await import('../presentation/render-core.js');
+            if (typeof renderMod.R === 'function') renderMod.R();
+          }
+        } catch (_) {}
+      }
+    }
     const err = new Error(json?.error || `HTTP_${resp.status}`);
     err.status = resp.status;
+    err.code = json?.code || '';
     err.payload = json;
     throw err;
   }
   return json;
+}
+
+export async function establishStaffSessionFromServer({ action = 'login', staffId = '', password = '', targetStaffId = '' } = {}) {
+  if (!auth?.currentUser) return null;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+
+  const payload = action === 'switch'
+    ? { action: 'switch', targetStaffId: String(targetStaffId || staffId || '') }
+    : { action: 'login', staffId: String(staffId || ''), password: String(password || '') };
+
+  const res = await authedPushFetch('/api/push/staff-session', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+
+  if (res && typeof res.staffSessionToken === 'string' && res.staffSessionToken) {
+    setStaffSessionToken(res.staffSessionToken);
+  }
+  return res;
+}
+
+export async function fetchNotificationsViaApi({ triggerIncoming = true } = {}) {
+  const tid = resolveTenantUidSafe();
+  if (!tid || tid === 'offline-tenant') return S.notifications || [];
+  if (!auth?.currentUser || !staffSessionToken) return S.notifications || [];
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return S.notifications || [];
+
+  const res = await authedPushFetch('/api/push/notifications', { method: 'GET' });
+  const list = Array.isArray(res?.notifications) ? res.notifications : [];
+
+  if (!hasInitialServerNotifFetch) {
+    hasInitialServerNotifFetch = true;
+    for (const n of list) {
+      if (n && n.id) seenServerNotifIds.add(String(n.id));
+    }
+  } else if (triggerIncoming) {
+    const nowMs = Date.now();
+    for (const n of list) {
+      if (!n || !n.id) continue;
+      const nid = String(n.id);
+      if (seenServerNotifIds.has(nid)) continue;
+      seenServerNotifIds.add(nid);
+      const createdMs = Date.parse(String(n.createdAt || ''));
+      if (!Number.isFinite(createdMs) || (nowMs - createdMs) <= 120_000) {
+        handleIncomingRealtimeNotification(n).catch(() => {});
+      }
+    }
+  }
+
+  const prev = Array.isArray(S.notifications) ? S.notifications : [];
+  if (prev.length !== list.length || JSON.stringify(prev) !== JSON.stringify(list)) {
+    updateState({ notifications: list });
+  }
+  return list;
+}
+
+export async function fetchPushDevicesViaApi() {
+  const tid = resolveTenantUidSafe();
+  if (!tid || tid === 'offline-tenant') return S.pushDevices || [];
+  if (!auth?.currentUser || !staffSessionToken) return S.pushDevices || [];
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return S.pushDevices || [];
+
+  const res = await authedPushFetch('/api/push/devices', { method: 'GET' });
+  const list = Array.isArray(res?.devices) ? res.devices : [];
+  const prev = Array.isArray(S.pushDevices) ? S.pushDevices : [];
+  if (prev.length !== list.length || JSON.stringify(prev) !== JSON.stringify(list)) {
+    updateState({ pushDevices: list });
+  }
+  return list;
+}
+
+export async function recoverPendingPushOutbox() {
+  const tid = resolveTenantUidSafe();
+  if (!tid || tid === 'offline-tenant') return null;
+  if (!auth?.currentUser || !staffSessionToken) return null;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+
+  try {
+    return await authedPushFetch('/api/push/recover-outbox', {
+      method: 'POST',
+      body: JSON.stringify({})
+    });
+  } catch (err) {
+    console.warn('[Push] Outbox recovery notice:', err?.message || err);
+    return null;
+  }
 }
 
 function resolveTenantUidSafe() {
@@ -283,24 +403,28 @@ function playSubtleNotificationChime() {
 export async function handleIncomingRealtimeNotification(notif) {
   if (!notif || !notif.id || !currentStaffUser) return false;
   const nid = String(notif.id);
+  const staffDedupKey = `${nid}::${String(currentStaffUser.id || '')}`;
   if (dispatchedLocallyNotifIds.has(nid)) return false;
-  if (recentRealtimeHandledIds.has(nid)) return false;
-  trackBoundedSet(recentRealtimeHandledIds, nid);
+  if (recentRealtimeHandledIds.has(staffDedupKey)) return false;
+  trackBoundedSet(recentRealtimeHandledIds, staffDedupKey);
 
   const prefs = getCurrentDevicePrefs();
   const evalRes = evaluateStaffNotificationEligibility(currentStaffUser, notif, prefs, {
-    allowSelf: true,
+    allowSelf: false,
     forLockScreen: false
   });
   if (!evalRes.eligible) return false;
 
+  const displayTitle = evalRes.redactSensitive
+    ? redactSensitiveNotificationText(notif.title || 'PROGILIC CRM')
+    : String(notif.title || 'PROGILIC CRM');
   const displayBody = evalRes.redactSensitive
     ? (notif.safeBody || redactSensitiveNotificationText(notif.body))
     : notif.body;
 
   if (!recentSwPushIds.has(nid)) {
     if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-      showToast(notif.title ? `${notif.title} — ${displayBody}` : displayBody, 'info', 5500);
+      showToast(displayTitle ? `${displayTitle} — ${displayBody}` : displayBody, 'info', 5500);
     }
     if (prefs.soundEnabled !== false) {
       playSubtleNotificationChime();
@@ -314,9 +438,13 @@ export async function handleIncomingRealtimeNotification(notif) {
       try {
         const reg = swRegistration || (navigator.serviceWorker ? await navigator.serviceWorker.getRegistration('/') : null);
         const lockPrefs = evaluateStaffNotificationEligibility(currentStaffUser, notif, prefs, {
-          allowSelf: true,
+          allowSelf: false,
           forLockScreen: true
         });
+        if (!lockPrefs.eligible) return;
+        const osTitle = lockPrefs.redactSensitive
+          ? redactSensitiveNotificationText(notif.title || 'PROGILIC CRM', 'تحديث جديد في PROGILIC CRM')
+          : String(notif.title || 'PROGILIC CRM');
         const osBody = lockPrefs.redactSensitive
           ? String(notif.safeBody || redactSensitiveNotificationText(notif.body)).slice(0, 320)
           : String(notif.body || '').slice(0, 320);
@@ -339,9 +467,9 @@ export async function handleIncomingRealtimeNotification(notif) {
           }
         };
         if (reg && typeof reg.showNotification === 'function') {
-          await reg.showNotification(String(notif.title || 'PROGILIC CRM').slice(0, 140), osOpts);
+          await reg.showNotification(String(osTitle).slice(0, 140), osOpts);
         } else {
-          new Notification(String(notif.title || 'PROGILIC CRM').slice(0, 140), osOpts);
+          new Notification(String(osTitle).slice(0, 140), osOpts);
         }
       } catch (_) {}
     }, 1200);
@@ -415,6 +543,7 @@ export async function handleNotificationDeepLink(payload = {}) {
     ? Number(payload.clientId)
     : null;
   const targetTab = String(payload.tab || payload.deepLinkTab || 'overview').trim();
+  const entityId = String(payload.entityId || '').trim();
   const notifId = String(payload.notifId || payload.id || '').trim();
 
   // Enforce live CRM RBAC gate before opening any deep-linked screen
@@ -425,38 +554,78 @@ export async function handleNotificationDeepLink(payload = {}) {
     markNotificationAsReadInCloud(notifId).catch(console.warn);
   }
 
-  if (targetClientId && Number.isFinite(targetClientId)) {
-    const exists = (clients || []).some((c) => c && Number(c.id) === targetClientId);
-    if (exists && hasPermission('clients.view')) {
-      await clientActions.selClient(targetClientId);
-      if (targetTab && targetTab !== 'overview') {
-        allowedViewsActions.setTab(targetTab);
-      }
-      allowedViewsActions.closeModal();
-      return true;
+  const fallbackToSafeView = async (toastMsg = '', toastType = 'error') => {
+    if (toastMsg) showToast(toastMsg, toastType, 5500);
+    if (hasPermission('dashboard.view')) {
+      await allowedViewsActions.setView('dashboard');
+    } else if (hasPermission('clients.view')) {
+      await allowedViewsActions.setView('list');
     }
+    allowedViewsActions.closeModal();
+    return false;
+  };
+
+  if (targetClientId && Number.isFinite(targetClientId)) {
+    if (!hasPermission('clients.view')) {
+      return await fallbackToSafeView('عذراً، لا تملك صلاحية عرض ملفات العملاء حالياً.');
+    }
+    const exists = (clients || []).some((c) => c && Number(c.id) === targetClientId);
+    if (!exists) {
+      showToast('تعذر فتح ملف العميل: تم حذف هذا العميل أو أرشفته من النظام.', 'info', 5500);
+      await allowedViewsActions.setView('list');
+      allowedViewsActions.closeModal();
+      return false;
+    }
+    await clientActions.selClient(targetClientId);
+    if (targetTab && targetTab !== 'overview') {
+      allowedViewsActions.setTab(targetTab);
+    }
+    allowedViewsActions.closeModal();
+    return true;
   }
 
-  if (targetView === 'credits' && hasPermission('credits.view')) {
+  if (targetView === 'credits') {
+    if (!hasPermission('credits.view')) {
+      return await fallbackToSafeView('تم سحب صلاحية الاطلاع على الكريدي أو حسابك غير مخول لفتح هذه الشاشة.');
+    }
+    if (entityId && Array.isArray(S.credits) && S.credits.length > 0 && !S.credits.some((cr) => cr && String(cr.id) === entityId)) {
+      showToast('تنبيه: سجل الكريدي المرتبط بهذا الإشعار لم يعد موجوداً.', 'info', 5000);
+    }
     await allowedViewsActions.setView('credits');
     allowedViewsActions.closeModal();
     return true;
   }
-  if (targetView === 'tasks' && hasPermission('tasks.view')) {
+
+  if (targetView === 'tasks') {
+    if (!hasPermission('tasks.view')) {
+      return await fallbackToSafeView('عذراً، لا تملك صلاحية الوصول إلى المهام والمتابعات.');
+    }
+    if (entityId && Array.isArray(S.tasks) && S.tasks.length > 0 && !S.tasks.some((tk) => tk && String(tk.id) === entityId)) {
+      showToast('تنبيه: المهمة المرتبطة بهذا الإشعار تم حذفها أو نقلها.', 'info', 5000);
+    }
     await allowedViewsActions.setView('tasks');
     allowedViewsActions.closeModal();
     return true;
   }
-  if (targetView === 'employees' && (isGerant() || hasPermission('users.view') || hasPermission('permissions.view'))) {
+
+  if (targetView === 'employees') {
+    if (!isGerant() && !hasPermission('users.view') && !hasPermission('permissions.view')) {
+      return await fallbackToSafeView('عذراً، لا تملك صلاحية الوصول إلى إدارة الموظفين والصلاحيات.');
+    }
     await allowedViewsActions.setView('employees');
     allowedViewsActions.closeModal();
     return true;
   }
-  if (targetView === 'list' && hasPermission('clients.view')) {
+
+  if (targetView === 'list') {
+    if (!hasPermission('clients.view')) {
+      return await fallbackToSafeView('عذراً، لا تملك صلاحية عرض قائمة العملاء.');
+    }
     await allowedViewsActions.setView('list');
     allowedViewsActions.closeModal();
     return true;
   }
+
   if (hasPermission('dashboard.view')) {
     await allowedViewsActions.setView('dashboard');
     allowedViewsActions.closeModal();
@@ -520,22 +689,19 @@ export async function initPwaAndServiceWorker() {
         const p = msg.payload;
         const pid = String(p.id || p.data?.notificationId || '');
         if (pid) trackBoundedSet(recentSwPushIds, pid);
+        const isOwnActor = Boolean(
+          p.actorStaffId &&
+          currentStaffUser &&
+          String(p.actorStaffId) === String(currentStaffUser.id)
+        );
         const isOwnJustSent = pid && dispatchedLocallyNotifIds.has(pid);
-        if (!isOwnJustSent && typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        if (!isOwnActor && !isOwnJustSent && typeof document !== 'undefined' && document.visibilityState === 'visible') {
           showToast(p.title ? `${p.title}: ${p.body}` : (p.body || 'إشعار جديد'), 'info', 5000);
         }
         const tid = resolveTenantUidSafe();
-        if (tid && tid !== 'offline-tenant') {
-          getNotificationsForTenant(tid, 60).then((notifs) => {
-            if (Array.isArray(notifs) && notifs.length > 0) {
-              updateState({ notifications: notifs });
-            }
-          }).catch(() => {});
-          getPushDevicesForTenant(tid).then((devs) => {
-            if (Array.isArray(devs) && devs.length > 0) {
-              updateState({ pushDevices: devs });
-            }
-          }).catch(() => {});
+        if (tid && tid !== 'offline-tenant' && staffSessionToken) {
+          fetchNotificationsViaApi({ triggerIncoming: false }).catch(() => {});
+          fetchPushDevicesViaApi().catch(() => {});
         }
       }
     });
@@ -571,28 +737,16 @@ export async function promptInstallPwaApp() {
  * Mirrors current tenant staff permissions to the server push policy cache.
  * Called on staff login, permission changes, and realtime staff snapshot updates.
  */
-export async function syncStaffPoliciesToPushServer(tenantId = resolveTenantUidSafe(), staffList = S.staffUsers || staffUsers || []) {
-  if (!tenantId || !Array.isArray(staffList) || staffList.length === 0) return false;
+export async function syncStaffPoliciesToPushServer(tenantId = resolveTenantUidSafe()) {
+  if (!tenantId) return false;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
-  if (!auth?.currentUser) return false;
-
-  const compact = staffList.map((s) => ({
-    id: String(s.id || ''),
-    role: String(s.role || ''),
-    status: String(s.status || ''),
-    department: String(s.department || ''),
-    name: String(s.name || s.fullName || ''),
-    permissions: s.permissions || {}
-  }));
-  const hash = `${tenantId}:${JSON.stringify(compact)}`;
-  if (hash === lastPolicySyncHash) return true;
+  if (!auth?.currentUser || !staffSessionToken) return false;
 
   try {
     await authedPushFetch('/api/push/sync-policies', {
       method: 'POST',
-      body: JSON.stringify({ staffList: compact })
+      body: JSON.stringify({})
     });
-    lastPolicySyncHash = hash;
     return true;
   } catch (err) {
     console.warn('[Push] Policy sync notice:', err?.message || err);
@@ -696,17 +850,10 @@ export async function enablePushOnCurrentDevice(prefsPatch = {}, options = {}) {
       updatedAt: new Date().toISOString()
     };
 
-    const savedDevice = await savePushDeviceForTenant(tenantId, devicePayload);
-    const nextDevicesList = [
-      savedDevice || devicePayload,
-      ...(S.pushDevices || []).filter((d) => d && d.id !== deviceId)
-    ];
-    updateState({
-      pushDevices: nextDevicesList,
-      pushSubscribedOnDevice: true,
-      pushPermissionState: 'granted'
-    });
-    await syncStaffPoliciesToPushServer(tenantId, S.staffUsers || staffUsers || []);
+    if (!staffSessionToken) {
+      throw new Error('جلسة الموظف غير مفعلة حالياً (X-Staff-Session). أعد تسجيل الدخول بالموظف ثم أعد المحاولة.');
+    }
+
     await authedPushFetch('/api/push/register', {
       method: 'POST',
       body: JSON.stringify({
@@ -716,16 +863,22 @@ export async function enablePushOnCurrentDevice(prefsPatch = {}, options = {}) {
         active: true,
         platform: info.platform,
         deviceLabel: info.deviceLabel,
+        permissionState: 'granted',
         subscription: subJson,
-        prefs: mergedPrefs,
-        staffList: (S.staffUsers || staffUsers || []).map((s) => ({
-          id: s.id,
-          role: s.role,
-          status: s.status,
-          permissions: s.permissions || {}
-        }))
+        prefs: mergedPrefs
       })
     });
+
+    const nextDevicesList = [
+      devicePayload,
+      ...(S.pushDevices || []).filter((d) => d && d.id !== deviceId)
+    ];
+    updateState({
+      pushDevices: nextDevicesList,
+      pushSubscribedOnDevice: true,
+      pushPermissionState: 'granted'
+    });
+    fetchPushDevicesViaApi().catch(() => {});
 
     if (!options.silent) {
       showToast('تم تفعيل الإشعارات الفورية على هذا الجهاز بنجاح ✓', 'success');
@@ -758,24 +911,19 @@ export async function disablePushOnCurrentDevice({ unsubscribeBrowser = true, si
       }
     }
 
-    if (tenantId && auth?.currentUser && navigator.onLine !== false) {
-      const existing = getCurrentDeviceRecordSafe(deviceId);
-      if (existing) {
-        await savePushDeviceForTenant(tenantId, {
-          ...existing,
-          active: false,
-          subscription: unsubscribeBrowser ? null : existing.subscription,
-          endpoint: unsubscribeBrowser ? '' : existing.endpoint,
-          updatedAt: new Date().toISOString()
-        }).catch(() => {});
-      }
+    if (tenantId && auth?.currentUser && staffSessionToken && navigator.onLine !== false) {
       await authedPushFetch('/api/push/unregister', {
         method: 'POST',
         body: JSON.stringify({ deviceId, remove: false })
       }).catch(() => {});
     }
 
-    updateState({ pushSubscribedOnDevice: false });
+    updateState({
+      pushSubscribedOnDevice: false,
+      pushDevices: (S.pushDevices || []).map((d) =>
+        d && d.id === deviceId ? { ...d, active: false, staffId: '', staffName: '' } : d
+      )
+    });
     if (!silent) showToast('تم إيقاف استقبال الإشعارات الفورية على هذا الجهاز.', 'info');
     return true;
   } finally {
@@ -796,10 +944,29 @@ export async function bindCurrentStaffToDevice(staffMember) {
   const tenantId = resolveTenantUidSafe();
   if (!tenantId || !staffMember || !staffMember.id) return false;
 
-  await syncStaffPoliciesToPushServer(tenantId, S.staffUsers || staffUsers || []);
+  await syncStaffPoliciesToPushServer(tenantId);
   await refreshLocalPushSubscriptionState();
 
+  // After login, X-Staff-Session becomes available: drain queued backup mirrors, activities, push intents, and outbox in strict order
+  try {
+    const tl = await import('./timelineService.js');
+    if (typeof tl.syncPendingBackupMirrors === 'function') {
+      await tl.syncPendingBackupMirrors(tenantId);
+    }
+    if (typeof tl.syncPendingActivities === 'function') {
+      await tl.syncPendingActivities(tenantId);
+    }
+    if (typeof tl.syncPendingNotificationIntents === 'function') {
+      await tl.syncPendingNotificationIntents(tenantId);
+    }
+  } catch (err) {
+    console.warn('[Push] Ordered offline queue drain notice:', err);
+  }
+  await recoverPendingPushOutbox().catch(() => {});
+
   if (!isPushApiSupported() || Notification.permission !== 'granted') return false;
+  if (!staffSessionToken) return false;
+
   try {
     const reg = swRegistration || (await navigator.serviceWorker.getRegistration('/'));
     const { subscription: sub } = await ensureValidBrowserSubscription(reg, { subscribeIfMissing: true });
@@ -827,15 +994,6 @@ export async function bindCurrentStaffToDevice(staffMember) {
       updatedAt: new Date().toISOString()
     };
 
-    const saved = await savePushDeviceForTenant(tenantId, devicePayload).catch(() => devicePayload);
-    updateState({
-      pushSubscribedOnDevice: true,
-      pushDevices: [
-        saved || devicePayload,
-        ...(S.pushDevices || []).filter((d) => d && d.id !== deviceId)
-      ]
-    });
-
     await authedPushFetch('/api/push/register', {
       method: 'POST',
       body: JSON.stringify({
@@ -845,16 +1003,21 @@ export async function bindCurrentStaffToDevice(staffMember) {
         active: true,
         platform: info.platform,
         deviceLabel: info.deviceLabel,
+        permissionState: 'granted',
         subscription: subJson,
-        prefs: mergedPrefs,
-        staffList: (S.staffUsers || staffUsers || []).map((s) => ({
-          id: s.id,
-          role: s.role,
-          status: s.status,
-          permissions: s.permissions || {}
-        }))
+        prefs: mergedPrefs
       })
-    }).catch(() => {});
+    });
+
+    updateState({
+      pushSubscribedOnDevice: true,
+      pushDevices: [
+        devicePayload,
+        ...(S.pushDevices || []).filter((d) => d && d.id !== deviceId)
+      ]
+    });
+    fetchNotificationsViaApi({ triggerIncoming: false }).catch(() => {});
+    fetchPushDevicesViaApi().catch(() => {});
 
     return true;
   } catch (err) {
@@ -864,23 +1027,10 @@ export async function bindCurrentStaffToDevice(staffMember) {
 }
 
 export async function unbindDeviceOnStaffLogout() {
-  const tenantId = resolveTenantUidSafe();
   const deviceId = getOrCreatePushDeviceId();
-  if (!auth?.currentUser) return;
+  if (!auth?.currentUser || !staffSessionToken) return;
 
   try {
-    if (tenantId && navigator.onLine !== false) {
-      const existing = getCurrentDeviceRecordSafe(deviceId);
-      if (existing) {
-        await savePushDeviceForTenant(tenantId, {
-          ...existing,
-          staffId: '',
-          staffName: '',
-          active: false,
-          updatedAt: new Date().toISOString()
-        }).catch(() => {});
-      }
-    }
     await authedPushFetch('/api/push/unregister', {
       method: 'POST',
       body: JSON.stringify({ deviceId, remove: false })
@@ -893,10 +1043,26 @@ export async function saveNotificationPreferencesForDevice(prefsPatch = {}) {
   const activeStaff = currentStaffUser;
   if (!tenantId || !activeStaff) return false;
 
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    showToast('تعذر حفظ تفضيلات الإشعارات: الجهاز غير متصل بالإنترنت حالياً.', 'error');
+    return false;
+  }
+  if (!staffSessionToken) {
+    showToast('تعذر حفظ تفضيلات الإشعارات: جلسة الموظف غير نشطة حالياً.', 'error');
+    return false;
+  }
+
+  const STAFF_SYNCED_KEYS = [
+    'credits', 'clients', 'tasks', 'issues', 'programs',
+    'requirements', 'contacts', 'admin', 'muteSensitiveOnLockScreen'
+  ];
+  const shouldSyncPeers = Object.keys(prefsPatch || {}).some((k) => STAFF_SYNCED_KEYS.includes(k));
+
   const deviceId = getOrCreatePushDeviceId();
   const existing = getCurrentDeviceRecordSafe(deviceId);
   const nextPrefs = { ...getCurrentDevicePrefs(), ...prefsPatch };
   const info = detectDeviceInfo();
+  const prefsUpdatedAt = Math.max(Date.now(), Number(existing?.prefsUpdatedAt || 0) + 1);
 
   try {
     let subJson = existing?.subscription || null;
@@ -914,40 +1080,61 @@ export async function saveNotificationPreferencesForDevice(prefsPatch = {}) {
       uid: tenantId,
       staffId: String(activeStaff.id),
       staffName: String(activeStaff.fullName || activeStaff.name || ''),
-      active: Boolean(subJson),
+      active: Boolean(subJson || existing?.hasSubscription),
       platform: existing?.platform || info.platform,
       deviceLabel: existing?.deviceLabel || info.deviceLabel,
       permissionState: S.pushPermissionState || 'default',
-      endpoint: subJson?.endpoint || existing?.endpoint || '',
-      subscription: subJson,
       prefs: nextPrefs,
+      prefsUpdatedAt,
       updatedAt: new Date().toISOString()
     };
 
-    const saved = await savePushDeviceForTenant(tenantId, updatedDevice);
+    const registerRes = await authedPushFetch('/api/push/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        deviceId,
+        staffId: String(activeStaff.id),
+        staffName: updatedDevice.staffName,
+        active: updatedDevice.active,
+        platform: updatedDevice.platform,
+        deviceLabel: updatedDevice.deviceLabel,
+        permissionState: updatedDevice.permissionState,
+        ...(subJson ? { subscription: subJson } : {}),
+        prefs: nextPrefs,
+        prefsUpdatedAt,
+        syncAllStaffDevices: shouldSyncPeers
+      })
+    });
+
+    const failedPeerSet = new Set((registerRes?.failedPeerDeviceIds || []).map(String));
     const nextList = [
-      saved,
-      ...(S.pushDevices || []).filter((d) => d && d.id !== saved.id)
+      updatedDevice,
+      ...(S.pushDevices || [])
+        .filter((d) => d && d.id !== deviceId)
+        .map((d) => {
+          if (!shouldSyncPeers) return d;
+          if (failedPeerSet.has(String(d.id))) return d;
+          if (String(d.staffId || '') !== String(activeStaff.id)) return d;
+          if (Number(d.prefsUpdatedAt || 0) >= prefsUpdatedAt) return d;
+          const mergedPeerPrefs = { ...(d.prefs || {}) };
+          for (const key of STAFF_SYNCED_KEYS) {
+            if (key in nextPrefs) mergedPeerPrefs[key] = Boolean(nextPrefs[key]);
+          }
+          return { ...d, prefs: mergedPeerPrefs, prefsUpdatedAt, updatedAt: updatedDevice.updatedAt };
+        })
     ];
     updateState({ pushDevices: nextList });
-
-    if (subJson) {
-      await authedPushFetch('/api/push/register', {
-        method: 'POST',
-        body: JSON.stringify({
-          deviceId,
-          staffId: String(activeStaff.id),
-          staffName: updatedDevice.staffName,
-          active: true,
-          platform: updatedDevice.platform,
-          deviceLabel: updatedDevice.deviceLabel,
-          subscription: subJson,
-          prefs: nextPrefs
-        })
-      }).catch(() => {});
+    fetchPushDevicesViaApi().catch(() => {});
+    if (registerRes?.partialPeerSync) {
+      showToast('تم حفظ التفضيلات على هذا الجهاز، لكن تعذرت مزامنة بعض الأجهزة الأخرى.', 'info', 6000);
     }
     return true;
   } catch (err) {
+    if (err?.status === 409 || err?.code === 'STALE_PREFERENCES') {
+      fetchPushDevicesViaApi().catch(() => {});
+      showToast('تم تحديث تفضيلات الإشعارات مؤخراً من جهاز آخر. تم تحميل الإعدادات الأحدث.', 'info', 6000);
+      return false;
+    }
     console.warn('[Push] Save preferences failed:', err);
     showToast('تعذر حفظ تفضيلات الإشعارات: ' + (err?.message || ''), 'error');
     return false;
@@ -958,11 +1145,10 @@ export async function removeRegisteredDeviceForStaff(deviceId) {
   const tenantId = resolveTenantUidSafe();
   if (!tenantId || !deviceId) return false;
   try {
-    await deletePushDeviceForTenant(tenantId, deviceId);
     await authedPushFetch('/api/push/unregister', {
       method: 'POST',
       body: JSON.stringify({ deviceId, remove: true })
-    }).catch(() => {});
+    });
     updateState({
       pushDevices: (S.pushDevices || []).filter((d) => d && d.id !== deviceId)
     });
@@ -979,7 +1165,6 @@ export async function removeRegisteredDeviceForStaff(deviceId) {
 
 export async function sendTestPushForCurrentDevice() {
   const activeStaff = currentStaffUser;
-  const tenantId = resolveTenantUidSafe();
   if (!activeStaff) {
     showToast('يرجى تسجيل الدخول كموظف أولاً.', 'error');
     return false;
@@ -1002,22 +1187,12 @@ export async function sendTestPushForCurrentDevice() {
       }
     }
 
-    let allDevices = Array.isArray(S.pushDevices) ? S.pushDevices : [];
-    if (tenantId && tenantId !== 'offline-tenant') {
-      const fresh = await getPushDevicesForTenant(tenantId).catch(() => []);
-      if (Array.isArray(fresh) && fresh.length > 0) {
-        allDevices = fresh;
-        updateState({ pushDevices: fresh });
-      }
-    }
-
     const res = await authedPushFetch('/api/push/test', {
       method: 'POST',
       body: JSON.stringify({
         staffId: String(activeStaff.id),
         deviceId,
         subscription: subJson,
-        devices: allDevices,
         silent: prefs.soundEnabled === false,
         title: 'اختبار إشعارات PROGILIC CRM ✓',
         body: `مرحباً ${activeStaff.fullName || activeStaff.name}، الإشعارات الفورية تعمل بنجاح على كافة أجهزتك النشطة.`
@@ -1043,66 +1218,37 @@ export async function sendTestPushForCurrentDevice() {
 
 /**
  * Generates and dispatches a permission-synchronized NotificationItem + Web Push
- * whenever a real CRM operation is logged.
+ * exclusively via the authoritative backend engine (/api/push/dispatch).
  */
 export async function dispatchNotificationFromActivity(activity, meta = {}) {
+  const detailed = Boolean(meta?.detailed);
   const tenantId = resolveTenantUidSafe();
-  if (!tenantId || tenantId === 'offline-tenant') return null;
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
-  if (!auth?.currentUser) return null;
+  if (!tenantId || tenantId === 'offline-tenant') {
+    return detailed ? { ok: false, notif: null, permanentFailure: false, status: 0, reason: 'no_tenant' } : null;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return detailed ? { ok: false, notif: null, permanentFailure: false, status: 0, reason: 'offline' } : null;
+  }
+  if (!auth?.currentUser || !staffSessionToken) {
+    return detailed ? { ok: false, notif: null, permanentFailure: false, status: 0, reason: 'no_staff_session' } : null;
+  }
   if (S.quotaExceeded || (typeof globalThis !== 'undefined' && globalThis.__progilicFirestoreQuotaExceeded)) {
-    return null;
+    return detailed ? { ok: false, notif: null, permanentFailure: false, status: 0, reason: 'quota_exceeded' } : null;
   }
 
   const notif = buildNotificationFromActivity(activity, tenantId, meta || {});
-  if (!notif) return null;
+  if (!notif) {
+    return detailed ? { ok: false, notif: null, permanentFailure: true, status: 400, reason: 'unmapped_or_blocked_activity' } : null;
+  }
 
   trackBoundedSet(dispatchedLocallyNotifIds, notif.id);
 
-  // 1. Save persistent NotificationItem for In-App Notification Center & cross-device Firestore sync
-  // Isolated in its own try/catch so a transient Firestore error never blocks Web Push dispatch
-  let savedNotif = notif;
   try {
-    savedNotif = await saveNotificationForTenant(tenantId, notif);
-    trackBoundedSet(dispatchedLocallyNotifIds, savedNotif.id);
-    const prevNotifs = Array.isArray(S.notifications) ? S.notifications : [];
-    updateState({
-      notifications: [savedNotif, ...prevNotifs.filter((x) => x && x.id !== savedNotif.id)].slice(0, 120)
-    });
-  } catch (saveErr) {
-    console.warn('[Notif] Firestore notification save notice (continuing push dispatch):', saveErr?.message || saveErr);
-  }
-
-  try {
-    // 2. Dispatch OS Push Notifications via server VAPID engine (filtered strictly by server RBAC)
-    const compactStaff = (S.staffUsers || staffUsers || []).map((s) => ({
-      id: String(s.id || ''),
-      role: String(s.role || ''),
-      status: String(s.status || ''),
-      department: String(s.department || ''),
-      name: String(s.name || s.fullName || ''),
-      permissions: s.permissions || {}
-    }));
-
-    let currentDevices = Array.isArray(S.pushDevices) ? S.pushDevices : [];
-    try {
-      const freshDevices = await getPushDevicesForTenant(tenantId);
-      if (Array.isArray(freshDevices) && freshDevices.length > 0) {
-        currentDevices = freshDevices;
-        updateState({ pushDevices: freshDevices });
-      }
-    } catch (_) {}
-
     const dispatchRes = await authedPushFetch('/api/push/dispatch', {
       method: 'POST',
       body: JSON.stringify({
-        notification: savedNotif,
-        staffList: compactStaff,
-        devices: currentDevices
+        notification: notif
       })
-    }).catch((err) => {
-      console.warn('[Push] Server dispatch notice:', err?.message || err);
-      return null;
     });
 
     if (dispatchRes && Array.isArray(dispatchRes.goneDeviceIds) && dispatchRes.goneDeviceIds.length > 0) {
@@ -1110,15 +1256,28 @@ export async function dispatchNotificationFromActivity(activity, meta = {}) {
       updateState({
         pushDevices: (S.pushDevices || []).filter((d) => d && !goneSet.has(String(d.id)))
       });
-      for (const staleId of dispatchRes.goneDeviceIds) {
-        deletePushDeviceForTenant(tenantId, staleId).catch(() => {});
-      }
     }
 
-    return savedNotif;
+    if (dispatchRes && (dispatchRes.outboxStatus === 'partial' || dispatchRes.outboxStatus === 'failed')) {
+      setTimeout(() => {
+        recoverPendingPushOutbox().catch(() => {});
+      }, 3500);
+    }
+
+    const savedNotif = {
+      ...notif,
+      ...(dispatchRes?.notificationId ? { id: dispatchRes.notificationId } : {})
+    };
+    return detailed
+      ? { ok: true, notif: savedNotif, permanentFailure: false, status: 200, dispatchRes }
+      : savedNotif;
   } catch (err) {
     console.warn('[Push] Notification dispatch pipeline notice:', err?.message || err);
-    return savedNotif;
+    const status = Number(err?.status || 0);
+    const permanentFailure = [400, 403, 404].includes(status) && err?.code !== 'SESSION_REVOKED';
+    return detailed
+      ? { ok: false, notif: null, permanentFailure, status, error: err?.message || String(err || '') }
+      : null;
   }
 }
 
@@ -1139,9 +1298,10 @@ export async function markNotificationAsReadInCloud(notificationId) {
     notifications: list.map((n) => (n && n.id === notificationId ? { ...n, readByStaffIds: nextRead } : n))
   });
 
-  if (navigator.onLine !== false && auth?.currentUser) {
-    await updateNotificationStateForStaff(tenantId, notificationId, {
-      readByStaffIds: nextRead
+  if (navigator.onLine !== false && auth?.currentUser && staffSessionToken) {
+    await authedPushFetch('/api/push/notifications-state', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'read', notificationId })
     }).catch((err) => console.warn('[Notif] Mark read notice:', err));
   }
   return true;
@@ -1166,13 +1326,11 @@ export async function markAllVisibleNotificationsAsRead() {
     })
   });
 
-  if (navigator.onLine !== false && auth?.currentUser) {
-    await Promise.all(
-      unread.slice(0, 30).map((n) => {
-        const nextRead = [...new Set([...(n.readByStaffIds || []).map(String), staffId])];
-        return updateNotificationStateForStaff(tenantId, n.id, { readByStaffIds: nextRead }).catch(() => {});
-      })
-    );
+  if (navigator.onLine !== false && auth?.currentUser && staffSessionToken) {
+    await authedPushFetch('/api/push/notifications-state', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'read-all' })
+    }).catch(() => {});
   }
   return unread.length;
 }
@@ -1194,9 +1352,10 @@ export async function dismissNotificationForCurrentStaff(notificationId) {
     notifications: list.map((n) => (n && n.id === notificationId ? { ...n, dismissedByStaffIds: nextDismissed } : n))
   });
 
-  if (navigator.onLine !== false && auth?.currentUser) {
-    await updateNotificationStateForStaff(tenantId, notificationId, {
-      dismissedByStaffIds: nextDismissed
+  if (navigator.onLine !== false && auth?.currentUser && staffSessionToken) {
+    await authedPushFetch('/api/push/notifications-state', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'dismiss', notificationId })
     }).catch((err) => console.warn('[Notif] Dismiss notice:', err));
   }
   return true;

@@ -79,6 +79,7 @@ export const NOTIFICATION_CATEGORIES = [
     labelEn: 'Contacts & Call Logs',
     desc: 'تسجيل مكالمات أو زيارات ميدانية جديدة مع العملاء',
     requiredPerm: 'contacts.view_history',
+    secondaryPerm: 'clients.view_contact_history',
     sensitivityPerm: 'clients.view_sensitive',
     icon: '📞',
     defaultEnabled: true
@@ -168,7 +169,7 @@ export function getAllowedNotificationCategoriesForStaff(staff) {
   });
 }
 
-const ACTIVITY_RULE_MAP = {
+export const ACTIVITY_RULE_MAP = {
   // Credits
   CREDIT_ADDED: { category: 'credits', requiredPerm: 'credits.view', sensitivityPerm: 'clients.view_sensitive', deepLinkView: 'credits', deepLinkTab: '', priority: 'high' },
   CREDIT_UPDATED: { category: 'credits', requiredPerm: 'credits.view', sensitivityPerm: 'clients.view_sensitive', deepLinkView: 'credits', deepLinkTab: '', priority: 'normal' },
@@ -179,8 +180,8 @@ const ACTIVITY_RULE_MAP = {
   CLIENT_CREATED: { category: 'clients', requiredPerm: 'clients.view', sensitivityPerm: 'clients.view_sensitive', deepLinkView: 'detail', deepLinkTab: 'overview', priority: 'normal' },
   CLIENT_EDITED: { category: 'clients', requiredPerm: 'clients.view', sensitivityPerm: 'clients.view_sensitive', deepLinkView: 'detail', deepLinkTab: 'overview', priority: 'normal' },
   CLIENT_DELETED: { category: 'clients', requiredPerm: 'clients.view', secondaryPerm: 'clients.delete', sensitivityPerm: 'clients.view_sensitive', deepLinkView: 'list', deepLinkTab: '', priority: 'high' },
-  CLIENTS_STATUS_CLASSIFIED: { category: 'clients', requiredPerm: 'clients.view', sensitivityPerm: 'clients.view_sensitive', deepLinkView: 'list', deepLinkTab: '', priority: 'normal' },
-  GPS_CAPTURED: { category: 'clients', requiredPerm: 'clients.view', deepLinkView: 'detail', deepLinkTab: 'overview', priority: 'normal' },
+  CLIENTS_STATUS_CLASSIFIED: { category: 'clients', requiredPerm: 'clients.view', secondaryPerm: 'clients.cleanup', sensitivityPerm: 'clients.view_sensitive', deepLinkView: 'list', deepLinkTab: '', priority: 'normal' },
+  GPS_CAPTURED: { category: 'clients', requiredPerm: 'clients.view', secondaryPerm: 'clients.gps', sensitivityPerm: 'clients.view_sensitive', deepLinkView: 'detail', deepLinkTab: 'overview', priority: 'normal' },
 
   // Programs
   PROGRAM_ADDED: { category: 'programs', requiredPerm: 'programs.view', deepLinkView: 'detail', deepLinkTab: 'programs', priority: 'normal' },
@@ -200,8 +201,8 @@ const ACTIVITY_RULE_MAP = {
   REQUIREMENT_DELETED: { category: 'requirements', requiredPerm: 'features.view', secondaryPerm: 'backlog.view', deepLinkView: 'detail', deepLinkTab: 'requirements', priority: 'normal' },
 
   // Contacts
-  CONTACT_ADDED: { category: 'contacts', requiredPerm: 'contacts.view_history', sensitivityPerm: 'clients.view_sensitive', deepLinkView: 'detail', deepLinkTab: 'contacts', priority: 'normal' },
-  CONTACT_DELETED: { category: 'contacts', requiredPerm: 'contacts.view_history', sensitivityPerm: 'clients.view_sensitive', deepLinkView: 'detail', deepLinkTab: 'contacts', priority: 'normal' },
+  CONTACT_ADDED: { category: 'contacts', requiredPerm: 'contacts.view_history', secondaryPerm: 'clients.view_contact_history', sensitivityPerm: 'clients.view_sensitive', deepLinkView: 'detail', deepLinkTab: 'contacts', priority: 'normal' },
+  CONTACT_DELETED: { category: 'contacts', requiredPerm: 'contacts.view_history', secondaryPerm: 'clients.view_contact_history', sensitivityPerm: 'clients.view_sensitive', deepLinkView: 'detail', deepLinkTab: 'contacts', priority: 'normal' },
 
   // Tasks
   TASK_ADDED: { category: 'tasks', requiredPerm: 'tasks.view', deepLinkView: 'tasks', deepLinkTab: '', priority: 'high', routeToAssignee: true },
@@ -213,7 +214,7 @@ const ACTIVITY_RULE_MAP = {
   BACKUP_CREATED: { category: 'admin', requiredPerm: 'backup.view', deepLinkView: 'dashboard', deepLinkTab: '', priority: 'normal' },
   BACKUP_RESTORED: { category: 'admin', requiredPerm: 'backup.view', deepLinkView: 'dashboard', deepLinkTab: '', priority: 'urgent' },
   BACKUP_DELETED: { category: 'admin', requiredPerm: 'backup.view', deepLinkView: 'dashboard', deepLinkTab: '', priority: 'high' },
-  DATA_IMPORTED: { category: 'admin', requiredPerm: 'backup.view', deepLinkView: 'list', deepLinkTab: '', priority: 'high' },
+  DATA_IMPORTED: { category: 'admin', requiredPerm: 'backup.view', secondaryPerm: 'data.import', deepLinkView: 'list', deepLinkTab: '', priority: 'high' },
   DATA_EXPORTED: { category: 'admin', requiredPerm: 'backup.view', deepLinkView: 'dashboard', deepLinkTab: '', priority: 'normal' },
 
   STAFF_ADDED: { category: 'admin', requiredPerm: 'users.view', secondaryPerm: 'permissions.view', deepLinkView: 'employees', deepLinkTab: '', priority: 'high' },
@@ -223,13 +224,23 @@ const ACTIVITY_RULE_MAP = {
   SYSTEM_PURGE: { category: 'admin', requiredPerm: 'system.purge', deepLinkView: 'dashboard', deepLinkTab: '', priority: 'urgent' }
 };
 
+export function isKnownActivityType(type) {
+  const key = String(type || '').toUpperCase().trim();
+  return Boolean(key && ACTIVITY_RULE_MAP[key]);
+}
+
 export function getNotificationRuleForActivityType(type) {
-  return ACTIVITY_RULE_MAP[String(type || '')] || {
+  const key = String(type || '').toUpperCase().trim();
+  if (key && ACTIVITY_RULE_MAP[key]) {
+    return { ...ACTIVITY_RULE_MAP[key], known: true };
+  }
+  return {
     category: 'system',
     requiredPerm: 'dashboard.view',
     deepLinkView: 'dashboard',
     deepLinkTab: '',
-    priority: 'normal'
+    priority: 'normal',
+    known: false
   };
 }
 
@@ -245,6 +256,8 @@ export function redactSensitiveNotificationText(text, fallbackSafe = '') {
   let out = raw;
   // Redact email addresses
   out = out.replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, '[بريد محمي]');
+  // Redact monetary amounts (e.g. 45,000 دج, +20000 DA, 1500.50 DZD)
+  out = out.replace(/(?:[+-]?\d[\d.,\s]*\s*(?:دج|DA|DZD)(?=$|[\s.,،؛:()\]|])|(?:دج|DA|DZD)\s*[+-]?\d[\d.,\s]*)/gi, '[مبلغ محمي]');
   // Redact phone / CCP / RIB long digit sequences (8+ digits or Algerian 05/06/07/02 numbers)
   out = out.replace(/(?:\+?213[\s-]?\d[\d\s-]{6,14}|\b0[235679]\d(?:[\s.-]?\d{2,3}){3,4}\b|\b\d{8,24}\b)/g, '••••••');
   return out.slice(0, 500);
@@ -325,11 +338,14 @@ export function buildNotificationFromActivity(activity, tenantId, options = {}) 
     return null;
   }
 
-  const type = String(activity.type);
+  const type = String(activity.type).toUpperCase().trim();
   const rule = getNotificationRuleForActivityType(type);
+  if (!rule.known) {
+    return null;
+  }
   const meta = activity.meta || {};
 
-  const actorStaffId = String(activity.userId || 'gerant');
+  const actorStaffId = String(meta.actorStaffId || activity.userId || '').trim() || 'unknown_actor';
   const actorName = String(activity.userName || 'مستخدم CRM').slice(0, 100);
   const clientId = activity.clientId !== null && activity.clientId !== undefined && Number.isFinite(Number(activity.clientId))
     ? Number(activity.clientId)
@@ -354,20 +370,32 @@ export function buildNotificationFromActivity(activity, tenantId, options = {}) 
   const safeTitle = String(activity.title || 'تحديث جديد في PROGILIC CRM').trim().slice(0, 200);
   const rawBody = `${actorName}: ${String(activity.description || safeTitle).trim()}`.slice(0, 500);
 
+  const containsSensitivePayload = Boolean(
+    rule.sensitivityPerm ||
+    /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/.test(`${safeTitle} ${rawBody}`) ||
+    /(?:\+?213[\s-]?\d[\d\s-]{6,14}|\b0[235679]\d(?:[\s.-]?\d{2,3}){3,4}\b|\b\d{8,24}\b)/.test(`${safeTitle} ${rawBody}`) ||
+    /\d[\d.,\s]*\s*(?:دج|DA|DZD)/i.test(`${safeTitle} ${rawBody}`)
+  );
+
   let safeBody = '';
   if (rule.category === 'credits') {
     safeBody = `${actorName} قام بتحديث سجل مالي${clientName ? ` للعميل (${clientName})` : ''}`.slice(0, 500);
-  } else if (rule.sensitivityPerm) {
-    safeBody = redactSensitiveNotificationText(rawBody, `${actorName}: ${safeTitle}`);
   } else {
-    safeBody = rawBody;
+    safeBody = redactSensitiveNotificationText(rawBody, `${actorName}: ${safeTitle}`);
   }
 
+  const effectiveSensitivityPerm = rule.sensitivityPerm || (containsSensitivePayload ? 'clients.view_sensitive' : '');
+
+  const activityId = activity.id ? String(activity.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128) : '';
+
   const entityId = String(
-    meta.creditId || meta.taskId || meta.issueId || meta.programId || meta.reqId || meta.contactId || activity.id || ''
+    meta.creditId || meta.taskId || meta.issueId || meta.programId || meta.reqId || meta.contactId || meta.backupId || meta.targetStaffId || ''
   ).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
 
-  const notifId = String(options.notificationId || `ntf_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`)
+  const notifId = String(
+    options.notificationId ||
+    (activityId ? `ntf_${activityId}` : `ntf_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`)
+  )
     .replace(/[^a-zA-Z0-9_-]/g, '_')
     .slice(0, 128);
 
@@ -384,12 +412,13 @@ export function buildNotificationFromActivity(activity, tenantId, options = {}) 
   return {
     id: notifId,
     uid: String(tenantId || activity.actorUid || ''),
+    activityId,
     idempotencyKey,
     type,
     category: rule.category,
     requiredPerm: rule.requiredPerm,
     ...(rule.secondaryPerm ? { secondaryPerm: rule.secondaryPerm } : {}),
-    ...(rule.sensitivityPerm ? { sensitivityPerm: rule.sensitivityPerm } : {}),
+    ...(effectiveSensitivityPerm ? { sensitivityPerm: effectiveSensitivityPerm } : {}),
     actorStaffId,
     actorName,
     targetStaffIds,
@@ -424,7 +453,7 @@ export function filterNotificationsForStaff(notifications, staffMember, options 
 
     const evalRes = evaluateStaffNotificationEligibility(staffMember, n, null, {
       ignorePreferences: true,
-      allowSelf: options.includeOwnActions !== false,
+      allowSelf: Boolean(options.includeOwnActions),
       forLockScreen: false
     });
     if (!evalRes.eligible) continue;
@@ -432,6 +461,7 @@ export function filterNotificationsForStaff(notifications, staffMember, options 
     const readBy = Array.isArray(n.readByStaffIds) ? n.readByStaffIds.map(String) : [];
     result.push({
       ...n,
+      displayTitle: evalRes.redactSensitive ? redactSensitiveNotificationText(n.title) : n.title,
       displayBody: evalRes.redactSensitive ? (n.safeBody || redactSensitiveNotificationText(n.body)) : n.body,
       isRead: readBy.includes(staffId)
     });

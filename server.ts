@@ -5,7 +5,7 @@ import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import { SYSTEM_PROMPT, buildUserPrompt } from './src/business/ai/prompts.js';
-import { attachPushApiMiddlewares } from './server/pushEngine.js';
+import { attachPushApiMiddlewares, startAutonomousOutboxScheduler } from './server/pushEngine.js';
 
 function loadDotEnvFile() {
   const envPath = path.resolve(process.cwd(), '.env');
@@ -67,8 +67,9 @@ async function startServer() {
   const distIndex = path.join(distDir, 'index.html');
   const isDev = process.env.NODE_ENV === 'development' || !fs.existsSync(distIndex);
 
-  // Attach authenticated Web Push API routes (/api/push/*)
+  // Attach authenticated Web Push API routes (/api/push/*) & autonomous outbox scheduler
   attachPushApiMiddlewares(app);
+  startAutonomousOutboxScheduler({ intervalMs: 60_000 });
 
   // Gemini AI Gateway route (/api/ai)
   app.post('/api/ai', async (req: Request, res: Response) => {

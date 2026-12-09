@@ -1,4 +1,5 @@
-import { S, staffUsers, currentStaffUser, setStaffUsers, setCurrentStaffUser, isGerant, hasPermission, getActiveTenantId, currentUser, updateState } from '../../state/store.js';
+import { S, currentStaffUser, setStaffUsers, setCurrentStaffUser, isGerant, hasPermission, getActiveTenantId, currentUser, updateState } from '../../state/store.js';
+import { auth } from '../../firebase/config.js';
 import { showToast } from '../../utils/toast.js';
 import { R } from '../../presentation/render-core.js';
 import { t } from '../../utils/i18n.js';
@@ -12,7 +13,9 @@ import {
   bindCurrentStaffToDevice,
   unbindDeviceOnStaffLogout,
   syncStaffPoliciesToPushServer,
-  consumePendingDeepLink
+  consumePendingDeepLink,
+  establishStaffSessionFromServer,
+  clearStaffNotificationRuntimeState
 } from '../notificationService.js';
 
 function ensureOnlineForMutation() {
@@ -32,35 +35,26 @@ window.loginStaff = function(staffId, password) {
   const cleanPass = (password || '').trim();
   if (!cleanPass) {
     showToast(t("يرجى إدخال كلمة المرور للمتابعة."), "error");
-    return;
+    return false;
   }
 
   const staffList = S.staffUsers || [];
   const found = staffList.find(s => s.id === staffId || s.username === staffId);
   if (!found) {
     showToast(t("الموظف غير موجود في هذا الحساب."), "error");
-    return;
+    return false;
   }
-  if (found.status === 'معطل') {
+  if (found.status === 'معطل' || found.status === 'inactive') {
     showToast(t("هذا الحساب معطل حالياً من طرف المسؤول العام (Gérant)."), "error");
-    return;
+    return false;
   }
 
   let isValid = false;
   let needsCredentialPersist = false;
   if (found.passwordHash && found.passwordSalt) {
     isValid = verifyPassword(cleanPass, found.passwordHash, found.passwordSalt);
-    // Backward compatibility: If Gérant has default salt/hash and enters 'admin'
-    if (!isValid && found.role === 'GERANT' && cleanPass === 'admin') {
-      isValid = true;
-      const { hash, salt } = hashPassword('admin');
-      found.passwordHash = hash;
-      found.passwordSalt = salt;
-      needsCredentialPersist = true;
-      setStaffUsers(staffList, getActiveTenantId());
-    }
   } else if (found.password) {
-    // Migration helper for legacy accounts: verify and auto-upgrade to salted hash
+    // Migration helper for legacy accounts without passwordHash: verify and upgrade to salted hash
     if (found.password === cleanPass) {
       isValid = true;
       const { hash, salt } = hashPassword(cleanPass);
@@ -72,7 +66,7 @@ window.loginStaff = function(staffId, password) {
       setStaffUsers(staffList, getActiveTenantId());
     }
   } else if (found.role === 'GERANT') {
-    // For Gérant account owner without a password yet, set this entered password as their secure password
+    // First-time setup only when Gérant document has no passwordHash at all
     isValid = true;
     const { hash, salt } = hashPassword(cleanPass);
     found.passwordHash = hash;
@@ -83,50 +77,133 @@ window.loginStaff = function(staffId, password) {
 
   if (!isValid) {
     showToast(t("كلمة المرور غير صحيحة. يرجى إدخال كلمة المرور الصحيحة."), "error");
-    return;
+    return false;
   }
 
   const tenantId = getActiveTenantId();
-  if (
-    needsCredentialPersist &&
-    tenantId &&
-    S.isOnline &&
-    (typeof navigator === 'undefined' || navigator.onLine !== false) &&
-    !S.quotaExceeded &&
-    !(typeof globalThis !== 'undefined' && globalThis.__progilicFirestoreQuotaExceeded)
-  ) {
-    saveEmployeeForTenant(tenantId, found).catch(err => {
-      if (classifyFirestoreError(err) === 'quota-exceeded') {
-        handleFirestoreQuotaExceeded('loginStaff', err);
-      } else {
-        console.warn("Failed persisting upgraded staff credentials:", err);
-      }
-    });
-  }
-
+  clearStaffNotificationRuntimeState();
+  S.notifModalOpen = false;
+  S.notifSettingsModalOpen = false;
   setCurrentStaffUser(found);
   S.showStaffPortal = false;
-  bindCurrentStaffToDevice(found).catch(console.warn);
-  consumePendingDeepLink().catch(console.warn);
   showToast(t("مرحباً بك، ") + (found.name || found.fullName) + ` (${found.position || 'موظف'})`, "success");
   R();
+
+  const canReachCloud =
+    Boolean(auth?.currentUser) &&
+    S.isOnline &&
+    (typeof navigator === 'undefined' || navigator.onLine !== false);
+
+  (async () => {
+    try {
+      if (
+        needsCredentialPersist &&
+        tenantId &&
+        canReachCloud &&
+        !S.quotaExceeded &&
+        !(typeof globalThis !== 'undefined' && globalThis.__progilicFirestoreQuotaExceeded)
+      ) {
+        await saveEmployeeForTenant(tenantId, found).catch(err => {
+          if (classifyFirestoreError(err) === 'quota-exceeded') {
+            handleFirestoreQuotaExceeded('loginStaff', err);
+          } else {
+            console.warn("Failed persisting upgraded staff credentials:", err);
+          }
+        });
+      }
+
+      let activeStaff = found;
+      if (canReachCloud) {
+        try {
+          const sessionRes = await establishStaffSessionFromServer({
+            action: 'login',
+            staffId: found.id,
+            password: cleanPass
+          });
+          if (sessionRes?.staff) {
+            activeStaff = sessionRes.staff;
+            setCurrentStaffUser(activeStaff, tenantId);
+          }
+        } catch (srvErr) {
+          const st = Number(srvErr?.status || 0);
+          if (st === 401 || st === 403 || st === 404) {
+            clearStaffNotificationRuntimeState();
+            setCurrentStaffUser(null);
+            S.showStaffPortal = true;
+            showToast(srvErr?.message || t("تم رفض تسجيل الدخول من الخادم."), "error");
+            R();
+            return;
+          }
+          console.warn('[Auth] Server staff session notice:', srvErr?.message || srvErr);
+        }
+      }
+
+      await bindCurrentStaffToDevice(activeStaff).catch(console.warn);
+      await consumePendingDeepLink().catch(console.warn);
+    } catch (e) {
+      console.warn('[Auth] Post-login binding notice:', e);
+    }
+  })();
+
+  return true;
 };
 
-window.switchStaffDirectly = function(staffId) {
+window.switchStaffDirectly = async function(staffId) {
+  if (!isGerant() && !hasPermission('account.manage_sessions')) {
+    showToast(t("عذراً، لا تملك صلاحية تبديل حسابات الموظفين مباشرة."), "error");
+    return false;
+  }
   const staffList = S.staffUsers || [];
   const found = staffList.find(s => s.id === staffId);
-  if (!found) return;
-  setCurrentStaffUser({ ...found });
+  if (!found) {
+    showToast(t("الموظف غير موجود في هذا الحساب."), "error");
+    return false;
+  }
+  if (found.status === 'معطل' || found.status === 'inactive') {
+    showToast(t("لا يمكن التبديل إلى حساب معطل من الإدارة."), "error");
+    return false;
+  }
+
+  await unbindDeviceOnStaffLogout().catch(() => {});
+  clearStaffNotificationRuntimeState();
+  S.notifModalOpen = false;
+  S.notifSettingsModalOpen = false;
+
+  let verifiedStaff = { ...found };
+  if (auth?.currentUser && S.isOnline && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+    try {
+      const sessionRes = await establishStaffSessionFromServer({
+        action: 'switch',
+        targetStaffId: found.id
+      });
+      if (sessionRes?.staff) {
+        verifiedStaff = sessionRes.staff;
+      }
+    } catch (srvErr) {
+      const st = Number(srvErr?.status || 0);
+      if (st === 401 || st === 403 || st === 404) {
+        showToast(srvErr?.message || t("فشل التحقق السحابي لتبديل الحساب."), "error");
+        return false;
+      }
+    }
+  }
+
+  setCurrentStaffUser(verifiedStaff);
   S.showStaffPortal = false;
   S.showStaffManager = false;
-  bindCurrentStaffToDevice(found).catch(console.warn);
-  showToast(t("تم التبديل وتجربة حساب: ") + (found.name || found.fullName), "info");
+  bindCurrentStaffToDevice(verifiedStaff).catch(console.warn);
+  showToast(t("تم التبديل وتجربة حساب: ") + (verifiedStaff.name || verifiedStaff.fullName), "info");
   R();
+  return true;
 };
 
 window.logoutStaff = function() {
   unbindDeviceOnStaffLogout().catch(console.warn);
+  clearStaffNotificationRuntimeState();
   setCurrentStaffUser(null);
+  S.notifModalOpen = false;
+  S.notifSettingsModalOpen = false;
+  S.showStaffManager = false;
   S.showStaffPortal = true;
   showToast(t("تم تسجيل خروج الموظف وفتح بوابة تبديل المستخدمين."), "info");
   R();
@@ -179,8 +256,9 @@ window.saveStaffMember = async function(form) {
 
   let passwordHash = existing?.passwordHash || null;
   let passwordSalt = existing?.passwordSalt || null;
+  const hasNewPassword = Boolean(form.password && form.password.trim());
 
-  if (form.password && form.password.trim()) {
+  if (hasNewPassword) {
     const res = hashPassword(form.password.trim());
     passwordHash = res.hash;
     passwordSalt = res.salt;
@@ -190,6 +268,13 @@ window.saveStaffMember = async function(form) {
   const initialPerms = existing && existing.permissions && Object.keys(existing.permissions).length > 0
     ? existing.permissions
     : buildDeptPermissions(dept);
+  const nextStatus = form.status || existing?.status || 'نشط';
+  const nextRole = form.role || (id === 'gerant' ? 'GERANT' : 'employee');
+  const prevSessionVersion = Number.isFinite(Number(existing?.sessionVersion)) ? Math.max(0, Math.floor(Number(existing.sessionVersion))) : 0;
+  const shouldBumpSessionVersion = Boolean(
+    existing && (hasNewPassword || nextStatus !== (existing.status || 'نشط') || nextRole !== (existing.role || 'employee'))
+  );
+  const nextSessionVersion = shouldBumpSessionVersion ? prevSessionVersion + 1 : prevSessionVersion;
 
   const staffObj = {
     ...(existing || {}),
@@ -205,8 +290,9 @@ window.saveStaffMember = async function(form) {
     tasks: form.tasks || '',
     passwordHash,
     passwordSalt,
-    status: form.status || existing?.status || 'نشط',
-    role: form.role || (id === 'gerant' ? 'GERANT' : 'employee'),
+    status: nextStatus,
+    role: nextRole,
+    sessionVersion: nextSessionVersion,
     permissions: initialPerms,
     createdAt: existing?.createdAt || new Date().toISOString().split('T')[0],
     updatedAt: new Date().toISOString()
@@ -233,10 +319,17 @@ window.saveStaffMember = async function(form) {
   }
 
   setStaffUsers(staffList, tenantId);
-  syncStaffPoliciesToPushServer(tenantId, staffList).catch(console.warn);
   if (S.currentStaffUser && S.currentStaffUser.id === id) {
     setCurrentStaffUser(staffObj, tenantId);
+    if (shouldBumpSessionVersion && hasNewPassword) {
+      await establishStaffSessionFromServer({
+        action: 'login',
+        staffId: id,
+        password: form.password.trim()
+      }).catch(() => {});
+    }
   }
+  syncStaffPoliciesToPushServer(tenantId, staffList).catch(console.warn);
 
   // Log audit activity after server ack
   const isEdit = existingIndex >= 0;
@@ -244,7 +337,9 @@ window.saveStaffMember = async function(form) {
     null,
     isEdit ? ActivityType.STAFF_EDITED : ActivityType.STAFF_ADDED,
     isEdit ? "تعديل بيانات وصلاحيات موظف" : "إضافة موظف جديد",
-    `تم ${isEdit ? 'تعديل بيانات وصلاحيات' : 'تسجيل حساب'} الموظف "${staffObj.name}" (${staffObj.department || staffObj.position}).`
+    `تم ${isEdit ? 'تعديل بيانات وصلاحيات' : 'تسجيل حساب'} الموظف "${staffObj.name}" (${staffObj.department || staffObj.position}).`,
+    'online-crm',
+    { targetStaffId: staffObj.id }
   ).catch(console.warn);
 
   showToast(t("تم حفظ بيانات الموظف بنجاح في السحابة!"), "success");
@@ -314,7 +409,7 @@ window.confirmDeleteEmployeeWithAdminPassword = async function(id, adminPassword
   const remaining = (S.staffUsers || []).filter(e => e.id !== targetId);
   setStaffUsers(remaining, tenantId);
   syncStaffPoliciesToPushServer(tenantId, remaining).catch(console.warn);
-  logActivity(null, ActivityType.STAFF_DELETED, "حذف حساب موظف", `تم حذف حساب الموظف (${targetId}) بواسطة كلمة مرور المسؤول العام.`).catch(console.warn);
+  logActivity(null, ActivityType.STAFF_DELETED, "حذف حساب موظف", `تم حذف حساب الموظف (${targetId}) بواسطة كلمة مرور المسؤول العام.`, 'online-crm', { targetStaffId: targetId }).catch(console.warn);
   showToast(t("تم التحقق من كلمة مرور المسؤول وحذف حساب المستخدم من السحابة بنجاح."), "success");
   window.__deleteTargetEmpId = null;
   S.modal = null;
@@ -347,7 +442,8 @@ window.toggleStaffPermission = async function(staffId, permKey) {
   }
 
   perms[permKey] = nextVal;
-  const updatedStaff = { ...staffList[idx], permissions: perms, updatedAt: new Date().toISOString() };
+  const nextSessionVersion = Math.max(0, Math.floor(Number(staffList[idx].sessionVersion || 0))) + 1;
+  const updatedStaff = { ...staffList[idx], permissions: perms, sessionVersion: nextSessionVersion, updatedAt: new Date().toISOString() };
 
   updateState({ isMutating: true });
   try {
@@ -370,7 +466,7 @@ window.toggleStaffPermission = async function(staffId, permKey) {
     setCurrentStaffUser(updatedStaff, tenantId);
   }
 
-  logActivity(null, ActivityType.STAFF_EDITED, "تعديل صلاحية مستخدم", `تم ${nextVal ? 'منح' : 'سحب'} الصلاحية (${permKey}) للموظف "${updatedStaff.name}".`).catch(console.warn);
+  logActivity(null, ActivityType.STAFF_EDITED, "تعديل صلاحية مستخدم", `تم ${nextVal ? 'منح' : 'سحب'} الصلاحية (${permKey}) للموظف "${updatedStaff.name}".`, 'online-crm', { targetStaffId: updatedStaff.id, permKey }).catch(console.warn);
   showToast(t("تم تحديث الصلاحية وحفظها في السحابة"), "success");
   R();
 };
@@ -400,7 +496,8 @@ window.grantAllStaffPermissions = async function(staffId, grant) {
   ALL_PERMISSIONS.forEach(p => {
     perms[p] = !!grant;
   });
-  const updatedStaff = { ...staffList[idx], permissions: perms, updatedAt: new Date().toISOString() };
+  const nextSessionVersion = Math.max(0, Math.floor(Number(staffList[idx].sessionVersion || 0))) + 1;
+  const updatedStaff = { ...staffList[idx], permissions: perms, sessionVersion: nextSessionVersion, updatedAt: new Date().toISOString() };
 
   updateState({ isMutating: true });
   try {
@@ -427,7 +524,9 @@ window.grantAllStaffPermissions = async function(staffId, grant) {
     null,
     ActivityType.STAFF_EDITED,
     "تعديل جميع صلاحيات موظف",
-    `تم ${grant ? 'منح' : 'إلغاء'} جميع الصلاحيات للموظف "${updatedStaff.name}".`
+    `تم ${grant ? 'منح' : 'إلغاء'} جميع الصلاحيات للموظف "${updatedStaff.name}".`,
+    'online-crm',
+    { targetStaffId: updatedStaff.id }
   ).catch(console.warn);
   showToast(grant ? t("تم منح جميع الصلاحيات بنجاح") : t("تم إلغاء جميع الصلاحيات"), "success");
   R();
@@ -461,7 +560,8 @@ window.grantStaffGroupPermissions = async function(staffId, groupId, grant) {
     perms[p.key] = !!grant;
   });
 
-  const updatedStaff = { ...staffList[idx], permissions: perms, updatedAt: new Date().toISOString() };
+  const nextSessionVersion = Math.max(0, Math.floor(Number(staffList[idx].sessionVersion || 0))) + 1;
+  const updatedStaff = { ...staffList[idx], permissions: perms, sessionVersion: nextSessionVersion, updatedAt: new Date().toISOString() };
 
   updateState({ isMutating: true });
   try {
@@ -489,7 +589,9 @@ window.grantStaffGroupPermissions = async function(staffId, groupId, grant) {
     null,
     ActivityType.STAFF_EDITED,
     "تعديل صلاحيات مجموعة موظف",
-    `تم ${grant ? 'منح' : 'إلغاء'} صلاحيات مجموعة "${group.title || group.id}" للموظف "${updatedStaff.name}".`
+    `تم ${grant ? 'منح' : 'إلغاء'} صلاحيات مجموعة "${group.title || group.id}" للموظف "${updatedStaff.name}".`,
+    'online-crm',
+    { targetStaffId: updatedStaff.id, groupId: group.id }
   ).catch(console.warn);
   showToast(grant ? t("تم منح صلاحيات المجموعة بنجاح") : t("تم إلغاء صلاحيات المجموعة"), "success");
   if (typeof R === 'function') R();
@@ -518,7 +620,8 @@ window.applyStaffDeptPreset = async function(staffId, deptId) {
   }
 
   const presetPerms = buildDeptPermissions(deptId);
-  const updatedStaff = { ...staffList[idx], permissions: presetPerms, updatedAt: new Date().toISOString() };
+  const nextSessionVersion = Math.max(0, Math.floor(Number(staffList[idx].sessionVersion || 0))) + 1;
+  const updatedStaff = { ...staffList[idx], permissions: presetPerms, sessionVersion: nextSessionVersion, updatedAt: new Date().toISOString() };
 
   updateState({ isMutating: true });
   try {
@@ -541,7 +644,7 @@ window.applyStaffDeptPreset = async function(staffId, deptId) {
     setCurrentStaffUser(updatedStaff, tenantId);
   }
 
-  logActivity(null, ActivityType.STAFF_EDITED, "تطبيق قالب صلاحيات قسم", `تم تطبيق قالب صلاحيات "${deptId}" للموظف "${updatedStaff.name}".`).catch(console.warn);
+  logActivity(null, ActivityType.STAFF_EDITED, "تطبيق قالب صلاحيات قسم", `تم تطبيق قالب صلاحيات "${deptId}" للموظف "${updatedStaff.name}".`, 'online-crm', { targetStaffId: updatedStaff.id, deptId }).catch(console.warn);
   showToast(t("تم تطبيق قالب صلاحيات القسم بنجاح ومزامنته سحابياً."), "success");
   if (typeof R === 'function') R();
 };
@@ -564,7 +667,8 @@ window.toggleStaffAccountStatus = async function(staffId) {
   }
 
   const nextStatus = staffList[idx].status === 'معطل' ? 'نشط' : 'معطل';
-  const updatedStaff = { ...staffList[idx], status: nextStatus, updatedAt: new Date().toISOString() };
+  const nextSessionVersion = Math.max(0, Math.floor(Number(staffList[idx].sessionVersion || 0))) + 1;
+  const updatedStaff = { ...staffList[idx], status: nextStatus, sessionVersion: nextSessionVersion, updatedAt: new Date().toISOString() };
 
   updateState({ isMutating: true });
   try {
@@ -583,6 +687,14 @@ window.toggleStaffAccountStatus = async function(staffId) {
   staffList[idx] = updatedStaff;
   setStaffUsers(staffList, tenantId);
   syncStaffPoliciesToPushServer(tenantId, staffList).catch(console.warn);
+  logActivity(
+    null,
+    ActivityType.STAFF_EDITED,
+    nextStatus === 'معطل' ? "تعطيل حساب موظف" : "تنشيط حساب موظف",
+    `تم ${nextStatus === 'معطل' ? 'تعطيل' : 'إعادة تنشيط'} حساب الموظف "${updatedStaff.name || updatedStaff.fullName}".`,
+    'online-crm',
+    { targetStaffId: updatedStaff.id, nextStatus }
+  ).catch(console.warn);
   showToast(nextStatus === 'معطل' ? t("تم تعطيل حساب المستخدم وسحب وصوله فوراً.") : t("تم إعادة تنشيط حساب المستخدم بنجاح."), "success");
   if (typeof R === 'function') R();
 };

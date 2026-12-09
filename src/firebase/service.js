@@ -1734,12 +1734,16 @@ export function sanitizePushDeviceForFirestore(device, tenantId) {
     staffId: String(device?.staffId || '').slice(0, 128),
     staffName: String(device?.staffName || '').slice(0, 100),
     active: Boolean(device?.active),
+    removed: Boolean(device?.removed),
     platform: String(device?.platform || 'web').slice(0, 40) || 'web',
     deviceLabel: String(device?.deviceLabel || '').slice(0, 120),
     permissionState: permState,
     endpoint: cleanSub ? cleanSub.endpoint : String(device?.endpoint || '').slice(0, 1000),
     subscription: cleanSub,
     prefs: cleanPrefs,
+    ...(typeof device?.deviceAttestation === 'string' && /^[a-f0-9]{64}$/.test(device.deviceAttestation)
+      ? { deviceAttestation: device.deviceAttestation }
+      : {}),
     createdAt: String(device?.createdAt || nowIso).slice(0, 40),
     updatedAt: String(device?.updatedAt || nowIso).slice(0, 40)
   };
@@ -1840,11 +1844,12 @@ export function sanitizeNotificationForFirestore(notif, tenantId) {
   const out = {
     id: safeId,
     uid: String(tenantId || notif?.uid || ''),
+    activityId: String(notif?.activityId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128),
     idempotencyKey: String(notif?.idempotencyKey || safeId).slice(0, 160),
     type: String(notif?.type || 'SYSTEM').slice(0, 60),
     category,
     requiredPerm: String(notif?.requiredPerm || '').slice(0, 80),
-    actorStaffId: String(notif?.actorStaffId || 'gerant').slice(0, 128),
+    actorStaffId: (String(notif?.actorStaffId || '').trim() || 'unknown_actor').slice(0, 128),
     actorName: String(notif?.actorName || '').slice(0, 100),
     targetStaffIds: safeArr(notif?.targetStaffIds),
     targetDepartment: String(notif?.targetDepartment || '').slice(0, 60),

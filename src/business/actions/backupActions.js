@@ -3,7 +3,7 @@ import { persist, loadClientSubcollectionsIfNeeded } from '../storage.js';
 import { R } from '../../presentation/render-core.js';
 import { logActivity, ActivityType, getTimeline } from '../timelineService.js';
 import { getBackups, deleteBackup } from '../idbStorage.js';
-import { createSnapshotBackup, restoreFromBackup, downloadBackupJSON } from '../backupService.js';
+import { createSnapshotBackup, restoreFromBackup, downloadBackupJSON, mirrorBackupOrQueue } from '../backupService.js';
 import { auth, googleProvider, facebookProvider, appleProvider } from '../../firebase/config.js';
 import { signInWithPopup, signOut, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, sendEmailVerification, updateProfile } from 'firebase/auth';
 import { gv, gc2, gc, gn, td } from '../../utils/index.js';
@@ -17,7 +17,8 @@ import {
   updateClientTransaction, 
   deleteClientTransaction, 
   saveClientSubItemTransaction, 
-  deleteClientSubItemTransaction 
+  deleteClientSubItemTransaction,
+  saveTenantBackup
 } from '../../firebase/service.js';
 
 
@@ -53,8 +54,39 @@ export async function triggerManualBackup() {
   try {
     const backup = await createSnapshotBackup(currentUser.uid, reason, clients, S.stats, S.nid);
     if (backup) {
-      logActivity(null, ActivityType.BACKUP_CREATED, "إنشاء نسخة احتياطية", `تم إنشاء نسخة احتياطية يدوية للنظام: "${reason}".`).catch(console.warn);
-      showToast(t("تم إنشاء النسخة الاحتياطية بنجاح!"), "success");
+      const mirrorRes = await mirrorBackupOrQueue(currentUser.uid, backup, saveTenantBackup);
+      if (mirrorRes.storageFailed) {
+        updateState({ timelineCloudStatus: 'storage-failed' });
+        showToast(t("تم إنشاء النسخة محلياً، لكن تعذر حفظ مرآتها أو تجهيزها للمزامنة في التخزين الدائم للمتصفح."), "error");
+        await loadBackupsList();
+        return;
+      }
+      if (mirrorRes.permanent) {
+        await logActivity(
+          null,
+          ActivityType.BACKUP_CREATED,
+          "إنشاء نسخة احتياطية",
+          `تم إنشاء نسخة احتياطية يدوية محلية للنظام: "${reason}" (لم تُرفع للسحابة).`,
+          'local',
+          { backupId: mirrorRes.backupId, backupMirrorPermanentError: true }
+        ).catch(console.warn);
+        showToast(t("بقيت النسخة الاحتياطية محلية فقط ولم تُرفع إلى السحابة بسبب رفض الصلاحيات؛ لن يتم إرسال إشعار."), "error");
+        await loadBackupsList();
+        return;
+      }
+      await logActivity(
+        null,
+        ActivityType.BACKUP_CREATED,
+        "إنشاء نسخة احتياطية",
+        `تم إنشاء نسخة احتياطية يدوية للنظام: "${reason}".`,
+        mirrorRes.mirrored ? 'online-crm' : 'local',
+        { backupId: mirrorRes.backupId }
+      ).catch(console.warn);
+      if (S.timelineCloudStatus === 'storage-failed') {
+        showToast(t("تم إنشاء النسخة محلياً، لكن تعذر حفظ سجل النشاط أو تجهيزه للمزامنة في التخزين الدائم."), "error");
+      } else {
+        showToast(t("تم إنشاء النسخة الاحتياطية بنجاح!"), "success");
+      }
       await loadBackupsList();
     }
   } catch (err) {
@@ -79,7 +111,6 @@ export async function triggerRestore(backupId) {
   try {
     const ok = await restoreFromBackup(currentUser.uid, backupId);
     if (ok) {
-      logActivity(null, ActivityType.BACKUP_RESTORED, "استرجاع نسخة احتياطية", `تم استرجاع النظام بنجاح من النسخة الاحتياطية (${backupId}).`).catch(console.warn);
       closeModal();
       R();
     }
@@ -97,7 +128,7 @@ export async function downloadBackup(backupId, format = 'json') {
   const backup = S.backups.find(b => b.id === backupId);
   if (backup) {
     downloadBackupJSON(backup, format);
-    logActivity(null, ActivityType.DATA_EXPORTED, "تحميل نسخة احتياطية", `تم تحميل النسخة الاحتياطية (${backupId}) بصيغة ${format}.`).catch(console.warn);
+    logActivity(null, ActivityType.DATA_EXPORTED, "تحميل نسخة احتياطية", `تم تحميل النسخة الاحتياطية (${backupId}) بصيغة ${format}.`, 'online-crm', { backupId, format }).catch(console.warn);
   }
 }
 
@@ -116,7 +147,7 @@ export async function triggerDeleteBackup(backupId) {
   if (!confirmed) return;
   try {
     await deleteBackup(currentUser.uid, backupId);
-    logActivity(null, ActivityType.BACKUP_DELETED, "حذف نسخة احتياطية", `تم حذف النسخة الاحتياطية (${backupId}).`).catch(console.warn);
+    logActivity(null, ActivityType.BACKUP_DELETED, "حذف نسخة احتياطية", `تم حذف النسخة الاحتياطية (${backupId}).`, 'online-crm', { backupId }).catch(console.warn);
     showToast(t("تم حذف النسخة الاحتياطية بنجاح."), "success");
     await loadBackupsList();
   } catch (err) {

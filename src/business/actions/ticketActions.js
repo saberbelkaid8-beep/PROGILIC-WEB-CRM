@@ -436,7 +436,6 @@ export async function saveIssue(editId) {
         : `تم تعديل تذكرة المشكلة: "${d.title}".`,
       isQueued ? 'local' : 'online-crm',
       {
-        activityId: transitionedToResolved ? `act_issue_resolved_${c.id}_${d.id}` : undefined,
         issueId: d.id,
         clientName: c.fullName,
         title: d.title,
@@ -552,7 +551,6 @@ export async function markSolved(cid, iid) {
     `تم وضع علامة "محلول" على المشكلة: "${iss.title}". وصف الحل: "${sol || 'تم تقديم الدعم وحل المشكلة.'}"`,
     isQueued ? 'local' : 'online-crm',
     {
-      activityId: `act_issue_resolved_${cid}_${iid}`,
       issueId: iid,
       clientName: c.fullName,
       title: iss.title

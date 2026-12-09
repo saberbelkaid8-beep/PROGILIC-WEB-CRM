@@ -6,8 +6,65 @@
 
 import { saveBackup, getBackups, deleteBackup } from './idbStorage.js';
 import { S, clients, setClients, updateState } from '../state/store.js';
-import { logActivity, ActivityType } from './timelineService.js';
+import {
+  logActivity,
+  ActivityType,
+  enqueuePendingBackupMirror,
+  removePendingBackupMirror,
+  markBackupMirrorPermanentlyFailed
+} from './timelineService.js';
+import { saveTenantBackup } from '../firebase/service.js';
 import { showToast } from '../utils/toast.js';
+
+export function buildBackupMirrorPayload(backup) {
+  const cleanId = String(backup?.id || '').trim();
+  return {
+    ...backup,
+    id: cleanId,
+    clientCount: Array.isArray(backup?.clients) ? backup.clients.length : Number(backup?.clientCount || 0) || 0,
+    clients: Array.isArray(backup?.clients) && backup.clients.length <= 250 ? backup.clients : []
+  };
+}
+
+export async function mirrorBackupOrQueue(uid, backup, saveTenantBackupFn = saveTenantBackup) {
+  const cleanBackupId = String(backup?.id || '').trim();
+  if (!uid || !cleanBackupId) {
+    return { mirrored: false, queued: false, permanent: true, storageFailed: false, backupId: '' };
+  }
+
+  const mirrorPayload = buildBackupMirrorPayload(backup);
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+  const isQuotaBlocked = Boolean(S.quotaExceeded || globalThis?.__progilicFirestoreQuotaExceeded);
+
+  if (isOnline && !isQuotaBlocked && typeof saveTenantBackupFn === 'function') {
+    try {
+      await saveTenantBackupFn(uid, mirrorPayload);
+      await removePendingBackupMirror(uid, cleanBackupId);
+      return { mirrored: true, queued: false, permanent: false, storageFailed: false, backupId: cleanBackupId };
+    } catch (err) {
+      const code = String(err?.code || err?.classification || '').toLowerCase();
+      const status = Number(err?.status || err?.statusCode || 0);
+      const isPermanent = code === 'permission-denied' || code === 'invalid-argument' || status === 400 || status === 403;
+      if (isPermanent) {
+        console.warn('[Backup] Permanent cloud backup mirror failure:', err);
+        await removePendingBackupMirror(uid, cleanBackupId);
+        await markBackupMirrorPermanentlyFailed(uid, cleanBackupId, err?.code || err?.message || 'PERMANENT_REJECTED');
+        return { mirrored: false, queued: false, permanent: true, storageFailed: false, backupId: cleanBackupId, error: err };
+      }
+      console.warn('[Backup] Transient cloud backup mirror failure; queueing offline mirror:', err);
+    }
+  }
+
+  const queueRes = await enqueuePendingBackupMirror(uid, mirrorPayload);
+  return {
+    mirrored: false,
+    queued: Boolean(queueRes?.ok),
+    permanent: false,
+    storageFailed: !queueRes?.ok,
+    backupId: cleanBackupId,
+    error: queueRes?.error || ''
+  };
+}
 
 /**
  * Creates a snapshot backup and handles rolling 30-backup cleanup.
@@ -113,10 +170,17 @@ export async function restoreFromBackup(uid, backupId) {
     return false;
   }
 
+  const cleanRequestedId = String(backupId || '').trim();
+  if (!cleanRequestedId) {
+    showToast("معرف النسخة الاحتياطية غير صالح.", "error");
+    return false;
+  }
+
   try {
     const list = await getBackups(uid);
-    const targetBackup = list.find(b => b.id === backupId);
-    if (!targetBackup) {
+    const targetBackup = list.find(b => b && String(b.id) === cleanRequestedId);
+    const effectiveBackupId = String(targetBackup?.id || '').trim();
+    if (!targetBackup || !effectiveBackupId) {
       showToast("لم يتم العثور على النسخة الاحتياطية المحددة.", "error");
       return false;
     }
@@ -142,17 +206,42 @@ export async function restoreFromBackup(uid, backupId) {
       stats: restoredStats
     });
 
-    // Log this restore event into the timeline of all clients, or generally
+    // Ensure backup doc exists in Firestore (or durable offline mirror queue) BEFORE logging/dispatching BACKUP_RESTORED
+    const mirrorRes = await mirrorBackupOrQueue(uid, { ...targetBackup, id: effectiveBackupId }, saveTenantBackup);
+
+    if (mirrorRes.storageFailed) {
+      updateState({ timelineCloudStatus: 'storage-failed' });
+      showToast("تم استرجاع البيانات محلياً، لكن تعذر حفظ مرآة النسخة أو تجهيزها للمزامنة في التخزين الدائم للمتصفح.", "error");
+      return true;
+    }
+
+    if (mirrorRes.permanent) {
+      await logActivity(
+        null,
+        ActivityType.BACKUP_RESTORED,
+        "استرجاع نسخة احتياطية",
+        `تم استرجاع النظام محلياً إلى النسخة المؤرشفة: ${targetBackup.reason} (لم تُرفع للسحابة).`,
+        'local',
+        { backupId: effectiveBackupId, backupTimestamp: targetBackup.timestamp, backupMirrorPermanentError: true }
+      );
+      showToast("تم استرجاع النسخة محلياً، لكن بقيت محلية فقط ولم تُرفع إلى السحابة؛ لن يتم إرسال إشعار.", "error");
+      return true;
+    }
+
     await logActivity(
-      null, 
-      ActivityType.BACKUP_RESTORED, 
-      "استرجاع نسخة احتياطية", 
+      null,
+      ActivityType.BACKUP_RESTORED,
+      "استرجاع نسخة احتياطية",
       `تم استرجاع النظام بنجاح إلى النسخة المؤرشفة: ${targetBackup.reason}`,
-      'restore',
-      { backupId, backupTimestamp: targetBackup.timestamp }
+      mirrorRes.mirrored ? 'restore' : 'local',
+      { backupId: effectiveBackupId, backupTimestamp: targetBackup.timestamp }
     );
 
-    showToast("تم استرجاع النسخة الاحتياطية والبيانات بنجاح! تم حفظ نسخة من حالتك السابقة تلقائياً.", "success");
+    if (S.timelineCloudStatus === 'storage-failed') {
+      showToast("تم استرجاع البيانات محلياً، لكن تعذر حفظ سجل النشاط للمزامنة في التخزين الدائم.", "error");
+    } else {
+      showToast("تم استرجاع النسخة الاحتياطية والبيانات بنجاح! تم حفظ نسخة من حالتك السابقة تلقائياً.", "success");
+    }
     return true;
   } catch (err) {
     console.error("[Backup Restore] Critical failure during restore:", err);
