@@ -1,14 +1,14 @@
 {
   "appName": "crm",
-  "timestamp": "2026-12-09T11:39:04.066Z",
+  "timestamp": "2026-12-11T11:05:09.539Z",
   "nodeVersion": "v22.23.5",
   "platform": "linux",
   "build": {
-    "durationMs": 1106,
-    "durationSeconds": 1.11,
-    "totalFiles": 21,
-    "totalSizeBytes": 4056734,
-    "totalSizeFormatted": "3.87 MB"
+    "durationMs": 1292,
+    "durationSeconds": 1.29,
+    "totalFiles": 19,
+    "totalSizeBytes": 2663351,
+    "totalSizeFormatted": "2.54 MB"
   },
   "dependencies": {
     "productionCount": 7,
@@ -22,54 +22,44 @@
       "sizeFormatted": "100.95 KB"
     },
     {
-      "file": "assets/clientStatus-C5-c6NeF.js",
-      "sizeBytes": 191926,
-      "sizeFormatted": "187.43 KB"
+      "file": "assets/clientStatus-Gptamo13.js",
+      "sizeBytes": 162017,
+      "sizeFormatted": "158.22 KB"
     },
     {
-      "file": "assets/firebase-auth-Bu2Q97TD.js",
-      "sizeBytes": 362696,
-      "sizeFormatted": "354.2 KB"
+      "file": "assets/firebase-auth-CXveYfaB.js",
+      "sizeBytes": 112491,
+      "sizeFormatted": "109.85 KB"
     },
     {
-      "file": "assets/firebase-core-NUZ187dd.js",
-      "sizeBytes": 755,
-      "sizeFormatted": "755 B"
+      "file": "assets/firebase-core-vtucQ9Gq.js",
+      "sizeBytes": 77,
+      "sizeFormatted": "77 B"
     },
     {
-      "file": "assets/firebase-firestore-N0DZM3Fd.js",
-      "sizeBytes": 1203463,
-      "sizeFormatted": "1.15 MB"
+      "file": "assets/firebase-firestore-BkEgsEUE.js",
+      "sizeBytes": 583741,
+      "sizeFormatted": "570.06 KB"
     },
     {
-      "file": "assets/index-CAGVl4_o.css",
-      "sizeBytes": 166326,
-      "sizeFormatted": "162.43 KB"
+      "file": "assets/index-BEnH57Ss.css",
+      "sizeBytes": 123302,
+      "sizeFormatted": "120.41 KB"
     },
     {
-      "file": "assets/index-D0wleXXy.js",
-      "sizeBytes": 1375300,
-      "sizeFormatted": "1.31 MB"
+      "file": "assets/index-Dz7vScNt.js",
+      "sizeBytes": 1086524,
+      "sizeFormatted": "1.04 MB"
     },
     {
-      "file": "assets/notificationService-yB75J4rM.js",
-      "sizeBytes": 78063,
-      "sizeFormatted": "76.23 KB"
+      "file": "assets/search-engine-Cypk3f61.js",
+      "sizeBytes": 17488,
+      "sizeFormatted": "17.08 KB"
     },
     {
-      "file": "assets/rolldown-runtime-D3KUYPsf.js",
-      "sizeBytes": 412,
-      "sizeFormatted": "412 B"
-    },
-    {
-      "file": "assets/search-engine-kIVgGAHY.js",
-      "sizeBytes": 61492,
-      "sizeFormatted": "60.05 KB"
-    },
-    {
-      "file": "assets/store-CNgpyj8C.js",
-      "sizeBytes": 289858,
-      "sizeFormatted": "283.06 KB"
+      "file": "assets/store-Dd8S31dx.js",
+      "sizeBytes": 249378,
+      "sizeFormatted": "243.53 KB"
     },
     {
       "file": "css/components.css",
@@ -108,8 +98,8 @@
     },
     {
       "file": "index.html",
-      "sizeBytes": 2802,
-      "sizeFormatted": "2.74 KB"
+      "sizeBytes": 4692,
+      "sizeFormatted": "4.58 KB"
     },
     {
       "file": "manifest.webmanifest",

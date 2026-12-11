@@ -1,9 +1,11 @@
-import { S, clients, hasPermission, isGerant } from '../state/store.js';
-import { BUSINESS_TYPES, PLATFORMS, PROGRAM_TYPES, PROGRAM_VERSIONS, ISSUE_TYPES, PRIORITY_LEVELS, ISSUE_STATUSES, ISSUE_SOURCES, REQ_STATUSES, IMPACT_LEVELS, WILAYAS } from '../constants/index.js';
-import { gc, selOpts, td, wOpts, actTypeOpts, esc, isClosedIssueStatus, normalizeIssuePriority } from '../utils/index.js';
+import { S, clients, staffUsers, currentStaffUser, hasPermission, isGerant } from '../state/store.js';
+import { BUSINESS_TYPES, PLATFORMS, PROGRAM_TYPES, PROGRAM_VERSIONS, ISSUE_TYPES, PRIORITY_LEVELS, ISSUE_STATUSES, ISSUE_SOURCES, REQ_STATUSES, TASK_STATUSES, IMPACT_LEVELS, WILAYAS } from '../constants/index.js';
+import { gc, selOpts, td, wOpts, actTypeOpts, esc, isOpenIssueStatus, isClosedIssueStatus, normalizeIssuePriority } from '../utils/index.js';
 import { DEPARTMENTS, normalizeDepartmentId } from '../business/employeeService.js';
+import { TASK_DEPARTMENTS } from '../business/taskService.js';
 import { getPurgeAuditLogs } from '../business/purgeService.js';
 import { computeScore, scoreColor } from '../business/intelligence.js';
+import { evaluateIssueSla } from '../business/customerHealth.js';
 import { normalizeProgramCategory } from '../business/programMetrics.js';
 import { getClientProgramGroups } from '../business/versionSync.js';
 import {
@@ -110,6 +112,7 @@ export function renderModal(){
   if(m==='viewCreditPayments')html=renderCreditDetailModal();
   if(m==='notificationCenter')html=renderNotificationCenterModal();
   if(m==='notificationSettings')html=renderNotificationSettingsModal();
+  if(m==='addTask'||m==='editTask')html=renderTaskModal();
   const isSuperWide = m === 'licensesExplorer';
   const isWide = m === 'geoReport' || m === 'ticketsAndReqs' || m === 'healthScoreExplainer' || m === 'dbPurge' || m === 'clientCleanup' || m === 'viewCreditPayments' || m === 'addCredit' || m === 'editCredit' || m === 'notificationCenter' || m === 'notificationSettings' || isSuperWide;
   return`<div class="mbk"><div class="msheet" style="direction: ${S.lang === 'ar' ? 'rtl' : 'ltr'}; ${isSuperWide ? 'max-width:1080px; width:96vw; max-height:94vh;' : isWide ? 'max-width:920px; width:95vw;' : ''}">${html}</div></div>`;
@@ -154,6 +157,19 @@ function renderClientModal(){
     <div class="fgroup">
       <label class="flbl">${t('تاريخ البدء / التسجيل')} <span style="color:var(--brand);font-weight:600">(${t('ترخيص مدى الحياة')})</span></label>
       <input type="date" class="fctl" id="f_sd" value="${c.startDate||(isConf?td():'')}">
+    </div>
+    <div class="frow">
+      <div class="fgroup">
+        <label class="flbl">${t('حالة عقد الدعم')} <span style="font-size:11px;color:var(--muted)">(${t('اختياري')})</span></label>
+        <select class="fctl" id="f_scs">
+          <option value="">${t('غير محدد')}</option>
+          ${['ساري', 'قيد التجديد', 'منتهي', 'غير محدد'].map(opt => `<option value="${opt}"${c.supportContractStatus === opt ? ' selected' : ''}>${t(opt)}</option>`).join('')}
+        </select>
+      </div>
+      <div class="fgroup">
+        <label class="flbl">${t('تاريخ التجديد')} <span style="font-size:11px;color:var(--muted)">(${t('اختياري')})</span></label>
+        <input type="date" class="fctl" id="f_rd" value="${esc(c.renewalDate || '')}">
+      </div>
     </div>
     ${!isEdit ? (() => {
       return `
@@ -940,7 +956,10 @@ function renderAuditTabContent(auditLogs) {
 }
 
 function renderStaffMemberModal(){
-  const st = S.form || {};
+  const formId = S.form?.id;
+  const st = (formId && Array.isArray(staffUsers)
+    ? staffUsers.find(u => u && String(u.id) === String(formId))
+    : null) || S.form || {};
   const isEdit = !!st.id;
   return `
     <div class="mhdr">
@@ -948,7 +967,7 @@ function renderStaffMemberModal(){
       <button class="mclose" onclick="closeModal()">×</button>
     </div>
     <div class="frow">
-      <div class="fgroup"><label class="flbl">اسم الموظف *</label><input class="fctl" id="sm_name" value="${esc(st.name || '')}"></div>
+      <div class="fgroup"><label class="flbl">اسم الموظف *</label><input class="fctl" id="sm_name" value="${esc(st.name || st.fullName || '')}"></div>
       <div class="fgroup"><label class="flbl">اسم المستخدم / المعرّف</label><input class="fctl" id="sm_username" value="${esc(st.username || '')}"></div>
     </div>
     <div class="frow">
@@ -959,7 +978,7 @@ function renderStaffMemberModal(){
           ${(() => {
             const curDept = normalizeDepartmentId(st.department || 'technique');
             return DEPARTMENTS.map(dept =>
-              `<option value="${esc(dept.id)}" ${curDept === dept.id ? 'selected' : ''}>${esc(dept.label)}</option>`
+              `<option value="${esc(dept.id)}" ${curDept === dept.id ? 'selected' : ''}>${esc(t(dept.name || dept.titleAr || dept.label || dept.id))}</option>`
             ).join('');
           })()}
         </select>
@@ -984,7 +1003,7 @@ function renderStaffMemberModal(){
         supervisor: document.getElementById('sm_sup').value,
         password: document.getElementById('sm_pwd') ? document.getElementById('sm_pwd').value : '',
         tasks: document.getElementById('sm_tasks').value,
-        role: '${st.role || 'employee'}'
+        role: '${esc(st.role || 'employee')}'
       })">حفظ الموظف</button>
     </div>
   `;
@@ -1187,8 +1206,14 @@ export function renderTicketsAndReqsModal() {
   if (curTab === 'issues' && canIssues) {
     displayItems = allIssues.filter(i => {
       if (curFilter !== 'all') {
-        if (['عاجل', 'عالية', 'متوسطة', 'منخفضة'].includes(curFilter) && normalizeIssuePriority(i.priority) !== curFilter) return false;
-        if (['جديد', 'مفتوح', 'قيد المعالجة', 'محلول', 'مغلق'].includes(curFilter) && i.status !== curFilter) return false;
+        if (curFilter === 'urgent_open') {
+          if (!isOpenIssueStatus(i.status) || !['عاجل', 'عالية'].includes(normalizeIssuePriority(i.priority))) return false;
+        } else if (curFilter === 'sla_breached') {
+          if (!isOpenIssueStatus(i.status) || !evaluateIssueSla(i).breached) return false;
+        } else {
+          if (['عاجل', 'عالية', 'متوسطة', 'منخفضة'].includes(curFilter) && normalizeIssuePriority(i.priority) !== curFilter) return false;
+          if (['جديد', 'مفتوح', 'قيد المعالجة', 'محلول', 'مغلق'].includes(curFilter) && i.status !== curFilter) return false;
+        }
       }
       if (curSearch) {
         const txt = `${i.title || ''} ${i.clientName || ''} ${i.notes || ''} ${i.type || ''}`.toLowerCase();
@@ -2070,6 +2095,86 @@ export function renderClientCleanupModal() {
           ? `${mIc('clock', 14)} <span>${t('جاري تطبيق التصنيف...')}</span>`
           : `${mIc('check', 14)} <span>${t('تطبيق التصنيف على قاعدة البيانات')} (<span class="num">${plan.changesCount}</span>)</span>`}
       </button>
+    </div>
+  `;
+}
+
+function renderTaskModal() {
+  const isEdit = S.modal === 'editTask';
+  const eid = isEdit && S.form?.eid ? String(S.form.eid) : null;
+  const existing = eid ? (S.tasks || []).find(x => String(x?.id) === eid) : null;
+  const prefill = (!isEdit && S.form?.prefill) ? S.form.prefill : {};
+
+  const curTitle = existing?.title || prefill.title || '';
+  const curDesc = existing?.description || prefill.description || '';
+  const curResult = existing?.resultNote || '';
+  const curClientId = existing?.clientId ?? prefill.clientId ?? '';
+  const curStaffId = existing?.assignedStaffId || prefill.assignedStaffId || currentStaffUser?.id || '';
+  const curDept = normalizeDepartmentId(existing?.department || prefill.department || currentStaffUser?.department || 'suivi');
+  const curStatus = existing?.status || prefill.status || 'مفتوحة';
+  const curPrio = existing?.priority || prefill.priority || 'متوسطة';
+  const curDue = existing?.dueDate || prefill.dueDate || td();
+
+  const canAssign = hasPermission('tasks.assign');
+  const activeStaff = (staffUsers || []).filter(s => s && s.status !== 'معطل');
+  const activeClients = (clients || []).filter(Boolean).slice(0, 500);
+
+  return `
+    <div class="mhd">
+      <h3>${mIc('check', 16)} ${isEdit ? t('تعديل مهمة متابعة') : t('إنشاء مهمة متابعة جديدة')}</h3>
+      <button type="button" class="xbtn" onclick="closeModal()">✕</button>
+    </div>
+    <div class="mbd">
+      <div class="fg">
+        <div class="fgi ff">
+          <label class="fl">${t('عنوان المهمة *')}</label>
+          <input class="fctl" id="ft_t" value="${esc(curTitle)}" placeholder="${t('مثال: متابعة تجديد الاشتراك أو تفعيل الميزة')}">
+        </div>
+        <div class="fgi">
+          <label class="fl">${t('الحالة')}</label>
+          <select class="fctl" id="ft_st">${selOpts(TASK_STATUSES, curStatus)}</select>
+        </div>
+        <div class="fgi">
+          <label class="fl">${t('الأولوية')}</label>
+          <select class="fctl" id="ft_prio">${selOpts(PRIOS, curPrio)}</select>
+        </div>
+        <div class="fgi">
+          <label class="fl">${t('تاريخ الاستحقاق / المتابعة')}</label>
+          <input type="date" class="fctl" id="ft_due" value="${esc(curDue)}">
+        </div>
+        <div class="fgi">
+          <label class="fl">${t('القسم المسؤول')}</label>
+          <select class="fctl" id="ft_dept" ${!canAssign && isEdit ? 'disabled' : ''}>
+            ${TASK_DEPARTMENTS.map(d => `<option value="${esc(d.id)}"${curDept === d.id ? ' selected' : ''}>${t(d.titleAr)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="fgi">
+          <label class="fl">${t('الموظف المكلف')}</label>
+          <select class="fctl" id="ft_staff" ${!canAssign ? 'disabled' : ''}>
+            <option value="">${t('— غير مسند —')}</option>
+            ${activeStaff.map(st => `<option value="${esc(st.id)}"${String(curStaffId) === String(st.id) ? ' selected' : ''}>${esc(st.fullName || st.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="fgi">
+          <label class="fl">${t('العميل المرتبط (اختياري)')}</label>
+          <select class="fctl" id="ft_client">
+            <option value="">${t('— مهمة عامة بدون عميل —')}</option>
+            ${activeClients.map(c => `<option value="${esc(String(c.id))}"${String(curClientId) === String(c.id) ? ' selected' : ''}>${esc(c.fullName)}${c.company ? ` — ${esc(c.company)}` : ''}</option>`).join('')}
+          </select>
+        </div>
+        <div class="fgi ff">
+          <label class="fl">${t('التفاصيل والملاحظات')}</label>
+          <textarea class="fctl" id="ft_desc" rows="3" placeholder="${t('تفاصيل الإجراء المطلوب...')}">${esc(curDesc)}</textarea>
+        </div>
+        <div class="fgi ff">
+          <label class="fl">${t('النتيجة المحققة (عند التقدم أو الإنجاز)')}</label>
+          <textarea class="fctl" id="ft_res" rows="2" placeholder="${t('ملخص ما تم إنجازه أو رد العميل...')}">${esc(curResult)}</textarea>
+        </div>
+      </div>
+    </div>
+    <div class="facts">
+      <button type="button" class="btn btn-primary" onclick="saveTask('${isEdit && eid ? esc(eid) : 'null'}')">${mIc('save', 14)} ${isEdit ? t('حفظ التعديلات') : t('إنشاء المهمة')}</button>
+      <button type="button" class="btn btn-ghost" onclick="closeModal()">${t('إلغاء')}</button>
     </div>
   `;
 }

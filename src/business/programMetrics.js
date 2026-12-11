@@ -557,7 +557,7 @@ export function filterRecentDashboardActivities(activities, clientsList, allowed
       badgeColor = '#991B1B';
       badgeBg = '#FEF2F2';
     } else if (isProgVersionSync) {
-      badgeTag = 'ترقية إصدار';
+      badgeTag = 'مزامنة إصدار';
       badgeColor = '#047857';
       badgeBg = '#ECFDF5';
     } else if (isProgEdit) {
@@ -591,4 +591,89 @@ export function filterRecentDashboardActivities(activities, clientsList, allowed
   }
 
   return result;
+}
+
+export function computeExecutiveSummary({
+  clientsList = [],
+  fleet = null,
+  alerts = [],
+  riskItems = [],
+  crossIssues = [],
+  allIssues = [],
+  allReqs = [],
+  totalOpenIssuesCount = 0
+} = {}) {
+  const safeClients = Array.isArray(clientsList) ? clientsList.filter(c => c && typeof c === 'object') : [];
+  const total = safeClients.length;
+  let active = 0;
+  let prospective = 0;
+  let stopped = 0;
+  const sectorMap = new Map();
+
+  for (const c of safeClients) {
+    const st = String(c.status || '').trim();
+    if (st === 'متوقف') stopped++;
+    else if (st === 'محتمل' || st === 'قيد المتابعة' || st === 'غير مؤكد' || st === 'تجريبي') prospective++;
+    else active++;
+
+    const sectorName = c.businessType || 'غير محدد';
+    const progs = Array.isArray(c.programs) ? c.programs.filter(Boolean) : [];
+    const devices = progs.length > 0
+      ? progs.reduce((s, p) => s + Math.max(1, Number(p.installationsCount) || 1), 0)
+      : Math.max(0, Number(c.installationsCount) || 0);
+    if (!sectorMap.has(sectorName)) {
+      sectorMap.set(sectorName, { name: sectorName, count: 0, devices: 0 });
+    }
+    const sec = sectorMap.get(sectorName);
+    sec.count += 1;
+    sec.devices += devices;
+  }
+
+  const safeIssues = Array.isArray(allIssues) ? allIssues.filter(Boolean) : [];
+  const solvedCount = safeIssues.filter(i => i.status === 'محلول' || i.status === 'مغلق').length;
+  const issueTotal = safeIssues.length > 0 ? safeIssues.length : (solvedCount + totalOpenIssuesCount);
+  const resolutionRatePct = issueTotal > 0 ? Math.round((solvedCount / issueTotal) * 100) : 100;
+  const featureOppsCount = safeIssues.filter(i => i.featureOpp).length;
+  const crossIssuesCount = Array.isArray(crossIssues) ? crossIssues.length : 0;
+
+  const totalDevices = fleet?.totalLicensedDevices ?? safeClients.reduce((s, c) => {
+    const progs = Array.isArray(c.programs) ? c.programs.filter(Boolean) : [];
+    return s + (progs.length > 0
+      ? progs.reduce((a, p) => a + Math.max(1, Number(p.installationsCount) || 1), 0)
+      : Math.max(0, Number(c.installationsCount) || 0));
+  }, 0);
+  const fleetDevicesPerClient = total > 0 ? Number((totalDevices / total).toFixed(1)) : 0;
+
+  const topSectors = Array.from(sectorMap.values())
+    .sort((a, b) => (b.count - a.count) || (b.devices - a.devices));
+
+  const safeAlerts = Array.isArray(alerts) ? alerts.filter(Boolean) : [];
+  const safeRisks = Array.isArray(riskItems) ? riskItems.filter(Boolean) : [];
+
+  return {
+    lifecycle: {
+      total,
+      active,
+      prospective,
+      stopped
+    },
+    supportHealth: {
+      solvedCount,
+      openCount: totalOpenIssuesCount,
+      resolutionRatePct,
+      featureOppsCount,
+      crossIssuesCount,
+      pendingReqsCount: Array.isArray(allReqs) ? allReqs.filter(r => r && r.status !== 'مرفوض' && r.status !== 'منفذ').length : 0
+    },
+    fleetDevicesPerClient,
+    topSectors,
+    radar: {
+      alertsOnly: safeAlerts,
+      riskOnly: safeRisks,
+      all: [
+        ...safeAlerts.map(a => ({ kind: 'alert', ...a })),
+        ...safeRisks.map(r => ({ kind: 'risk', ...r }))
+      ]
+    }
+  };
 }

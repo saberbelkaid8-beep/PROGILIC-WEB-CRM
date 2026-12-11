@@ -277,6 +277,33 @@ export async function establishStaffSessionFromServer({ action = 'login', staffI
   return res;
 }
 
+const LAST_SEEN_NOTIF_TS_PREFIX = 'progilic_notif_seen_ts_';
+
+function getSeenNotifWatermarkKey(tid, staffId) {
+  return `${LAST_SEEN_NOTIF_TS_PREFIX}${String(tid || 'default')}_${String(staffId || 'staff')}`;
+}
+
+function readSeenNotifWatermark(tid, staffId) {
+  try {
+    if (typeof localStorage === 'undefined' || !tid || !staffId) return 0;
+    const raw = localStorage.getItem(getSeenNotifWatermarkKey(tid, staffId));
+    const parsed = Number(raw || 0);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
+function writeSeenNotifWatermark(tid, staffId, tsMs) {
+  try {
+    if (typeof localStorage === 'undefined' || !tid || !staffId) return;
+    const safeTs = Math.floor(Number(tsMs || 0));
+    if (safeTs > 0) {
+      localStorage.setItem(getSeenNotifWatermarkKey(tid, staffId), String(safeTs));
+    }
+  } catch (_) {}
+}
+
 export async function fetchNotificationsViaApi({ triggerIncoming = true } = {}) {
   const tid = resolveTenantUidSafe();
   if (!tid || tid === 'offline-tenant') return S.notifications || [];
@@ -285,24 +312,65 @@ export async function fetchNotificationsViaApi({ triggerIncoming = true } = {}) 
 
   const res = await authedPushFetch('/api/push/notifications', { method: 'GET' });
   const list = Array.isArray(res?.notifications) ? res.notifications : [];
+  const staffId = String(currentStaffUser?.id || '').trim();
+  const nowMs = Date.now();
+  const storedLastSeenTs = readSeenNotifWatermark(tid, staffId);
+  const prefs = getCurrentDevicePrefs();
+  const isFirstFetch = !hasInitialServerNotifFetch;
+  hasInitialServerNotifFetch = true;
 
-  if (!hasInitialServerNotifFetch) {
-    hasInitialServerNotifFetch = true;
-    for (const n of list) {
-      if (n && n.id) seenServerNotifIds.add(String(n.id));
+  let maxNotifTs = storedLastSeenTs;
+  const unseenCandidates = [];
+
+  for (const n of list) {
+    if (!n || !n.id) continue;
+    const nid = String(n.id);
+    const createdMs = Date.parse(String(n.createdAt || ''));
+    if (Number.isFinite(createdMs) && createdMs > maxNotifTs) {
+      maxNotifTs = createdMs;
     }
-  } else if (triggerIncoming) {
-    const nowMs = Date.now();
-    for (const n of list) {
-      if (!n || !n.id) continue;
-      const nid = String(n.id);
-      if (seenServerNotifIds.has(nid)) continue;
-      seenServerNotifIds.add(nid);
-      const createdMs = Date.parse(String(n.createdAt || ''));
-      if (!Number.isFinite(createdMs) || (nowMs - createdMs) <= 120_000) {
-        handleIncomingRealtimeNotification(n).catch(() => {});
+
+    if (seenServerNotifIds.has(nid)) continue;
+    seenServerNotifIds.add(nid);
+
+    if (!triggerIncoming || !currentStaffUser) continue;
+
+    const readBy = Array.isArray(n.readByStaffIds) ? n.readByStaffIds.map(String) : [];
+    const dismissedBy = Array.isArray(n.dismissedByStaffIds) ? n.dismissedByStaffIds.map(String) : [];
+    if (staffId && (readBy.includes(staffId) || dismissedBy.includes(staffId))) continue;
+    if (dispatchedLocallyNotifIds.has(nid)) continue;
+
+    const evalRes = evaluateStaffNotificationEligibility(currentStaffUser, n, prefs, {
+      allowSelf: false,
+      forLockScreen: false
+    });
+    if (!evalRes.eligible) continue;
+
+    const isWithin24h = !Number.isFinite(createdMs) || (nowMs - createdMs) <= 86_400_000;
+    if (!isWithin24h) continue;
+
+    if (isFirstFetch) {
+      const catchupThreshold = storedLastSeenTs > 0 ? storedLastSeenTs : (nowMs - 600_000);
+      if (Number.isFinite(createdMs) && createdMs > catchupThreshold) {
+        unseenCandidates.push(n);
       }
+    } else {
+      unseenCandidates.push(n);
     }
+  }
+
+  if (triggerIncoming && unseenCandidates.length > 0) {
+    const directItems = unseenCandidates.slice(0, 3);
+    for (const item of directItems) {
+      handleIncomingRealtimeNotification(item).catch(() => {});
+    }
+    if (unseenCandidates.length > 3 && typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      showToast(`لديك ${unseenCandidates.length} إشعارات جديدة وصلت أثناء عدم الاتصال أو إغلاق التطبيق.`, 'info', 6000);
+    }
+  }
+
+  if (staffId) {
+    writeSeenNotifWatermark(tid, staffId, Math.max(nowMs, maxNotifTs));
   }
 
   const prev = Array.isArray(S.notifications) ? S.notifications : [];

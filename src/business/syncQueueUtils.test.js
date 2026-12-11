@@ -1,4 +1,4 @@
-import test from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import {
   isQueueableSyncError,
@@ -10,8 +10,10 @@ import {
 test('isQueueableSyncError returns true only for offline/transient failures and false for permission/quota/conflict/validation errors', () => {
   assert.equal(isQueueableSyncError({ code: 'network-offline' }), true);
   assert.equal(isQueueableSyncError({ code: 'unavailable' }), true);
+  assert.equal(isQueueableSyncError({ code: 'internal' }), true);
   assert.equal(isQueueableSyncError({ code: 'firestore_timeout' }), true);
   assert.equal(isQueueableSyncError({ message: 'Failed to fetch due to network error' }), true);
+  assert.equal(isQueueableSyncError({ message: "WebChannelConnection RPC 'Listen' stream transport errored" }), true);
 
   assert.equal(isQueueableSyncError({ code: 'permission-denied' }), false);
   assert.equal(isQueueableSyncError({ code: 'resource-exhausted' }), false);

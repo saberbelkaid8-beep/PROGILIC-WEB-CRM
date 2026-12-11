@@ -243,7 +243,10 @@ describe('Dashboard Executive Summary, Contracts & Priority Sync', () => {
     expect(applyFilters(clients).map(c => c.id)).toEqual([4, 3]);
 
     const listHtml = renderList();
-    expect(listHtml).toContain('بلا تواصل');
+    expect(listHtml).toContain('منقطع');
+    expect(listHtml).not.toContain("setFil('بلا تواصل')");
+    expect(listHtml).not.toContain("setFil('تجديدات قريبة')");
+    expect(listHtml).not.toContain("setFil('تجديدات متجاوزة')");
   });
 
   it('supports عاجلة normalization plus urgent_open and sla_breached filters in Tickets modal', () => {

@@ -11,7 +11,8 @@ const RETRYABLE_SYNC_CODES = new Set([
   'unavailable',
   'deadline-exceeded',
   'aborted',
-  'cancelled'
+  'cancelled',
+  'internal'
 ]);
 
 const NON_RETRYABLE_SYNC_CODES = new Set([
@@ -40,7 +41,16 @@ export function isQueueableSyncError(error, classification = null) {
   }
 
   if (RETRYABLE_SYNC_CODES.has(code)) return true;
-  if (msg.includes('offline') || msg.includes('network') || msg.includes('failed to fetch') || msg.includes('timeout')) {
+  if (
+    msg.includes('offline') ||
+    msg.includes('network') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('load failed') ||
+    msg.includes('timeout') ||
+    msg.includes('transport') ||
+    msg.includes('webchannel') ||
+    msg.includes('stream')
+  ) {
     return true;
   }
   return false;

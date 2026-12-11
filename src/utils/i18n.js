@@ -92,6 +92,11 @@ export const frDict = {
   "قيد التجديد": "En cours de renouvellement",
   "غير محدد": "Non défini",
   "تجديدات قادمة": "Renouvellements à venir",
+  "تجديدات متجاوزة": "Renouvellements en retard",
+  "تجديدات قريبة": "Proches échéances",
+  "بلا تواصل": "Sans contact",
+  "حالة عقد الدعم": "Statut du contrat de support",
+  "تاريخ التجديد": "Date de renouvellement",
   "خلال": "Dans",
   "يوماً": "jours",
 
@@ -616,6 +621,11 @@ export const enDict = {
   "قيد التجديد": "Under Renewal",
   "غير محدد": "Unspecified",
   "تجديدات قادمة": "Upcoming Renewals",
+  "تجديدات متجاوزة": "Overdue Renewals",
+  "تجديدات قريبة": "Renewals Due Soon",
+  "بلا تواصل": "No Contact",
+  "حالة عقد الدعم": "Support Contract Status",
+  "تاريخ التجديد": "Renewal Date",
   "خلال": "Within",
   "يوماً": "days",
 
@@ -2056,6 +2066,7 @@ Object.assign(extraTranslations, {
   "تزامن مباشر مع Firestore": ["Synchronisation en direct avec Firestore", "Live Firestore Sync"],
   "تزامن تلقائي مباشر مع CRM و Firestore": ["Synchronisation auto en temps réel avec le CRM et Firestore", "Real-time auto-sync with CRM & Firestore"],
   "جاري التزامن التلقائي مع Firestore...": ["Synchronisation auto vers Firestore...", "Auto-syncing to Firestore..."],
+  "جاري إعادة المزامنة التلقائية مع السحابة...": ["Reconnexion et synchronisation auto avec le cloud...", "Auto-reconnecting and syncing with Cloud..."],
   "تزامن محلي (بانتظار الإنترنت)": ["Synchronisation locale (hors ligne)", "Local sync (offline)"],
   "وضع القراءة المؤقت": ["Mode lecture en cache", "Cached read mode"],
   "العودة للتزامن المباشر": ["Revenir au temps réel", "Return to Live Sync"],
@@ -2296,6 +2307,11 @@ const literalUiTranslations = {
     fr: "PORTAIL D'ACCÈS UTILISATEUR PROGILIC CRM",
     en: "PROGILIC CRM • USER ACCESS PORTAL"
   },
+  "PROGILIC CRM · USER ACCESS PORTAL": {
+    ar: "بوابة مستخدمي PROGILIC CRM",
+    fr: "PORTAIL D'ACCÈS UTILISATEUR PROGILIC CRM",
+    en: "PROGILIC CRM • USER ACCESS PORTAL"
+  },
   "USER ACCESS PORTAL": {
     ar: "بوابة المستخدمين",
     fr: "PORTAIL D'ACCÈS UTILISATEUR",
@@ -2488,9 +2504,17 @@ function translateDynamicText(str, lang) {
 }
 
 const protectedContentSelector = [
+  'input', 'textarea', '[contenteditable="true"]',
+  'code', 'pre',
+  '.client-name', '.staff-name', '.staff-position', '.staff-supervisor',
+  '[data-user-content="true"]', '[data-no-translate="true"]', '[translate="no"]'
+].join(',');
+
+const protectedAttrSelector = [
   'input:focus', 'textarea:focus', '[contenteditable="true"]:focus',
   'code', 'pre',
-  '[data-no-translate="true"]', '[translate="no"]'
+  '.client-name', '.staff-name', '.staff-position', '.staff-supervisor',
+  '[data-user-content="true"]', '[data-no-translate="true"]', '[translate="no"]'
 ].join(',');
 
 // In-memory + persistent cache for dynamic machine translations
@@ -2659,10 +2683,29 @@ export function localizeRenderedDom(root) {
     if (element.closest(protectedContentSelector)) continue;
 
     if (lang === 'ar') {
-      // Lossless restoration of original Arabic text
-      if (node.__crm_orig !== undefined) {
-        node.nodeValue = node.__crm_orig;
+      // Lossless restoration + reverse EN/FR->AR UI translation + Arabic digit localization
+      const base = node.__crm_orig !== undefined ? node.__crm_orig : node.nodeValue;
+      let arText = base;
+      const trimmedBase = base.trim();
+      if (trimmedBase && !/[\u0600-\u06FF]/.test(trimmedBase)) {
+        const translated = translateRenderedText(trimmedBase, dictionary, 'ar');
+        if (translated && translated !== trimmedBase) {
+          const start = base.indexOf(trimmedBase);
+          arText = base.slice(0, start) + translated + base.slice(start + trimmedBase.length);
+        }
       }
+      const arTrimmed = arText.trim();
+      if (
+        arTrimmed &&
+        !/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(arTrimmed) &&
+        !/^https?:\/\//i.test(arTrimmed)
+      ) {
+        if (node.__crm_orig === undefined) {
+          node.__crm_orig = base;
+        }
+        arText = arText.replace(/(?<![a-zA-Z0-9_.-])([0-9]+)(?![a-zA-Z0-9_.-])/g, m => localizeDigits(m, 'ar'));
+      }
+      node.nodeValue = arText;
       continue;
     }
 
@@ -2701,7 +2744,7 @@ export function localizeRenderedDom(root) {
   // Localize Attributes: placeholder, title, aria-label
   for (const element of root.querySelectorAll('[title], [placeholder], [aria-label]')) {
     if (element.matches('input:focus, textarea:focus')) continue;
-    if (element.closest(protectedContentSelector)) continue;
+    if (element.closest(protectedAttrSelector)) continue;
 
     for (const attribute of ['title', 'placeholder', 'aria-label']) {
       const attrKey = `data-crm-orig-${attribute}`;

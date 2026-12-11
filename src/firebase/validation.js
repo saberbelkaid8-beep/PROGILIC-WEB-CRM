@@ -1,4 +1,5 @@
 import { normalizeClientStatus } from '../business/clientStatus.js';
+import { truncateUtf8Bytes } from '../utils/utf8.js';
 
 export function validateClient(c) {
   const data = { ...c };
@@ -46,7 +47,7 @@ export function validateClient(c) {
     : defaultReqsByStatus;
 
   const programNames = Array.isArray(data.programNames)
-    ? data.programNames.filter(Boolean).map(n => String(n).substring(0, 100))
+    ? data.programNames.filter(Boolean).map(n => truncateUtf8Bytes(String(n), 100))
     : rawPrograms.map(p => p.programName).filter(Boolean);
 
   const programsCount = data.programsCount !== undefined ? Number(data.programsCount) || 0 : rawPrograms.length;
@@ -68,21 +69,21 @@ export function validateClient(c) {
         .filter(h => h && typeof h === 'object')
         .slice(0, 100)
         .map(h => ({
-          id: String(h.id || `vh_${Date.now()}`).substring(0, 80),
-          programKey: String(h.programKey || '').substring(0, 100),
-          programLabel: String(h.programLabel || '').substring(0, 120),
-          platform: String(h.platform || '').substring(0, 30),
-          previousVersion: String(h.previousVersion || '').substring(0, 50),
-          previousVersions: Array.isArray(h.previousVersions) ? h.previousVersions.map(v => String(v).substring(0, 30)).slice(0, 20) : [],
-          newVersion: String(h.newVersion || '').substring(0, 30),
-          updateDate: String(h.updateDate || '').substring(0, 20),
-          updatedAt: String(h.updatedAt || '').substring(0, 40),
-          employeeName: String(h.employeeName || '').substring(0, 100),
-          employeeId: String(h.employeeId || '').substring(0, 80),
+          id: truncateUtf8Bytes(String(h.id || `vh_${Date.now()}`), 80),
+          programKey: truncateUtf8Bytes(String(h.programKey || ''), 100),
+          programLabel: truncateUtf8Bytes(String(h.programLabel || ''), 120),
+          platform: truncateUtf8Bytes(String(h.platform || ''), 30),
+          previousVersion: truncateUtf8Bytes(String(h.previousVersion || ''), 50),
+          previousVersions: Array.isArray(h.previousVersions) ? h.previousVersions.map(v => truncateUtf8Bytes(String(v), 30)).slice(0, 20) : [],
+          newVersion: truncateUtf8Bytes(String(h.newVersion || ''), 30),
+          updateDate: truncateUtf8Bytes(String(h.updateDate || ''), 20),
+          updatedAt: truncateUtf8Bytes(String(h.updatedAt || ''), 40),
+          employeeName: truncateUtf8Bytes(String(h.employeeName || ''), 100),
+          employeeId: truncateUtf8Bytes(String(h.employeeId || ''), 80),
           affectedDevices: Math.max(0, Number(h.affectedDevices) || 0),
           affectedProgramsCount: Math.max(0, Number(h.affectedProgramsCount) || 0),
           programIds: Array.isArray(h.programIds) ? h.programIds.slice(0, 100) : [],
-          note: String(h.note || '').substring(0, 500)
+          note: truncateUtf8Bytes(String(h.note || ''), 500)
         }))
     : [];
 
@@ -90,27 +91,27 @@ export function validateClient(c) {
   const supportContractStatus = validSupportContractStatuses.includes(data.supportContractStatus)
     ? data.supportContractStatus
     : '';
-  const renewalDate = (data.renewalDate || '').substring(0, 20);
+  const renewalDate = truncateUtf8Bytes(data.renewalDate || '', 20);
 
   const doc = {
     id: Number(data.id) || Date.now(),
     version: Math.max(1, Number(data.version) || 1),
-    fullName: (data.fullName || 'بدون اسم').substring(0, 100) || 'بدون اسم',
-    phone: (data.phone || '').substring(0, 30),
-    gmailAccount: (data.gmailAccount || '').substring(0, 254),
-    company: (data.company || '').substring(0, 100),
-    wilaya: (data.wilaya || '').substring(0, 50),
-    commune: (data.commune || '').substring(0, 50),
-    location: (data.location || '').substring(0, 100),
-    businessType: validBT.includes(data.businessType) ? data.businessType : (data.businessType ? String(data.businessType).substring(0, 50) : 'أخرى'),
-    businessField: (data.businessField || '').substring(0, 50),
+    fullName: truncateUtf8Bytes(data.fullName || 'بدون اسم', 100) || 'بدون اسم',
+    phone: truncateUtf8Bytes(data.phone || '', 30),
+    gmailAccount: truncateUtf8Bytes(data.gmailAccount || '', 254),
+    company: truncateUtf8Bytes(data.company || '', 100),
+    wilaya: truncateUtf8Bytes(data.wilaya || '', 50),
+    commune: truncateUtf8Bytes(data.commune || '', 50),
+    location: truncateUtf8Bytes(data.location || '', 100),
+    businessType: validBT.includes(data.businessType) ? data.businessType : (data.businessType ? truncateUtf8Bytes(String(data.businessType), 50) : 'أخرى'),
+    businessField: truncateUtf8Bytes(data.businessField || '', 50),
     status: normalizeClientStatus(data.status),
-    startDate: (data.startDate || '').substring(0, 20),
-    endDate: (data.endDate || '').substring(0, 20),
+    startDate: truncateUtf8Bytes(data.startDate || '', 20),
+    endDate: truncateUtf8Bytes(data.endDate || '', 20),
     renewalDate,
     ...(supportContractStatus ? { supportContractStatus } : {}),
-    lastContact: (data.lastContact || '').substring(0, 20),
-    notes: (data.notes || '').substring(0, 1000),
+    lastContact: truncateUtf8Bytes(data.lastContact || '', 20),
+    notes: truncateUtf8Bytes(data.notes || '', 1000),
     gps: (data.gps && typeof data.gps === 'object') ? { lat: typeof data.gps.lat === 'number' ? data.gps.lat : null, lng: typeof data.gps.lng === 'number' ? data.gps.lng : null } : { lat: null, lng: null },
     score: typeof data.score === 'number' ? Math.max(0, Math.min(100, Math.round(data.score))) : 100,
     openIssuesCount,
@@ -127,8 +128,18 @@ export function validateClient(c) {
     versionHistory: rawVersionHistory,
     updatedAt: data.updatedAt ? String(data.updatedAt) : new Date().toISOString()
   };
+  if (Array.isArray(data.versionUpdates)) {
+    doc.versionUpdates = data.versionUpdates
+      .filter(u => u && typeof u === 'object')
+      .slice(0, 100)
+      .map(u => ({
+        ...u,
+        id: truncateUtf8Bytes(String(u.id || ''), 80),
+        toVersion: truncateUtf8Bytes(String(u.toVersion || ''), 30)
+      }));
+  }
   if (data.programsPurgedAt) {
-    doc.programsPurgedAt = String(data.programsPurgedAt).substring(0, 40);
+    doc.programsPurgedAt = truncateUtf8Bytes(String(data.programsPurgedAt), 40);
   }
   return doc;
 }
@@ -140,18 +151,25 @@ export function validateProgram(p) {
     "V18", "V16", "V15", "r+", "Arabe"
   ];
   const rawVer = String(p.version || '').trim();
-  const normalizedVer = allowedVersions.includes(rawVer) ? rawVer : rawVer.substring(0, 20);
-  return {
+  const normalizedVer = allowedVersions.includes(rawVer) ? rawVer : truncateUtf8Bytes(rawVer, 20);
+  const out = {
     id: objId,
     versionNum: Math.max(1, Number(p.versionNum) || 1),
-    programName: (p.programName || p.product || 'غير محدد').substring(0, 100) || 'غير محدد',
+    programName: truncateUtf8Bytes(p.programName || p.product || 'غير محدد', 100) || 'غير محدد',
     platform: ["Desktop", "Mobile", "Web", "Hybrid"].includes(p.platform) ? p.platform : "Desktop",
-    type: String(p.type || "أخرى").substring(0, 100),
+    type: truncateUtf8Bytes(String(p.type || "أخرى"), 100) || 'أخرى',
     version: normalizedVer,
     installationsCount: Math.max(1, Number(p.installationsCount) || 1),
-    startDate: (p.startDate || '').substring(0, 20),
-    endDate: (p.endDate || '').substring(0, 20)
+    startDate: truncateUtf8Bytes(p.startDate || '', 20),
+    endDate: truncateUtf8Bytes(p.endDate || '', 20)
   };
+  if (p.previousVersion !== undefined && p.previousVersion !== null) {
+    out.previousVersion = truncateUtf8Bytes(String(p.previousVersion), 50);
+  }
+  if (p.lastVersionUpdate !== undefined && p.lastVersionUpdate !== null) {
+    out.lastVersionUpdate = truncateUtf8Bytes(String(p.lastVersionUpdate), 20);
+  }
+  return out;
 }
 
 export function validateIssue(i) {
@@ -159,7 +177,7 @@ export function validateIssue(i) {
   const out = {
     id: objId,
     version: Math.max(1, Number(i.version) || 1),
-    title: (i.title || 'بدون عنوان').substring(0, 200) || 'بدون عنوان',
+    title: truncateUtf8Bytes(i.title || 'بدون عنوان', 200) || 'بدون عنوان',
     type: ["خطأ تقني", "أداء", "استفسار", "طلب ميزة", "خطأ مستخدم", "أخرى"].includes(i.type) ? i.type : "أخرى",
     priority: ["عاجل", "عاجلة", "عالية", "متوسطة", "منخفضة"].includes(i.priority) ? (i.priority === 'عاجلة' ? 'عاجل' : i.priority) : "متوسطة",
     status: ["مفتوح", "جديد", "قيد المعالجة", "محلول", "مغلق"].includes(i.status) ? i.status : "مفتوح",
@@ -167,12 +185,12 @@ export function validateIssue(i) {
     featureOpp: Boolean(i.featureOpp),
     source: ["نظام", "عميل", "سوء استخدام", "شبكة", "غير محدد"].includes(i.source) ? i.source : "غير محدد",
     confidence: typeof i.confidence === 'number' ? i.confidence : 50,
-    date: (i.date || '').substring(0, 20),
-    notes: (i.notes || '').substring(0, 1000),
-    solution: (i.solution || '').substring(0, 1000)
+    date: truncateUtf8Bytes(i.date || '', 20),
+    notes: truncateUtf8Bytes(i.notes || '', 1000),
+    solution: truncateUtf8Bytes(i.solution || '', 1000)
   };
   if (i.resolvedDate) {
-    out.resolvedDate = String(i.resolvedDate).substring(0, 20);
+    out.resolvedDate = truncateUtf8Bytes(String(i.resolvedDate), 20);
   }
   return out;
 }
@@ -182,13 +200,13 @@ export function validateRequirement(r) {
   return {
     id: objId,
     version: Math.max(1, Number(r.version) || 1),
-    title: (r.title || 'بدون عنوان').substring(0, 200) || 'بدون عنوان',
+    title: truncateUtf8Bytes(r.title || 'بدون عنوان', 200) || 'بدون عنوان',
     priority: ["عاجل", "عالية", "متوسطة", "منخفضة"].includes(r.priority) ? r.priority : "متوسطة",
     status: ["مقترح", "قيد الدراسة", "مخطط", "منفذ", "مرفوض"].includes(r.status) ? r.status : "مقترح",
     impact: ["عالي", "متوسط", "منخفض"].includes(r.impact) ? r.impact : "متوسط",
-    type: (r.type || '').substring(0, 100),
-    date: (r.date || '').substring(0, 20),
-    notes: (r.notes || '').substring(0, 1000)
+    type: truncateUtf8Bytes(r.type || '', 100),
+    date: truncateUtf8Bytes(r.date || '', 20),
+    notes: truncateUtf8Bytes(r.notes || '', 1000)
   };
 }
 
@@ -197,8 +215,8 @@ export function validateContact(ch) {
   return {
     id: objId,
     version: Math.max(1, Number(ch.version) || 1),
-    note: (ch.note || 'تواصل بدون ملاحظة').substring(0, 2000) || 'تواصل بدون ملاحظة',
-    date: (ch.date || new Date().toISOString().split('T')[0]).substring(0, 20)
+    note: truncateUtf8Bytes(ch.note || 'تواصل بدون ملاحظة', 2000) || 'تواصل بدون ملاحظة',
+    date: truncateUtf8Bytes((ch.date || new Date().toISOString().split('T')[0]), 20)
   };
 }
 
@@ -218,7 +236,7 @@ export function validateBackup(backup, uid) {
     id: String(backup.id || `backup_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128),
     uid: String(uid || backup.uid || ''),
     timestamp: String(backup.timestamp || new Date().toISOString()),
-    reason: String(backup.reason || 'نسخة احتياطية سحابية').slice(0, 120),
+    reason: truncateUtf8Bytes(String(backup.reason || 'نسخة احتياطية سحابية'), 120),
     clientCount: normalizedClients.length,
     nid: Number(backup.nid) || 100,
     stats: (backup.stats && typeof backup.stats === 'object') ? { ...backup.stats } : null,

@@ -45,7 +45,10 @@ import {
   saveClientSubItemTransaction,
   deleteClientSubItemTransaction,
   syncProgramVersionTransaction,
-  classifyFirestoreError
+  classifyFirestoreError,
+  isTransientStreamError,
+  handleFirestoreError,
+  OperationType
 } from '../firebase/service.js';
 import {
   syncStaffPoliciesToPushServer,
@@ -55,7 +58,7 @@ import {
 } from './notificationService.js';
 import { migrateLegacyDataIfNeeded } from '../firebase/migration.js';
 import { onSnapshot, doc, collection, writeBatch } from 'firebase/firestore';
-import { db, auth } from '../firebase/config.js';
+import { db, auth, resetFirestoreNetworkConnection } from '../firebase/config.js';
 import { mergeClientLists, computeStats, mergeWithSessionAndUser } from './mergeDatabase.js';
 import { reconcileClientPrograms, extractDeletedProgramsFromActivities, parseProgramFromActivity, isProgramDeletedAfter, getClientProgramsPurgeCutoff } from './programRecovery.js';
 import {
@@ -275,6 +278,168 @@ let activeDetailClientId = null;
 const inFlightMutationClientIds = new Set();
 let _isFlushingQueue = false;
 
+const MAX_STREAM_RETRY_ATTEMPTS = 5;
+const MAX_QUEUE_FLUSH_RETRY_ATTEMPTS = 4;
+let _activeStreamUserId = null;
+let _streamHealthy = false;
+let _streamRetryAttempt = 0;
+let _streamRecoveryTimer = null;
+let _pendingFlushTimer = null;
+let _pendingFlushAttempt = 0;
+let _onlineRecoveryPromise = null;
+
+function clearStreamRecoveryTimer() {
+  if (_streamRecoveryTimer) {
+    clearTimeout(_streamRecoveryTimer);
+    _streamRecoveryTimer = null;
+  }
+}
+
+function clearPendingFlushTimer() {
+  if (_pendingFlushTimer) {
+    clearTimeout(_pendingFlushTimer);
+    _pendingFlushTimer = null;
+  }
+}
+
+function schedulePendingQueueFlush(userId, delayMs = 2000) {
+  if (!userId || _pendingFlushTimer || _quotaBlocked || globalThis?.__progilicFirestoreQuotaExceeded) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  if (!S.isOnline) return;
+  if (_pendingFlushAttempt >= MAX_QUEUE_FLUSH_RETRY_ATTEMPTS) return;
+
+  _pendingFlushTimer = setTimeout(async () => {
+    _pendingFlushTimer = null;
+    if (!userId || _quotaBlocked || globalThis?.__progilicFirestoreQuotaExceeded) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (!S.isOnline) return;
+    const queue = getEffectiveSyncQueue(userId);
+    if (queue.length === 0) {
+      _pendingFlushAttempt = 0;
+      return;
+    }
+    _pendingFlushAttempt += 1;
+    const ok = await flushSyncQueue(userId).catch(() => false);
+    if (ok) {
+      _pendingFlushAttempt = 0;
+    } else if (
+      getEffectiveSyncQueue(userId).length > 0 &&
+      S.isOnline &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false)
+    ) {
+      const retryDelay = Math.min(30000, 3000 * Math.pow(2, _pendingFlushAttempt));
+      schedulePendingQueueFlush(userId, retryDelay);
+    }
+  }, delayMs);
+  if (typeof _pendingFlushTimer?.unref === 'function') {
+    _pendingFlushTimer.unref();
+  }
+}
+
+function scheduleStreamRecovery(userId) {
+  if (!userId || _quotaBlocked || globalThis?.__progilicFirestoreQuotaExceeded) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  if (!S.isOnline) return;
+  if (_streamRecoveryTimer) return;
+  if (_streamRetryAttempt >= MAX_STREAM_RETRY_ATTEMPTS) return;
+
+  const delayMs = Math.min(30000, 1500 * Math.pow(2, _streamRetryAttempt));
+  _streamRecoveryTimer = setTimeout(async () => {
+    _streamRecoveryTimer = null;
+    if (!userId || _activeStreamUserId !== userId) return;
+    if (_quotaBlocked || globalThis?.__progilicFirestoreQuotaExceeded) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      updateState({ isOnline: false, connectionState: 'offline', dataIsStale: true });
+      return;
+    }
+    if (!S.isOnline) return;
+
+    const activeUid = auth?.currentUser?.uid || currentUser?.tenantId || currentUser?.uid;
+    if (activeUid && activeUid !== userId) return;
+
+    const nextAttempt = _streamRetryAttempt + 1;
+    _streamRetryAttempt = nextAttempt;
+
+    if (nextAttempt >= 2 && typeof resetFirestoreNetworkConnection === 'function') {
+      await resetFirestoreNetworkConnection().catch(() => false);
+    }
+
+    const detailCidToRestore = activeDetailClientId;
+    startRealtimeSync(userId, { isAutoRecovery: true });
+    if (detailCidToRestore) {
+      stopClientDetailSync();
+      startClientDetailSync(userId, detailCidToRestore);
+    }
+
+    if (getEffectiveSyncQueue(userId).length > 0 && !_isFlushingQueue) {
+      flushSyncQueue(userId).catch(() => {});
+    }
+  }, delayMs);
+  if (typeof _streamRecoveryTimer?.unref === 'function') {
+    _streamRecoveryTimer.unref();
+  }
+}
+
+function handleRealtimeStreamError(sourceLabel, userId, error, { isCritical = false } = {}) {
+  if (isQuotaError(error)) {
+    handleFirestoreQuotaExceeded(sourceLabel, error);
+    return;
+  }
+
+  const errMsg = error?.message || String(error || '');
+  const browserOffline = (typeof navigator !== 'undefined' && navigator.onLine === false) || !S.isOnline;
+  if (browserOffline) {
+    _streamHealthy = false;
+    updateState({
+      isOnline: false,
+      dataIsStale: true,
+      connectionState: 'offline',
+      lastListenerError: errMsg
+    });
+    return;
+  }
+
+  const kind = classifyFirestoreError(error);
+  if (!isTransientStreamError(error)) {
+    if (kind === 'permission-denied') {
+      try {
+        handleFirestoreError(error, OperationType.LIST, `users/${userId}`);
+      } catch (_) {}
+    }
+    if (isCritical) {
+      _streamHealthy = false;
+      setSaveError(true);
+      updateState({
+        dataIsStale: true,
+        connectionState: 'error',
+        lastListenerError: errMsg || kind
+      });
+    } else {
+      console.warn(`[Realtime Sync] ${sourceLabel} notice (${kind}):`, error);
+    }
+    return;
+  }
+
+  _streamHealthy = false;
+  if (_streamRetryAttempt < MAX_STREAM_RETRY_ATTEMPTS) {
+    console.warn(`[Realtime Sync] Transient stream error on ${sourceLabel}; scheduling auto-recovery:`, errMsg || kind);
+    updateState({
+      dataIsStale: true,
+      connectionState: 'reconnecting',
+      lastListenerError: errMsg || kind
+    });
+    scheduleStreamRecovery(userId);
+  } else {
+    console.error(`[Realtime Sync] ${sourceLabel} recovery exhausted:`, error);
+    setSaveError(true);
+    updateState({
+      dataIsStale: true,
+      connectionState: 'error',
+      lastListenerError: errMsg || kind
+    });
+  }
+}
+
 function readPersistedSyncQueue(uid) {
   if (!uid || typeof window === 'undefined' || !window.localStorage) return [];
   try {
@@ -306,6 +471,7 @@ function getEffectiveSyncQueue(uid) {
 }
 
 function detachMainRealtimeListeners() {
+  clearStreamRecoveryTimer();
   if (activeUnsubscribers.length > 0) {
     activeUnsubscribers.forEach(unsub => {
       try {
@@ -343,6 +509,9 @@ function isQuotaError(err) {
 
 export function handleFirestoreQuotaExceeded(sourceLabel, error) {
   _quotaBlocked = true;
+  _streamHealthy = false;
+  clearStreamRecoveryTimer();
+  clearPendingFlushTimer();
   if (typeof globalThis !== 'undefined') {
     globalThis.__progilicFirestoreQuotaExceeded = true;
   }
@@ -551,7 +720,6 @@ export async function recoverMissingClientPrograms(userId, activitiesOverride = 
             patch.contactHistory = sub.contactHistory || liveTarget.contactHistory || [];
             patch._subcollectionsLoaded = true;
           }
-          Object.assign(liveTarget, patch);
           recoveredUpdatesMap.set(String(liveTarget.id), patch);
           recoveredCount++;
           pendingWrites.push({
@@ -671,9 +839,10 @@ export async function loadClientSubcollectionsIfNeeded(clientId) {
       loadedFields.endDate = reconciled.counterUpdates.endDate;
     }
 
-    Object.assign(c, loadedFields);
     if (liveIdx > -1) {
       latestList[liveIdx] = { ...baseClient, ...loadedFields };
+    } else {
+      latestList.push({ ...baseClient, ...loadedFields });
     }
 
     const nextStats = {
@@ -978,15 +1147,14 @@ export function startClientDetailSync(userId, clientId) {
         setClients(latestList);
         if (!fromCache && !hasPendingWrites) {
           setLastSyncedTime(new Date());
+          if (S.connectionState === 'reconnecting' && _streamHealthy) {
+            updateState({ connectionState: 'live', dataIsStale: false, lastListenerError: null });
+          }
         }
       });
     },
     (error, collName) => {
-      if (isQuotaError(error)) {
-        handleFirestoreQuotaExceeded(`Client detail listener (${collName})`, error);
-        return;
-      }
-      console.warn(`[DetailSync] Subcollection listener notice (${collName}):`, error);
+      handleRealtimeStreamError(`Client detail listener (${collName})`, uid, error, { isCritical: false });
     }
   );
 
@@ -1061,7 +1229,7 @@ function normalizeClientSummary(docSnap, existingClient = null, preserveSubcolle
   return base;
 }
 
-export function startRealtimeSync(userId) {
+export function startRealtimeSync(userId, options = {}) {
   if (!userId) return;
   if (_quotaBlocked || globalThis?.__progilicFirestoreQuotaExceeded) {
     updateState({
@@ -1070,6 +1238,12 @@ export function startRealtimeSync(userId) {
       connectionState: 'quota-exceeded'
     });
     return;
+  }
+
+  _activeStreamUserId = userId;
+  _streamHealthy = false;
+  if (!options.isAutoRecovery) {
+    _streamRetryAttempt = 0;
   }
 
   detachMainRealtimeListeners();
@@ -1081,7 +1255,7 @@ export function startRealtimeSync(userId) {
   let clientMapById = new Map();
 
   updateState({
-    connectionState: navigator?.onLine === false ? 'offline' : 'connecting',
+    connectionState: navigator?.onLine === false ? 'offline' : (options.isAutoRecovery ? 'reconnecting' : 'connecting'),
     lastListenerError: null
   });
 
@@ -1089,6 +1263,11 @@ export function startRealtimeSync(userId) {
   const userDocRef = doc(db, 'users', userId);
   const unsubUser = onSnapshot(userDocRef, { includeMetadataChanges: true }, (snapshot) => {
     const fromCache = Boolean(snapshot.metadata?.fromCache);
+    if (!fromCache && navigator?.onLine !== false) {
+      _streamHealthy = true;
+      _streamRetryAttempt = 0;
+      clearStreamRecoveryTimer();
+    }
     if (snapshot.exists()) {
       const data = snapshot.data();
       const nextNid = data.nid || 100;
@@ -1096,15 +1275,16 @@ export function startRealtimeSync(userId) {
       const nextStats = (hasClientsSnapshot && currentList.length > 0)
         ? computeStats(currentList).stats
         : (data.stats || {});
+      const effectiveStale = fromCache && (!hasClientsSnapshot || S.clientsFromCache);
       const nextConnState = navigator?.onLine === false
         ? 'offline'
-        : (fromCache ? 'cached-stale' : 'live');
+        : (effectiveStale ? 'cached-stale' : 'live');
       batch(() => {
         updateState({
           nid: nextNid,
           stats: nextStats,
           hasConfirmedServerSync: !fromCache || S.hasConfirmedServerSync,
-          dataIsStale: fromCache && !S.hasConfirmedServerSync,
+          dataIsStale: effectiveStale && !S.hasConfirmedServerSync,
           connectionState: nextConnState,
           lastListenerError: null
         });
@@ -1122,18 +1302,11 @@ export function startRealtimeSync(userId) {
         lastListenerError: null
       });
     }
-  }, (error) => {
-    if (isQuotaError(error)) {
-      handleFirestoreQuotaExceeded('User profile snapshot listener', error);
-      return;
+    if (!fromCache && navigator?.onLine !== false && S.isOnline && getEffectiveSyncQueue(userId).length > 0 && !_isFlushingQueue) {
+      schedulePendingQueueFlush(userId, 150);
     }
-    console.error("User profile snapshot listener error:", error);
-    setSaveError(true);
-    updateState({
-      dataIsStale: true,
-      connectionState: navigator?.onLine === false ? 'offline' : 'error',
-      lastListenerError: error?.message || String(error)
-    });
+  }, (error) => {
+    handleRealtimeStreamError('User profile snapshot listener', userId, error, { isCritical: true });
   });
 
   // 2. Listen to clients collection incrementally using docChanges()
@@ -1145,6 +1318,12 @@ export function startRealtimeSync(userId) {
     const existingById = new Map(prevClients.map(x => [String(x?.id), x]));
     const activeQueue = getEffectiveSyncQueue(userId);
     const protectedIds = getPendingClientIds(activeQueue, inFlightMutationClientIds);
+
+    if (!fromCache && navigator?.onLine !== false) {
+      _streamHealthy = true;
+      _streamRetryAttempt = 0;
+      clearStreamRecoveryTimer();
+    }
 
     // Integrity check: if cache claims 0 docs while confirmed server state or pending local adds already exist, do not wipe memory
     if (snapshot.empty && fromCache && (prevClients.length > 0 || activeQueue.length > 0)) {
@@ -1244,6 +1423,10 @@ export function startRealtimeSync(userId) {
       setSaveError(false);
     });
 
+    if (!fromCache && navigator?.onLine !== false && S.isOnline && activeQueue.length > 0 && !_isFlushingQueue) {
+      schedulePendingQueueFlush(userId, 150);
+    }
+
     // Keep dashboard subcollections hydrated for active accounts (quota-guarded).
     if (!fromCache && !_quotaBlocked && !globalThis?.__progilicFirestoreQuotaExceeded) {
       const hasLegacyInlineUnbackfilled = nextClients.some(c => {
@@ -1262,17 +1445,7 @@ export function startRealtimeSync(userId) {
       }
     }
   }, (error) => {
-    if (isQuotaError(error)) {
-      handleFirestoreQuotaExceeded('Clients collection snapshot listener', error);
-      return;
-    }
-    console.error("Clients collection snapshot listener error:", error);
-    setSaveError(true);
-    updateState({
-      dataIsStale: true,
-      connectionState: navigator?.onLine === false ? 'offline' : 'error',
-      lastListenerError: error?.message || String(error)
-    });
+    handleRealtimeStreamError('Clients collection snapshot listener', userId, error, { isCritical: true });
   });
 
   // 3. Listen to employees collection (real-time cross-device sync, zero duplicate initial fetch)
@@ -1307,11 +1480,7 @@ export function startRealtimeSync(userId) {
       }
     },
     (error) => {
-      if (isQuotaError(error)) {
-        handleFirestoreQuotaExceeded('Employees collection snapshot listener', error);
-        return;
-      }
-      console.warn("Employees collection snapshot listener notice:", error);
+      handleRealtimeStreamError('Employees collection snapshot listener', userId, error, { isCritical: false });
     }
   );
 
@@ -1342,11 +1511,7 @@ export function startRealtimeSync(userId) {
       });
     },
     (error) => {
-      if (isQuotaError(error)) {
-        handleFirestoreQuotaExceeded('Activities collection snapshot listener', error);
-        return;
-      }
-      console.warn("Activities collection snapshot listener notice:", error);
+      handleRealtimeStreamError('Activities collection snapshot listener', userId, error, { isCritical: false });
     }
   );
 
@@ -1370,11 +1535,7 @@ export function startRealtimeSync(userId) {
       });
     },
     (error) => {
-      if (isQuotaError(error)) {
-        handleFirestoreQuotaExceeded('Tasks collection snapshot listener', error);
-        return;
-      }
-      console.warn("Tasks collection snapshot listener notice:", error);
+      handleRealtimeStreamError('Tasks collection snapshot listener', userId, error, { isCritical: false });
     }
   );
 
@@ -1406,11 +1567,7 @@ export function startRealtimeSync(userId) {
       });
     },
     (error) => {
-      if (isQuotaError(error)) {
-        handleFirestoreQuotaExceeded('Weekly reports collection snapshot listener', error);
-        return;
-      }
-      console.warn("Weekly reports collection snapshot listener notice:", error);
+      handleRealtimeStreamError('Weekly reports collection snapshot listener', userId, error, { isCritical: false });
     }
   );
 
@@ -1434,11 +1591,7 @@ export function startRealtimeSync(userId) {
       });
     },
     (error) => {
-      if (isQuotaError(error)) {
-        handleFirestoreQuotaExceeded('Credits collection snapshot listener', error);
-        return;
-      }
-      console.warn("Credits collection snapshot listener notice:", error);
+      handleRealtimeStreamError('Credits collection snapshot listener', userId, error, { isCritical: false });
     }
   );
 
@@ -1476,12 +1629,118 @@ export function stopRealtimeSync() {
   _hydrationInFlightPromise = null;
   _hydrationInFlightUid = null;
   _isFlushingQueue = false;
+  _activeStreamUserId = null;
+  _streamHealthy = false;
+  _streamRetryAttempt = 0;
+  _pendingFlushAttempt = 0;
+  _onlineRecoveryPromise = null;
+  clearStreamRecoveryTimer();
+  clearPendingFlushTimer();
   inFlightMutationClientIds.clear();
   if (typeof globalThis !== 'undefined') {
     globalThis.__progilicFirestoreQuotaExceeded = false;
   }
   detachMainRealtimeListeners();
   stopClientDetailSync();
+}
+
+export async function syncOnlineRecovery(userIdOverride = null, options = {}) {
+  const uid = userIdOverride || (auth && auth.currentUser && auth.currentUser.uid) || (currentUser && currentUser.tenantId) || getActiveTenantId() || currentUser?.uid;
+  const isQuotaBlocked = Boolean(_quotaBlocked || S.quotaExceeded || (typeof globalThis !== 'undefined' && globalThis.__progilicFirestoreQuotaExceeded));
+  if (isQuotaBlocked) {
+    updateState({ isOnline: true, connectionState: 'quota-exceeded' });
+    return false;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    updateState({ isOnline: false, connectionState: 'offline', dataIsStale: true });
+    return false;
+  }
+  if (!uid) {
+    updateState({ isOnline: true });
+    return false;
+  }
+  if (_onlineRecoveryPromise && !options.forceRestart) {
+    return _onlineRecoveryPromise;
+  }
+
+  const runRecovery = async () => {
+    clearStreamRecoveryTimer();
+    clearPendingFlushTimer();
+    _pendingFlushAttempt = 0;
+
+    const needsStreamRestart = Boolean(
+      options.forceRestart ||
+      _activeStreamUserId !== uid ||
+      activeUnsubscribers.length === 0 ||
+      !_streamHealthy ||
+      S.connectionState === 'error' ||
+      S.connectionState === 'reconnecting' ||
+      S.connectionState === 'offline' ||
+      S.connectionState === 'idle' ||
+      S.dataIsStale
+    );
+
+    updateState({
+      isOnline: true,
+      connectionState: needsStreamRestart ? 'reconnecting' : S.connectionState
+    });
+
+    let flushedOk = true;
+    const pendingQueue = getEffectiveSyncQueue(uid);
+    if (pendingQueue.length > 0) {
+      flushedOk = await flushSyncQueue(uid).catch(() => false);
+    }
+
+    if (flushedOk !== false) {
+      try {
+        const timelineMod = await import('./timelineService.js');
+        if (typeof timelineMod.syncPendingBackupMirrors === 'function') {
+          await timelineMod.syncPendingBackupMirrors(uid);
+        }
+        if (typeof timelineMod.syncPendingActivities === 'function') {
+          await timelineMod.syncPendingActivities(uid);
+        }
+        if (typeof timelineMod.syncPendingNotificationIntents === 'function') {
+          await timelineMod.syncPendingNotificationIntents(uid);
+        }
+        const notifMod = await import('./notificationService.js');
+        if (typeof notifMod.recoverPendingPushOutbox === 'function') {
+          await notifMod.recoverPendingPushOutbox();
+        }
+        if (typeof notifMod.fetchNotificationsViaApi === 'function') {
+          await notifMod.fetchNotificationsViaApi({ triggerIncoming: true }).catch(() => {});
+        }
+        if (typeof notifMod.fetchPushDevicesViaApi === 'function') {
+          await notifMod.fetchPushDevicesViaApi().catch(() => {});
+        }
+      } catch (tlErr) {
+        console.warn('[Online Sync] Pending activity sync notice:', tlErr);
+      }
+    }
+
+    if (needsStreamRestart) {
+      _streamRetryAttempt = 0;
+      if (options.resetNetwork && typeof resetFirestoreNetworkConnection === 'function') {
+        await resetFirestoreNetworkConnection().catch(() => false);
+      }
+      const detailCid = activeDetailClientId;
+      startRealtimeSync(uid);
+      if (detailCid) {
+        stopClientDetailSync();
+        startClientDetailSync(uid, detailCid);
+      }
+    }
+
+    return true;
+  };
+
+  const promise = runRecovery().finally(() => {
+    if (_onlineRecoveryPromise === promise) {
+      _onlineRecoveryPromise = null;
+    }
+  });
+  _onlineRecoveryPromise = promise;
+  return promise;
 }
 
 export async function reconnectRealtimeSync() {
@@ -1498,6 +1757,10 @@ export async function reconnectRealtimeSync() {
 
   _quotaBlocked = false;
   _quotaToastShown = false;
+  _streamRetryAttempt = 0;
+  _pendingFlushAttempt = 0;
+  clearStreamRecoveryTimer();
+  clearPendingFlushTimer();
   if (typeof globalThis !== 'undefined') {
     globalThis.__progilicFirestoreQuotaExceeded = false;
   }
@@ -1509,6 +1772,10 @@ export async function reconnectRealtimeSync() {
     connectionState: 'connecting'
   });
   setSaveError(false);
+
+  if (typeof resetFirestoreNetworkConnection === 'function') {
+    await resetFirestoreNetworkConnection().catch(() => false);
+  }
 
   // Flush any pending local edits BEFORE reloading from Firestore so edits are NEVER wiped!
   const pendingQueue = getEffectiveSyncQueue(activeAuthUser.uid);
@@ -2437,15 +2704,18 @@ function enqueueMutationLocally(uid, type, payload) {
   const nextQueue = coalescePendingMutation(existingQueue, { type, payload });
   writePersistedSyncQueue(uid, nextQueue);
   setSaveError(false);
+  const isOfflineNow = (typeof navigator !== 'undefined' && navigator.onLine === false) || !S.isOnline;
   updateState({
     syncQueue: nextQueue,
     pendingSyncCount: nextQueue.length,
     hasPendingLocalWrites: nextQueue.length > 0,
     dataIsStale: true,
-    connectionState: (typeof navigator !== 'undefined' && navigator.onLine === false) || !S.isOnline
-      ? 'offline'
-      : 'cached-stale'
+    connectionState: isOfflineNow ? 'offline' : 'reconnecting'
   });
+  if (!isOfflineNow && !_quotaBlocked && !globalThis?.__progilicFirestoreQuotaExceeded) {
+    _pendingFlushAttempt = 0;
+    schedulePendingQueueFlush(uid, 2500);
+  }
   return {
     acknowledged: false,
     queued: true,
@@ -2633,7 +2903,11 @@ export async function flushSyncQueue(userIdOverride = null) {
 
         const kind = classifyFirestoreError(err);
         if (isQueueableSyncError(err, { code: kind })) {
-          updateState({ connectionState: 'offline', dataIsStale: true });
+          const isOfflineNow = (typeof navigator !== 'undefined' && navigator.onLine === false) || !S.isOnline;
+          updateState({
+            connectionState: isOfflineNow ? 'offline' : 'reconnecting',
+            dataIsStale: true
+          });
           return false;
         }
 
@@ -2646,6 +2920,8 @@ export async function flushSyncQueue(userIdOverride = null) {
       }
     }
 
+    _pendingFlushAttempt = 0;
+    clearPendingFlushTimer();
     return true;
   } finally {
     _isFlushingQueue = false;

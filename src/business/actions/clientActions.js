@@ -623,6 +623,8 @@ export async function saveClient(editId) {
     status: st,
     startDate: sd,
     endDate: (gv('f_ed') || '').trim(),
+    renewalDate: (gv('f_rd') || '').trim(),
+    supportContractStatus: (gv('f_scs') || '').trim(),
     lastContact: lc,
     notes: (gv('f_no') || '').trim()
   };
@@ -683,6 +685,7 @@ export async function saveClient(editId) {
         fullName: 'الاسم واللقب', phone: 'الهاتف', gmailAccount: 'Gmail', company: 'الشركة',
         wilaya: 'الولاية', commune: 'البلدية', location: 'العنوان', businessType: 'النشاط',
         businessField: 'التخصص', status: 'الحالة', startDate: 'تاريخ البداية', endDate: 'تاريخ النهاية',
+        renewalDate: 'تاريخ التجديد', supportContractStatus: 'حالة عقد الدعم',
         lastContact: 'آخر تواصل', notes: 'ملاحظات'
       };
       const changedFields = Object.keys(fieldLabels).filter(key => oldC[key] !== d[key]);

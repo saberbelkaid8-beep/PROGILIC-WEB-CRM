@@ -34,9 +34,9 @@ export function renderStaffLogin() {
               <img src="/assets/aistudio/progilic-logo-p.png" alt="PROGILIC" style="width:100%;height:100%;object-fit:contain;display:block;filter:drop-shadow(0 4px 12px rgba(10,132,255,0.28))" />
             </div>
             <div>
-              <div style="font-size:11px;font-weight:700;color:var(--info-t);letter-spacing:0.08em;margin-bottom:6px">PROGILIC CRM · USER ACCESS PORTAL</div>
+              <div style="font-size:11px;font-weight:700;color:var(--info-t);letter-spacing:0.08em;margin-bottom:6px">${t('PROGILIC CRM • USER ACCESS PORTAL')}</div>
               <h1 style="font-size:22px;font-weight:800;color:var(--t1);margin:0 0 4px 0;display:flex;align-items:center;gap:8px">
-                ${sIc('users', 20)} <span>بوابة تسجيل دخول المستخدمين</span>
+                ${sIc('users', 20)} <span>${t('بوابة تسجيل دخول المستخدمين')}</span>
               </h1>
               <p style="font-size:13px;color:var(--t2);margin:0">
                 ${S.lang === 'fr' ? 'Compte connecté :' : S.lang === 'en' ? 'Signed-in account:' : 'الحساب المسجل:'} <strong data-user-content="true" style="color:var(--info-t)">${esc(currentUserEmail || (S.lang === 'fr' ? 'Administrateur' : S.lang === 'en' ? 'Administrator' : 'المسؤول'))}</strong>
@@ -94,20 +94,20 @@ export function renderStaffLogin() {
                 <div style="display:flex;gap:8px;margin-top:4px">
                   <input
                     type="password"
-                    id="staff-pwd-${m.id}"
+                    id="staff-pwd-${esc(m.id)}"
                     class="fctl"
                     ${isDisabled ? 'disabled' : ''}
                     placeholder="${isDisabled ? 'هذا الحساب معطل من الإدارة' : isG ? (S.lang === 'fr' ? 'Saisissez le mot de passe du gérant...' : S.lang === 'en' ? 'Enter the administrator password...' : 'أدخل كلمة مرور المسؤول...') : (S.lang === 'fr' ? 'Mot de passe...' : S.lang === 'en' ? 'Password...' : 'كلمة المرور...')}"
                     value=""
                     autocomplete="current-password"
-                    onkeydown="if(event.key==='Enter') loginStaff('${m.id}', this.value)"
+                    onkeydown="if(event.key==='Enter') loginStaff('${esc(m.id)}', this.value)"
                     style="flex:1;min-height:38px;font-size:12.5px"
                   />
                   <button
                     type="button"
                     class="btn btn-primary btn-sm"
                     ${isDisabled ? 'disabled' : ''}
-                    onclick="loginStaff('${m.id}', document.getElementById('staff-pwd-${m.id}').value)"
+                    onclick="loginStaff('${esc(m.id)}', document.getElementById('staff-pwd-${esc(m.id)}').value)"
                     style="${isG ? 'background:var(--brand)' : ''}"
                   >
                     ${isG ? `${sIc('crown', 13)} <span>دخول الرئيس</span>` : 'دخول'}
@@ -230,39 +230,39 @@ export function renderStaffManagerModal() {
 
                   <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
                     ${canTestAccount ? `
-                      <button class="btn btn-blue-soft btn-xs" onclick="switchStaffDirectly('${st.id}')" title="الدخول المباشر وتجربة واجهة هذا المستخدم بصلاحياته الحالية">
+                      <button class="btn btn-blue-soft btn-xs" onclick="switchStaffDirectly('${esc(st.id)}')" title="الدخول المباشر وتجربة واجهة هذا المستخدم بصلاحياته الحالية">
                         ${sIc('zap', 12)} <span>تجربة الحساب</span>
                       </button>
                     ` : ''}
                     ${canEditUser ? `
-                      <button class="btn btn-outline btn-xs" onclick="openModal('editStaffMember', ${JSON.stringify(st).replace(/"/g, '&quot;')})">
+                      <button class="btn btn-outline btn-xs" onclick="openModal('editStaffMember', { id: '${esc(st.id)}' })">
                         ${sIc('edit', 12)} <span>تعديل البيانات</span>
                       </button>
                     ` : ''}
                     ${!isG ? `
                       ${canDisableUser ? `
-                        <button class="btn btn-ghost btn-xs" onclick="window.toggleStaffAccountStatus('${st.id}')" style="color:${st.status === 'معطل' ? 'var(--gt)' : 'var(--wt)'}">
+                        <button class="btn btn-ghost btn-xs" onclick="window.toggleStaffAccountStatus('${esc(st.id)}')" style="color:${st.status === 'معطل' ? 'var(--gt)' : 'var(--wt)'}">
                           <span>${st.status === 'معطل' ? 'تنشيط الحساب' : 'تعطيل الحساب'}</span>
                         </button>
                       ` : ''}
                       ${(canAssign && canRevoke) ? `
-                        <select class="fctl" style="width:auto;min-height:28px;font-size:11.5px;padding:2px 8px" onchange="if(this.value){ window.applyStaffDeptPreset('${st.id}', this.value); this.value=''; }" title="تطبيق صلاحيات قسم كاملة بنقرة واحدة">
+                        <select class="fctl" style="width:auto;min-height:28px;font-size:11.5px;padding:2px 8px" onchange="if(this.value){ window.applyStaffDeptPreset('${esc(st.id)}', this.value); this.value=''; }" title="تطبيق صلاحيات قسم كاملة بنقرة واحدة">
                           <option value="">تطبيق قالب قسم...</option>
-                          ${DEPARTMENTS.map(d => `<option value="${d.id}">${d.name}</option>`).join('')}
+                          ${DEPARTMENTS.map(d => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('')}
                         </select>
                       ` : ''}
                       ${canAssign ? `
-                        <button class="btn btn-success-soft btn-xs" onclick="grantAllStaffPermissions('${st.id}', true)">
+                        <button class="btn btn-success-soft btn-xs" onclick="grantAllStaffPermissions('${esc(st.id)}', true)">
                           ${sIc('check', 12)} <span>منح الكل (${totalPermsCount})</span>
                         </button>
                       ` : ''}
                       ${canRevoke ? `
-                        <button class="btn btn-danger-soft btn-xs" onclick="grantAllStaffPermissions('${st.id}', false)">
+                        <button class="btn btn-danger-soft btn-xs" onclick="grantAllStaffPermissions('${esc(st.id)}', false)">
                           ${sIc('x', 12)} <span>إلغاء الكل</span>
                         </button>
                       ` : ''}
                       ${canDeleteUser ? `
-                        <button class="btn btn-ghost btn-xs" onclick="deleteStaffMember('${st.id}')" style="color:var(--rt)">
+                        <button class="btn btn-ghost btn-xs" onclick="deleteStaffMember('${esc(st.id)}')" style="color:var(--rt)">
                           ${sIc('trash', 12)} <span>حذف</span>
                         </button>
                       ` : ''}

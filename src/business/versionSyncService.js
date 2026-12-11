@@ -15,6 +15,10 @@ export function buildProgramFamilyKey(prog) {
   return `${norm.platform}|${norm.categoryKey}`;
 }
 
+export function buildProgramGroupKey(prog) {
+  return buildProgramFamilyKey(prog);
+}
+
 export function formatProgramFamilyLabel(prog) {
   const norm = normalizeProgramCategory(prog);
   if (norm.categoryKey === 'Mobile') return norm.labelAr || 'Mobile';
@@ -75,6 +79,18 @@ export function extractProgramFamilyOptions(programs = []) {
   }));
 }
 
+export function getClientVersionSyncTargets(clientOrPrograms) {
+  const progs = Array.isArray(clientOrPrograms)
+    ? clientOrPrograms
+    : (Array.isArray(clientOrPrograms?.programs) ? clientOrPrograms.programs : []);
+  return extractProgramFamilyOptions(progs)
+    .filter(g => g.platform !== 'Mobile')
+    .map(g => ({
+      ...g,
+      groupKey: g.familyKey
+    }));
+}
+
 /**
  * Synchronizes all device/license records belonging to a specific program family
  * on a client to the exact employee-selected targetVersion, leaving all other
@@ -123,11 +139,15 @@ export function syncClientProgramVersion(programs = [], options = {}) {
     affectedDevices += devices;
 
     const history = Array.isArray(prog.versionHistory) ? [...prog.versionHistory] : [];
+    const cleanStaffName = String(staffName || '').slice(0, 100);
     history.unshift({
+      from: prevVer,
+      to: cleanVersion,
+      by: cleanStaffName,
       fromVersion: prevVer,
       toVersion: cleanVersion,
       date: syncDate,
-      staffName: String(staffName || '').slice(0, 100),
+      staffName: cleanStaffName,
       affectedDevices: devices,
       note: String(note || '').slice(0, 200)
     });
@@ -164,4 +184,60 @@ export function syncClientProgramVersion(programs = [], options = {}) {
       programNames
     }
   };
+}
+
+export function syncClientSoftwareVersion(options = {}) {
+  const {
+    programs = [],
+    groupKey = '',
+    targetFamilyKey = '',
+    targetVersion = '',
+    updatedDate,
+    syncDate,
+    updatedBy,
+    staffName,
+    note = ''
+  } = options || {};
+  const res = syncClientProgramVersion(programs, {
+    targetFamilyKey: targetFamilyKey || groupKey,
+    targetVersion,
+    syncDate: syncDate || updatedDate || new Date().toISOString().split('T')[0],
+    staffName: staffName || updatedBy || '',
+    note
+  });
+  return {
+    ...res,
+    updatedCount: res.affectedRecords,
+    devicesSynced: res.affectedDevices,
+    prevVersions: res.previousVersions
+  };
+}
+
+export function computeFleetVersionDistribution(clientsList = []) {
+  const safeClients = Array.isArray(clientsList) ? clientsList.filter(c => c && typeof c === 'object') : [];
+  const byVer = new Map();
+  for (const c of safeClients) {
+    const progs = Array.isArray(c.programs) ? c.programs.filter(Boolean) : [];
+    for (const p of progs) {
+      const norm = normalizeProgramCategory(p);
+      const ver = String(p.version || norm.version || '').trim();
+      if (!ver) continue;
+      const devices = Math.max(1, Number(p.installationsCount) || 1);
+      if (!byVer.has(ver)) {
+        byVer.set(ver, { version: ver, devices: 0, programsCount: 0, clientIds: new Set() });
+      }
+      const entry = byVer.get(ver);
+      entry.devices += devices;
+      entry.programsCount += 1;
+      entry.clientIds.add(String(c.id));
+    }
+  }
+  return Array.from(byVer.values())
+    .map(e => ({
+      version: e.version,
+      devices: e.devices,
+      programsCount: e.programsCount,
+      clientsCount: e.clientIds.size
+    }))
+    .sort((a, b) => b.devices - a.devices);
 }

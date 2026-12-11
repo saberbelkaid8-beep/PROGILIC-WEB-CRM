@@ -1,7 +1,12 @@
 import { initializeApp } from "firebase/app";
 import { getAuth, setPersistence, browserLocalPersistence, GoogleAuthProvider, FacebookAuthProvider, OAuthProvider } from "firebase/auth";
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, memoryLocalCache } from "firebase/firestore";
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, memoryLocalCache, setLogLevel } from "firebase/firestore";
 import firebaseConfig from "../../firebase-applet-config.json";
+
+// Silence internal Firestore SDK transport, WebChannel, and heartbeat logs
+try {
+  setLogLevel('silent');
+} catch (_) {}
 
 // Clear ONLY legacy localStorage caches and obsolete custom IDB stores;
 // preserve Firebase Auth and Firestore's native persistentLocalCache IndexedDB store.
@@ -67,13 +72,13 @@ try {
 
   firestoreDb = initializeFirestore(app, {
     localCache: localCacheConfig,
-    experimentalAutoDetectLongPolling: true
+    experimentalForceLongPolling: true
   }, firebaseConfig.firestoreDatabaseId);
 } catch (e) {
   try {
     firestoreDb = initializeFirestore(app, {
       localCache: memoryLocalCache(),
-      experimentalAutoDetectLongPolling: true
+      experimentalForceLongPolling: true
     }, firebaseConfig.firestoreDatabaseId);
   } catch (fallbackErr) {
     console.error("Firestore initialization failed:", fallbackErr || e);
@@ -81,6 +86,29 @@ try {
 }
 
 export const db = firestoreDb;
+
+// Cleanly bounce stalled Firestore Listen/Write transport channels when recovering online
+export async function resetFirestoreNetworkConnection() {
+  if (!db) return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  try {
+    const fsMod = await import("firebase/firestore");
+    if (typeof fsMod.disableNetwork === 'function' && typeof fsMod.enableNetwork === 'function') {
+      await fsMod.disableNetwork(db);
+      await fsMod.enableNetwork(db);
+      return true;
+    }
+    return false;
+  } catch (_) {
+    try {
+      const fsMod = await import("firebase/firestore");
+      if (typeof fsMod.enableNetwork === 'function') {
+        await fsMod.enableNetwork(db);
+      }
+    } catch (_) {}
+    return false;
+  }
+}
 
 // Verify active Cloud Firestore server reachability
 export async function verifyOnlineConnectivity() {

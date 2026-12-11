@@ -277,23 +277,33 @@ export function renderDashboard() {
   cl.forEach(c => {
     if (!c._subcollectionsLoaded && (c.issues || []).length === 0) {
       if (c.issuesByPriority) {
-        unhydratedIssuesByPriority['عاجل'] += Number(c.issuesByPriority['عاجل'] || 0);
+        unhydratedIssuesByPriority['عاجل'] += Number(c.issuesByPriority['عاجل'] || 0) + Number(c.issuesByPriority['عاجلة'] || 0);
         unhydratedIssuesByPriority['عالية'] += Number(c.issuesByPriority['عالية'] || 0);
         unhydratedIssuesByPriority['متوسطة'] += Number(c.issuesByPriority['متوسطة'] || 0);
         unhydratedIssuesByPriority['منخفضة'] += Number(c.issuesByPriority['منخفضة'] || 0);
       }
-      unhydratedUrgentExtra += Number(c.urgentIssuesCount || 0);
+      if (c.urgentIssuesCount !== undefined) {
+        unhydratedUrgentExtra += Number(c.urgentIssuesCount) || 0;
+      } else if (c.issuesByPriority) {
+        unhydratedUrgentExtra +=
+          Number(c.issuesByPriority['عاجل'] || 0) +
+          Number(c.issuesByPriority['عاجلة'] || 0) +
+          Number(c.issuesByPriority['عالية'] || 0);
+      }
     }
   });
 
   const issuesByPriority = {
     عاجل: openIssues.filter(i => normalizeIssuePriority(i.priority) === 'عاجل').length + unhydratedIssuesByPriority['عاجل'],
-    عالية: openIssues.filter(i => i.priority === 'عالية').length + unhydratedIssuesByPriority['عالية'],
-    متوسطة: openIssues.filter(i => i.priority === 'متوسطة').length + unhydratedIssuesByPriority['متوسطة'],
-    منخفضة: openIssues.filter(i => i.priority === 'منخفضة' || !i.priority).length + unhydratedIssuesByPriority['منخفضة']
+    عالية: openIssues.filter(i => normalizeIssuePriority(i.priority) === 'عالية').length + unhydratedIssuesByPriority['عالية'],
+    متوسطة: openIssues.filter(i => normalizeIssuePriority(i.priority) === 'متوسطة').length + unhydratedIssuesByPriority['متوسطة'],
+    منخفضة: openIssues.filter(i => !i.priority || normalizeIssuePriority(i.priority) === 'منخفضة').length + unhydratedIssuesByPriority['منخفضة']
   };
   const urgentIssuesCount =
-    openIssues.filter(i => normalizeIssuePriority(i.priority) === 'عاجل' || i.priority === 'عالية').length +
+    openIssues.filter(i => {
+      const p = normalizeIssuePriority(i.priority);
+      return p === 'عاجل' || p === 'عالية';
+    }).length +
     unhydratedUrgentExtra;
 
   // 3. Feature Requests (Requirements Pipeline)
@@ -553,6 +563,94 @@ export function renderDashboard() {
   const totalIssuesCount = totalOpenIssuesCount + totalSolvedIssues;
   const resolutionRatePct = totalIssuesCount ? Math.round((totalSolvedIssues / totalIssuesCount) * 100) : 0;
   const slaBreachedOpenCount = openIssues.filter(i => evaluateIssueSla(i, now).breached).length;
+
+  // 4B. Support Contracts, Renewals & Executive Summary Counts (strictly no numeric-ID date fallback)
+  const parseYmdMidnightMs = (rawVal) => {
+    const s = String(rawVal || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}/.test(s)) return null;
+    const [y, m, d] = s.slice(0, 10).split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    return Number.isNaN(dt.getTime()) ? null : dt.getTime();
+  };
+  const contractStatusCounts = { ساري: 0, 'قيد التجديد': 0, منتهي: 0, 'غير محدد': 0 };
+  let overdueContractsCount = 0;
+  let due7Count = 0;
+  let due30Count = 0;
+  let due60Count = 0;
+  let due90Count = 0;
+  let noContact30Count = 0;
+  let noWilayaCount = 0;
+
+  cl.forEach(c => {
+    const scs = String(c.supportContractStatus || '').trim();
+    if (scs === 'ساري') contractStatusCounts['ساري']++;
+    else if (scs === 'قيد التجديد') contractStatusCounts['قيد التجديد']++;
+    else if (scs === 'منتهي') contractStatusCounts['منتهي']++;
+    else contractStatusCounts['غير محدد']++;
+
+    if (!(c.wilaya || '').trim()) {
+      noWilayaCount++;
+    }
+
+    if (c.status !== 'متوقف') {
+      const rMs = parseYmdMidnightMs(c.renewalDate || c.endDate);
+      if (rMs !== null) {
+        const diffDays = Math.round((rMs - todayMidnightMs) / DAY);
+        if (diffDays < 0) {
+          overdueContractsCount++;
+        } else {
+          if (diffDays <= 7) due7Count++;
+          if (diffDays <= 30) due30Count++;
+          if (diffDays <= 60) due60Count++;
+          if (diffDays <= 90) due90Count++;
+        }
+      }
+
+      const lcMs = parseYmdMidnightMs(c.lastContact);
+      if (lcMs === null || Math.round((todayMidnightMs - lcMs) / DAY) >= 30) {
+        noContact30Count++;
+      }
+    }
+  });
+
+  const executiveSummaryItems = [
+    {
+      count: urgentIssuesCount,
+      tone: 'r',
+      label: t('تذاكر عاجلة أو عالية مفتوحة'),
+      action: canViewIssues ? "openTicketsAndReqsModal('issues','urgent_open')" : ''
+    },
+    {
+      count: overdueContractsCount,
+      tone: 'r',
+      label: t('عقود تجاوزت موعد تجديدها'),
+      action: canViewClients ? "S.filter='تجديدات متجاوزة';setView('list')" : ''
+    },
+    {
+      count: due30Count,
+      tone: 'o',
+      label: t('عقود يحل تجديدها خلال 30 يوماً'),
+      action: canViewClients ? "S.filter='تجديدات قريبة';setView('list')" : ''
+    },
+    {
+      count: slaBreachedOpenCount,
+      tone: 'r',
+      label: t('تذاكر متجاوزة لمهلة SLA'),
+      action: canViewIssues ? "openTicketsAndReqsModal('issues','sla_breached')" : ''
+    },
+    {
+      count: noContact30Count,
+      tone: 'b',
+      label: t('عملاء بلا تواصل خلال 30 يومًا'),
+      action: canViewClients ? "S.filter='بلا تواصل';setView('list')" : ''
+    },
+    {
+      count: noWilayaCount,
+      tone: 'g',
+      label: t('عملاء بلا ولاية محددة (بيانات ناقصة)'),
+      action: canViewClients ? "S.filter='الكل';setView('list')" : ''
+    }
+  ].filter(item => item.count > 0);
   const resolvedSparkline = (() => {
     const pts = [];
     for (let dayOffset = 7; dayOffset >= 0; dayOffset--) {
@@ -924,9 +1022,11 @@ export function renderDashboard() {
       ? t('تزامن محلي (بانتظار الإنترنت)')
       : S.quotaExceeded
         ? t('وضع القراءة المؤقت')
-        : S.weeklyReportAutoSyncing
-          ? t('جاري التزامن التلقائي مع Firestore...')
-          : t('تزامن تلقائي مباشر مع CRM و Firestore');
+        : S.connectionState === 'reconnecting'
+          ? t('جاري إعادة المزامنة التلقائية مع السحابة...')
+          : S.weeklyReportAutoSyncing
+            ? t('جاري التزامن التلقائي مع Firestore...')
+            : t('تزامن تلقائي مباشر مع CRM و Firestore');
   const weeklyMaxDay = Math.max(1, ...(weeklyReport.dailyBreakdown || []).map(d => Number(d.total) || 0));
   const prevPeriodLabel = periodType === 'monthly' ? t('عن الشهر السابق') : (periodType === 'yearly' ? t('عن السنة السابقة') : t('عن الأسبوع السابق'));
   const newPeriodLabel = periodType === 'monthly' ? t('جديد هذا الشهر') : (periodType === 'yearly' ? t('جديد هذه السنة') : t('جديد هذا الأسبوع'));
@@ -1101,6 +1201,53 @@ export function renderDashboard() {
           data: contactsSparkline,
           color: '#7C3AED'
         })}
+
+        <!-- Row A2: Executive Summary & Contracts / Renewals -->
+        <div class="card xs8">
+          <div class="chd">
+            <div>
+              <h3>${t('الملخص التنفيذي')}</h3>
+              <p>${t('أهم ما يتطلب انتباه الإدارة الآن')}</p>
+            </div>
+          </div>
+          ${executiveSummaryItems.length > 0 ? `
+            <div class="xs-list">
+              ${executiveSummaryItems.map(item => `
+                <div class="xs-row ${item.tone}" ${item.action ? `onclick="${item.action}"` : 'style="cursor:default"'}>
+                  <div class="xs-n num">${item.count}</div>
+                  <div class="xs-l">${item.label}</div>
+                </div>
+              `).join('')}
+            </div>
+          ` : `
+            <div style="padding:18px 12px;text-align:center;color:var(--gt);font-weight:700;font-size:13px">
+              ${t('لا توجد بنود تتطلب انتباهاً عاجلاً')}
+            </div>
+          `}
+        </div>
+
+        <div class="card xs4">
+          <div class="chd">
+            <div>
+              <h3>${t('العقود والتجديدات')}</h3>
+              <p>${t('حالة عقود الدعم ومواعيد التجديد')}</p>
+            </div>
+          </div>
+          <div>
+            ${hb(t('ساري'), contractStatusCounts['ساري'], Math.max(totalClients, 1), '#10B981', contractStatusCounts['ساري'], '')}
+            ${hb(t('قيد التجديد'), contractStatusCounts['قيد التجديد'], Math.max(totalClients, 1), '#F59E0B', contractStatusCounts['قيد التجديد'], '')}
+            ${hb(t('منتهي'), contractStatusCounts['منتهي'], Math.max(totalClients, 1), '#EF4444', contractStatusCounts['منتهي'], '')}
+            ${hb(t('غير محدد'), contractStatusCounts['غير محدد'], Math.max(totalClients, 1), '#94A3B8', contractStatusCounts['غير محدد'], '')}
+          </div>
+          <div class="hr"></div>
+          <div style="font-size:12px;font-weight:700;color:var(--t2);margin-bottom:6px">${t('تجديدات قادمة')}</div>
+          <div>
+            ${hb(`${t('خلال')} 7 ${t('يوماً')}`, due7Count, Math.max(totalClients, 1), '#EF4444', due7Count, '')}
+            ${hb(`${t('خلال')} 30 ${t('يوماً')}`, due30Count, Math.max(totalClients, 1), '#F59E0B', due30Count, '')}
+            ${hb(`${t('خلال')} 60 ${t('يوماً')}`, due60Count, Math.max(totalClients, 1), '#2a78d6', due60Count, '')}
+            ${hb(`${t('خلال')} 90 ${t('يوماً')}`, due90Count, Math.max(totalClients, 1), '#10B981', due90Count, '')}
+          </div>
+        </div>
 
         <!-- Row B -->
         <!-- B1: Support Trend Line Chart -->

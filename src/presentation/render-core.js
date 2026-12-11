@@ -10,6 +10,7 @@ import { renderModal } from './render-modals.js';
 import { renderAiAssistantWidget } from './ai/assistantWidget.js';
 import { renderEmployeesView } from './render-employees.js';
 import { renderCreditsView } from './render-credits.js';
+import { renderTasksView } from './render-tasks.js';
 import { computeCreditAnalytics } from '../business/creditService.js';
 import { isConfirmedClientStatus, isUnconfirmedClientStatus } from '../business/clientStatus.js';
 import { filterNotificationsForStaff } from '../business/notificationPolicy.js';
@@ -249,10 +250,11 @@ function performRender() { try {
   const canViewClients = hasPermission('clients.view');
   const canViewTimeline = hasPermission('timeline.view');
   const canViewCredits = hasPermission('credits.view');
+  const canViewTasks = hasPermission('tasks.view');
   const canViewEmployees = isGerant() || hasPermission('users.view') || hasPermission('departments.view') || hasPermission('permissions.view');
   const fallbackTarget = canViewDash
     ? `setView('dashboard')`
-    : (canViewClients ? `setView('list')` : (canViewCredits ? `setView('credits')` : (canViewTimeline ? `setView('global-timeline')` : '')));
+    : (canViewClients ? `setView('list')` : (canViewCredits ? `setView('credits')` : (canViewTasks ? `setView('tasks')` : (canViewTimeline ? `setView('global-timeline')` : ''))));
   const renderLockedView = (msg) => `
     <div class="dashboard-root">
       <div class="card" style="max-width:560px;margin:40px auto;padding:28px;text-align:center;gap:12px">
@@ -272,6 +274,8 @@ function performRender() { try {
       pageContent = canViewClients ? renderList() : renderLockedView('⚠️ لا تملك صلاحية عرض قائمة العملاء.');
     } else if (S.view === 'credits') {
       pageContent = canViewCredits ? renderCreditsView() : renderLockedView('⚠️ لا تملك صلاحية الوصول إلى إدارة الكريدي والمستحقات.');
+    } else if (S.view === 'tasks') {
+      pageContent = canViewTasks ? renderTasksView() : renderLockedView('⚠️ لا تملك صلاحية عرض المهام والمتابعات.');
     } else if (S.view === 'global-timeline' || S.view === 'timeline') {
       pageContent = canViewTimeline ? renderGlobalTimeline() : renderLockedView('⚠️ لا تملك صلاحية عرض المخطط الزمني العام.');
     } else if (S.view === 'employees') {
@@ -319,9 +323,11 @@ function performRender() { try {
     </div>
   ` : '';
 
-  const staleWarningBanner = (!isBrowserOffline && !isQuotaBlocked && (S.dataIsStale || S.clientsFromCache)) ? `
-    <div style="background:rgba(245,158,11,0.2); backdrop-filter:blur(10px); color:var(--wt, #fbbf24); padding:7px 14px; font-weight:600; font-size:12px; text-align:center; display:flex; align-items:center; justify-content:center; gap:8px; border-bottom:1px solid rgba(245,158,11,0.3);">
-      <span>${t('عرض مؤقت من الذاكرة المحلية — في انتظار تأكيد الخادم للتحديث اللحظي.')}</span>
+  const isReconnecting = !isBrowserOffline && !isQuotaBlocked && (S.connectionState === 'reconnecting' || S.connectionState === 'connecting');
+  const staleWarningBanner = (!isBrowserOffline && !isQuotaBlocked && (isReconnecting || S.dataIsStale || S.clientsFromCache)) ? `
+    <div style="background:${isReconnecting ? 'rgba(59,130,246,0.16)' : 'rgba(245,158,11,0.2)'}; backdrop-filter:blur(10px); color:${isReconnecting ? 'var(--bt, #60a5fa)' : 'var(--wt, #fbbf24)'}; padding:7px 14px; font-weight:600; font-size:12px; text-align:center; display:flex; align-items:center; justify-content:center; gap:10px; flex-wrap:wrap; border-bottom:1px solid ${isReconnecting ? 'rgba(59,130,246,0.28)' : 'rgba(245,158,11,0.3)'};">
+      <span>${isReconnecting ? t('جاري إعادة المزامنة التلقائية مع السحابة...') : t('عرض مؤقت من الذاكرة المحلية — في انتظار تأكيد الخادم للتحديث اللحظي.')}</span>
+      ${(S.connectionState === 'error' || _saveError) ? `<button class="btn btn-xs" style="background:rgba(255,255,255,0.14);color:inherit;border:1px solid currentColor;font-weight:700;padding:2px 9px;border-radius:7px;cursor:pointer;" onclick="reconnectRealtimeSync()">${t('إعادة الاتصال')}</button>` : ''}
     </div>
   ` : '';
 
@@ -439,6 +445,7 @@ function getActiveViewTitle() {
   if (S.view === 'dashboard') return t('لوحة القيادة');
   if (S.view === 'list') return t('العملاء');
   if (S.view === 'credits') return t('الكريدي والمستحقات');
+  if (S.view === 'tasks') return t('المهام والمتابعات');
   if (S.view === 'global-timeline' || S.view === 'timeline') return t('المخطط الزمني العام');
   if (S.view === 'employees') return t('الموظفون والأقسام');
   return t('ملف العميل');
@@ -529,6 +536,18 @@ function renderSidebar(totalClientsCount = 0) {
               <span class="crm-sb-ico">${hIc('wallet', 17, 1.9)}</span>
               <span class="crm-sb-txt">${t('الكريدي والمستحقات')}</span>
               ${creditSummary && creditSummary.openCount > 0 ? `<span class="crm-sb-count num${creditSummary.overdueCount > 0 ? ' urgent' : ''}">${creditSummary.openCount}</span>` : ''}
+            </button>
+          ` : ''}
+
+          ${hasPermission('tasks.view') ? `
+            <button
+              type="button"
+              class="crm-sb-btn ${S.view === 'tasks' ? 'on' : ''}"
+              onclick="setView('tasks')"
+              title="${t('المهام والمتابعات')}"
+            >
+              <span class="crm-sb-ico">${hIc('shieldCheck', 17, 1.9)}</span>
+              <span class="crm-sb-txt">${t('المهام والمتابعات')}</span>
             </button>
           ` : ''}
 
@@ -745,6 +764,13 @@ function renderStorageBar() {
         ${hIc('warn', 15)}
         <span>${t('يوجد')} <span class="num">${pendingCount}</span> ${t('تعديل معلق بانتظار إتمام المزامنة')}</span>
         <button class="btn btn-xs btn-primary" onclick="flushSyncQueue()">${t('مزامنة المعلق الآن')}</button>
+      </span>
+    `;
+  } else if (S.connectionState === 'reconnecting' || S.connectionState === 'connecting') {
+    statusHTML = `
+      <span style="color:var(--bt); font-weight:600; display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        ${hIc('cloud', 15)}
+        <span>${t('جاري إعادة المزامنة التلقائية مع السحابة...')}</span>
       </span>
     `;
   } else if (isStaleOrCached) {

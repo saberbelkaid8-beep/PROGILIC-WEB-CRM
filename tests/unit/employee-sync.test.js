@@ -27,6 +27,8 @@ describe('Employee Multi-Device Synchronization', () => {
       username: 'mohamed',
       department: 'commercial',
       status: 'نشط',
+      sessionVersion: 3,
+      permissions: { 'clients.view': 1, 'credits.view': false, 'tasks.create': undefined },
       password: 'plaintextSecret123',
       pwd: 'oldPwd',
       badgeClass: 'badge-commercial',
@@ -41,6 +43,8 @@ describe('Employee Multi-Device Synchronization', () => {
     expect(sanitized.fullName).toBe('محمد علي');
     expect(sanitized.department).toBe('commercial');
     expect(sanitized.status).toBe('نشط');
+    expect(sanitized.sessionVersion).toBe(3);
+    expect(sanitized.permissions).toEqual({ 'clients.view': true, 'credits.view': false });
     expect(sanitized.password).toBeUndefined();
     expect(sanitized.pwd).toBeUndefined();
     expect(sanitized.randomGarbage).toBeUndefined();
@@ -113,5 +117,30 @@ describe('Employee Multi-Device Synchronization', () => {
     // Login as staff member
     window.loginStaff('staff_1', '123');
     expect(S.showStaffPortal).toBe(false);
+  });
+
+  it('sanitizeEmployeeForFirestore enforces UTF-8 byte limits on Arabic fields and safe document IDs', async () => {
+    const { utf8ByteLength } = await import('../../src/utils/utf8.js');
+    const longArabic = 'أحمد بن عبد الرحمن الجزائري '.repeat(10); // > 200 UTF-8 bytes
+    const rawEmp = {
+      id: 'staff 1792873653091@x',
+      fullName: longArabic,
+      name: longArabic,
+      username: 'مستخدم_عربي_طويل_جدا_لاختبار_الحدود_القصوى_في_النظام',
+      department: 'قسم المتابعة والتطوير التقني المتقدم للعملاء الكبار جدا جدا',
+      position: longArabic,
+      supervisor: longArabic,
+      status: 'نشط'
+    };
+
+    const sanitized = sanitizeEmployeeForFirestore(rawEmp, TEST_UID);
+    expect(sanitized.id).toMatch(/^[a-zA-Z0-9_-]{1,128}$/);
+    expect(utf8ByteLength(sanitized.fullName)).toBeLessThanOrEqual(100);
+    expect(utf8ByteLength(sanitized.fullName)).toBeGreaterThanOrEqual(1);
+    expect(utf8ByteLength(sanitized.name)).toBeLessThanOrEqual(100);
+    expect(utf8ByteLength(sanitized.username)).toBeLessThanOrEqual(50);
+    expect(utf8ByteLength(sanitized.department)).toBeLessThanOrEqual(100);
+    expect(utf8ByteLength(sanitized.position)).toBeLessThanOrEqual(100);
+    expect(utf8ByteLength(sanitized.supervisor)).toBeLessThanOrEqual(100);
   });
 });

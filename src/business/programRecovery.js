@@ -1,3 +1,5 @@
+import { getBaseProgramKey, buildProgramNameWithVersion } from './programVersionSync.js';
+
 const KNOWN_VERSIONS = ['V27', 'V26', 'V25', 'V24', 'V23', 'V22', 'V21', 'v18', 'v16', 'v15', 'R+', 'arabe'];
 
 function stableNumericId(seed) {
@@ -280,7 +282,7 @@ export function reconcileClientPrograms({ client, subPrograms = [], inlineProgra
     if (!prog) return;
     const idKey = String(prog.id);
     const fp = buildProgramFingerprint(prog);
-    if (seenIds.has(idKey) || (fp && seenFingerprints.has(fp))) {
+    if (seenIds.has(idKey) || (isRecovered && fp && seenFingerprints.has(fp))) {
       return;
     }
     seenIds.add(idKey);
@@ -357,6 +359,39 @@ export function reconcileClientPrograms({ client, subPrograms = [], inlineProgra
     }
 
     registerProgram(parsed, true);
+  });
+
+  // 4. Replay PROGRAM_VERSION_UPDATED timeline events onto matching records
+  const versionUpdates = clientActivities
+    .filter(a => a && a.type === 'PROGRAM_VERSION_UPDATED' && a.meta?.toVersion)
+    .sort((a, b) => String(a.timestamp || '').localeCompare(String(b.timestamp || '')));
+
+  versionUpdates.forEach(act => {
+    if (purgeCutoff && (!act.timestamp || act.timestamp <= purgeCutoff)) return;
+    const meta = act.meta || {};
+    const toVer = String(meta.toVersion || '').trim();
+    if (!toVer) return;
+    const targetIds = Array.isArray(meta.programIds) ? new Set(meta.programIds.map(id => String(id))) : null;
+    const targetBaseKey = String(meta.baseKey || '').trim();
+    const actDate = String(act.timestamp || '').slice(0, 10);
+
+    merged.forEach(p => {
+      if (!p || p.platform === 'Mobile') return;
+      const matchesId = Boolean(targetIds && targetIds.has(String(p.id)));
+      const matchesBase = Boolean(targetBaseKey && getBaseProgramKey(p) === targetBaseKey);
+      if (!matchesId && !matchesBase) return;
+      if (p.lastVersionUpdate && actDate && p.lastVersionUpdate > actDate) return;
+
+      const prevVer = String(p.version || '').trim();
+      if (prevVer && prevVer !== toVer) {
+        p.previousVersion = prevVer;
+      }
+      p.version = toVer;
+      p.programName = buildProgramNameWithVersion(p.platform, p.type, toVer, p.programName);
+      if (actDate) {
+        p.lastVersionUpdate = actDate;
+      }
+    });
   });
 
   const programsCount = merged.length;

@@ -73,9 +73,9 @@ import { initAiAssistantWidget } from './presentation/ai/assistantWidget.js';
 import { createDefaultGerant } from './constants/index.js';
 
 import { onAuthStateChanged, verifyPasswordResetCode } from 'firebase/auth';
-import { auth } from './firebase/config.js';
+import { auth, testConnection } from './firebase/config.js';
 import { S, currentUser, setCurrentUser, setCurrentStaffUser, currentStaffUser, clients, getClients, setClients, subscribe, updateState, resetTenantSessionState, hasPermission } from './state/store.js';
-import { loadDataFromFirestore, stopRealtimeSync, stopClientDetailSync, startRealtimeSync, reconnectRealtimeSync, flushSyncQueue } from './business/storage.js';
+import { loadDataFromFirestore, stopRealtimeSync, stopClientDetailSync, startRealtimeSync, reconnectRealtimeSync, flushSyncQueue, syncOnlineRecovery } from './business/storage.js';
 import { getStoredEmployeeSession } from './business/employeeService.js';
 import { initPwaAndServiceWorker, bindCurrentStaffToDevice, consumePendingDeepLink } from './business/notificationService.js';
 
@@ -240,6 +240,7 @@ window.mergeDatabase = actions.mergeWithSessionAndUser;
       
       // Trigger initial render immediately so screen never stays white
       R();
+      testConnection().catch(() => false);
       try {
         await loadDataFromFirestore(user);
         if (currentStaffUser) {
@@ -307,56 +308,101 @@ subscribe(() => {
   }
 });
 
-// Real-Time Cloud Sync Network Listeners with Automatic Pending Queue Flush
-window.addEventListener('online', async () => {
-  console.log('[Online Sync] Internet connection detected.');
-  const isQuotaBlocked = S.quotaExceeded || (typeof globalThis !== 'undefined' && globalThis.__progilicFirestoreQuotaExceeded);
-  updateState({
-    isOnline: true,
-    connectionState: isQuotaBlocked ? 'quota-exceeded' : 'connecting'
-  });
-  if (!isQuotaBlocked && currentUser && currentUser.uid) {
-    let flushedOk = true;
-    try {
-      const storageMod = await import('./business/storage.js');
-      if (typeof storageMod.flushSyncQueue === 'function') {
-        flushedOk = await storageMod.flushSyncQueue(currentUser.uid);
-      }
-    } catch (flushErr) {
-      console.warn('[Online Sync] Pending queue flush notice:', flushErr);
-    }
-    if (flushedOk !== false) {
-      try {
-        const timelineMod = await import('./business/timelineService.js');
-        if (typeof timelineMod.syncPendingBackupMirrors === 'function') {
-          await timelineMod.syncPendingBackupMirrors(currentUser.uid);
-        }
-        if (typeof timelineMod.syncPendingActivities === 'function') {
-          await timelineMod.syncPendingActivities(currentUser.uid);
-        }
-        if (typeof timelineMod.syncPendingNotificationIntents === 'function') {
-          await timelineMod.syncPendingNotificationIntents(currentUser.uid);
-        }
-        const notifMod = await import('./business/notificationService.js');
-        if (typeof notifMod.recoverPendingPushOutbox === 'function') {
-          await notifMod.recoverPendingPushOutbox();
-        }
-      } catch (tlErr) {
-        console.warn('[Online Sync] Pending activity sync notice:', tlErr);
-      }
-    }
-    startRealtimeSync(currentUser.uid);
+// Real-Time Cloud Sync Network Listeners with Debounced Flap Guard & Automatic Recovery
+let _offlineConfirmTimer = null;
+let _wasNotifiedOffline = false;
+let _lastWakeRecoveryAt = 0;
+
+async function triggerOnlineRecovery({ showReconnectToast = false, resetNetwork = false } = {}) {
+  if (_offlineConfirmTimer) {
+    clearTimeout(_offlineConfirmTimer);
+    _offlineConfirmTimer = null;
   }
-  if (!isQuotaBlocked) {
+  const isQuotaBlocked = S.quotaExceeded || (typeof globalThis !== 'undefined' && globalThis.__progilicFirestoreQuotaExceeded);
+  if (isQuotaBlocked) {
+    updateState({ isOnline: true, connectionState: 'quota-exceeded' });
+    R();
+    return;
+  }
+
+  updateState({ isOnline: true });
+  if (currentUser && currentUser.uid) {
+    try {
+      await syncOnlineRecovery(currentUser.uid, { resetNetwork });
+    } catch (recErr) {
+      console.warn('[Online Sync] Recovery notice:', recErr);
+    }
+  }
+  if (showReconnectToast && _wasNotifiedOffline) {
+    _wasNotifiedOffline = false;
     actions.showToast('🟢 عاد الاتصال بالإنترنت - تم تفعيل المزامنة الفورية ومزامنة التعديلات المعلقة.', 'success');
+  } else {
+    _wasNotifiedOffline = false;
   }
   R();
+}
+
+window.addEventListener('online', () => {
+  console.log('[Online Sync] Internet connection detected.');
+  const hadConfirmedOffline = _wasNotifiedOffline || S.connectionState === 'offline' || !S.isOnline;
+  triggerOnlineRecovery({ showReconnectToast: hadConfirmedOffline, resetNetwork: hadConfirmedOffline });
 });
 
 window.addEventListener('offline', () => {
-  console.warn('[Online Sync] Internet connection lost.');
-  updateState({ isOnline: false, connectionState: 'offline', dataIsStale: true });
-  actions.showToast('🟠 انقطع الاتصال بالإنترنت - سيتم حفظ التعديلات محلياً ومزامنتها تلقائياً فور عودة الاتصال.', 'error');
-  R();
+  if (_offlineConfirmTimer) return;
+  _offlineConfirmTimer = setTimeout(() => {
+    _offlineConfirmTimer = null;
+    if (typeof navigator !== 'undefined' && navigator.onLine !== false) return;
+    console.warn('[Online Sync] Internet connection lost.');
+    updateState({ isOnline: false, connectionState: 'offline', dataIsStale: true });
+    if (!_wasNotifiedOffline) {
+      _wasNotifiedOffline = true;
+      actions.showToast('🟠 انقطع الاتصال بالإنترنت - سيتم حفظ التعديلات محلياً ومزامنتها تلقائياً فور عودة الاتصال.', 'error');
+    }
+    R();
+  }, 1200);
 });
+
+function handleWakeRecovery() {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  const now = Date.now();
+  if (now - _lastWakeRecoveryAt < 15_000) return;
+  const hasPending = Number(S.pendingSyncCount || (Array.isArray(S.syncQueue) ? S.syncQueue.length : 0) || 0) > 0;
+  const needsRecovery =
+    !S.isOnline ||
+    S.connectionState === 'error' ||
+    S.connectionState === 'reconnecting' ||
+    S.connectionState === 'offline' ||
+    S.connectionState === 'cached-stale' ||
+    S.dataIsStale ||
+    hasPending;
+  if (currentUser && currentUser.uid) {
+    if (needsRecovery) {
+      _lastWakeRecoveryAt = now;
+      triggerOnlineRecovery({ showReconnectToast: false, resetNetwork: false });
+    } else if (currentStaffUser && currentStaffUser.id) {
+      _lastWakeRecoveryAt = now;
+      import('./business/notificationService.js')
+        .then((mod) => {
+          if (typeof mod.recoverPendingPushOutbox === 'function') {
+            mod.recoverPendingPushOutbox().catch(() => {});
+          }
+          if (typeof mod.fetchNotificationsViaApi === 'function') {
+            mod.fetchNotificationsViaApi({ triggerIncoming: true }).catch(() => {});
+          }
+        })
+        .catch(() => {});
+    }
+  }
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      handleWakeRecovery();
+    }
+  });
+}
+window.addEventListener('focus', handleWakeRecovery);
 

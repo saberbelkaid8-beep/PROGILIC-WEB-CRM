@@ -283,8 +283,20 @@ export function getClientOpenIssuesCount(c) {
   return Number(c.openIssuesCount) || 0;
 }
 
+function parseYmdMidnightMs(rawVal) {
+  const s = String(rawVal || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}/.test(s)) return null;
+  const [y, m, d] = s.slice(0, 10).split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return Number.isNaN(dt.getTime()) ? null : dt.getTime();
+}
+
 export function applyFilters(list) {
   let fil = [...list];
+  const nowObj = new Date();
+  const todayMidnightMs = new Date(nowObj.getFullYear(), nowObj.getMonth(), nowObj.getDate()).getTime();
+  const DAY = 86400000;
+
   if (S.filter !== 'الكل' && S.filter !== 'خطر') {
     if (S.filter === 'مشاكل مفتوحة') {
       fil = fil.filter(c => getClientOpenIssuesCount(c) > 0);
@@ -294,6 +306,26 @@ export function applyFilters(list) {
       fil = fil.filter(c => isConfirmedClientStatus(c.status));
     } else if (S.filter === 'غير مؤكد') {
       fil = fil.filter(c => isUnconfirmedClientStatus(c.status));
+    } else if (S.filter === 'تجديدات متجاوزة') {
+      fil = fil.filter(c => {
+        if (!c || c.status === 'متوقف') return false;
+        const rMs = parseYmdMidnightMs(c.renewalDate || c.endDate);
+        return rMs !== null && Math.round((rMs - todayMidnightMs) / DAY) < 0;
+      });
+    } else if (S.filter === 'تجديدات قريبة') {
+      fil = fil.filter(c => {
+        if (!c || c.status === 'متوقف') return false;
+        const rMs = parseYmdMidnightMs(c.renewalDate || c.endDate);
+        if (rMs === null) return false;
+        const diffDays = Math.round((rMs - todayMidnightMs) / DAY);
+        return diffDays >= 0 && diffDays <= 30;
+      });
+    } else if (S.filter === 'بلا تواصل') {
+      fil = fil.filter(c => {
+        if (!c) return false;
+        const lcMs = parseYmdMidnightMs(c.lastContact);
+        return lcMs === null || Math.round((todayMidnightMs - lcMs) / DAY) >= 30;
+      });
     } else {
       fil = fil.filter(c => c.status === S.filter);
     }

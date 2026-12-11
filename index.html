@@ -20,50 +20,67 @@
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <script>
     (function () {
-      function isViteHmrLog(val) {
+      function isBenignNoiseLog(val) {
         if (!val) return false;
-        var str = typeof val === 'string' ? val : (val.message || val.reason || String(val));
+        var str = '';
+        try {
+          str = typeof val === 'string' ? val : (val.message || val.reason || val.stack || String(val));
+        } catch (_) {
+          str = String(val);
+        }
         return str.indexOf('[vite]') !== -1 ||
                str.indexOf('WebSocket closed without opened') !== -1 ||
-               str.indexOf('vite-hmr') !== -1;
+               str.indexOf('vite-hmr') !== -1 ||
+               str.indexOf('Detected an update time that is in the future') !== -1 ||
+               str.indexOf('WebChannelConnection') !== -1 ||
+               str.indexOf("RPC 'Listen' stream") !== -1 ||
+               str.indexOf('transport errored') !== -1;
+      }
+
+      function containsBenignNoise(args) {
+        if (!args || !args.length) return false;
+        for (var i = 0; i < args.length; i++) {
+          if (isBenignNoiseLog(args[i])) return true;
+        }
+        try {
+          var joined = args.map(function (a) {
+            return typeof a === 'string' ? a : (a && (a.message || a.stack || a.reason)) || String(a);
+          }).join(' ');
+          if (isBenignNoiseLog(joined)) return true;
+        } catch (_) {}
+        return false;
       }
 
       var origError = console.error;
       console.error = function () {
         var args = Array.prototype.slice.call(arguments);
-        for (var i = 0; i < args.length; i++) {
-          if (isViteHmrLog(args[i])) return;
-        }
+        if (containsBenignNoise(args)) return;
         return origError.apply(console, arguments);
       };
 
       var origWarn = console.warn;
       console.warn = function () {
         var args = Array.prototype.slice.call(arguments);
-        for (var i = 0; i < args.length; i++) {
-          if (isViteHmrLog(args[i])) return;
-        }
+        if (containsBenignNoise(args)) return;
         return origWarn.apply(console, arguments);
       };
 
       var origDebug = console.debug;
       console.debug = function () {
         var args = Array.prototype.slice.call(arguments);
-        for (var i = 0; i < args.length; i++) {
-          if (isViteHmrLog(args[i])) return;
-        }
+        if (containsBenignNoise(args)) return;
         return origDebug.apply(console, arguments);
       };
 
       window.addEventListener('unhandledrejection', function (event) {
-        if (event && isViteHmrLog(event.reason)) {
+        if (event && isBenignNoiseLog(event.reason)) {
           event.preventDefault();
           event.stopImmediatePropagation();
         }
       });
 
       window.addEventListener('error', function (event) {
-        if (event && (isViteHmrLog(event.message) || isViteHmrLog(event.error))) {
+        if (event && (isBenignNoiseLog(event.message) || isBenignNoiseLog(event.error))) {
           event.preventDefault();
           event.stopImmediatePropagation();
         }

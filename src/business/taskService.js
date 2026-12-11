@@ -14,6 +14,9 @@ export function classifyTaskBucket(task, todayYmd = new Date().toISOString().spl
   if (!task || typeof task !== 'object') return 'upcoming';
   if (task.status === 'مكتملة') return 'completed';
   if (task.status === 'ملغاة') return 'cancelled';
+  if (task.status === 'بانتظار رد العميل') {
+    return 'waiting';
+  }
   if (task.status === 'بانتظار العميل') {
     return 'awaiting_client';
   }
@@ -36,26 +39,29 @@ export function isTaskDueToday(task, todayYmd = new Date().toISOString().split('
   return String(task.dueDate || '').trim() === todayYmd;
 }
 
-export function filterTasks(tasks = [], opts = {}) {
+export function filterTasks(tasks = [], opts = {}, todayOverride = '') {
   const {
     bucket = 'all',
     staffId = 'all',
     department = 'all',
     search = '',
-    todayYmd = new Date().toISOString().split('T')[0]
+    todayYmd: optsToday
   } = opts || {};
+  const todayYmd = optsToday || todayOverride || new Date().toISOString().split('T')[0];
 
   const safeTasks = Array.isArray(tasks) ? tasks.filter(Boolean) : [];
   const q = String(search || '').trim().toLowerCase();
 
   return safeTasks
     .filter(task => {
-      if (staffId !== 'all' && String(task.assignedStaffId || '') !== String(staffId)) return false;
+      const assignedId = task.assignedStaffId || task.assignedToId || '';
+      if (staffId !== 'all' && String(assignedId) !== String(staffId)) return false;
       if (department !== 'all' && String(task.department || '') !== String(department)) return false;
 
+      const isWaitingStatus = task.status === 'بانتظار العميل' || task.status === 'بانتظار رد العميل';
       if (bucket === 'today' && !isTaskDueToday(task, todayYmd)) return false;
       else if (bucket === 'overdue' && !isTaskOverdue(task, todayYmd)) return false;
-      else if (bucket === 'awaiting_client' && task.status !== 'بانتظار العميل') return false;
+      else if ((bucket === 'awaiting_client' || bucket === 'waiting') && !isWaitingStatus) return false;
       else if (bucket === 'completed' && task.status !== 'مكتملة') return false;
       else if (bucket === 'active' && isTaskClosed(task.status)) return false;
 
@@ -155,11 +161,11 @@ export function computeTaskAnalytics(tasks = [], staffUsers = [], todayYmd = new
       if (dueToday) counts.dueToday++;
     }
 
-    const empKey = String(task.assignedStaffId || task.assignedStaffName || 'unassigned');
+    const empKey = String(task.assignedStaffId || task.assignedToId || task.assignedStaffName || task.assignedToName || 'unassigned');
     if (!empMap.has(empKey)) {
       empMap.set(empKey, {
         staffId: empKey,
-        staffName: task.assignedStaffName || 'غير مسند',
+        staffName: task.assignedStaffName || task.assignedToName || 'غير مسند',
         department: task.department || 'suivi',
         total: 0,
         dueToday: 0,
@@ -172,12 +178,13 @@ export function computeTaskAnalytics(tasks = [], staffUsers = [], todayYmd = new
     }
     const empStat = empMap.get(empKey);
     empStat.total++;
+    const isTaskWaiting = task.status === 'بانتظار العميل' || task.status === 'بانتظار رد العميل';
     if (task.status === 'مكتملة') empStat.completed++;
     else if (!closed) {
       empStat.active++;
       if (dueToday) empStat.dueToday++;
       if (overdue) empStat.overdue++;
-      if (task.status === 'بانتظار العميل') empStat.awaitingClient++;
+      if (isTaskWaiting) empStat.awaitingClient++;
       if (task.status === 'قيد التنفيذ') empStat.inProgress++;
     }
 
@@ -186,12 +193,14 @@ export function computeTaskAnalytics(tasks = [], staffUsers = [], todayYmd = new
     dStat.total++;
     if (task.status === 'مكتملة') {
       dStat.completed++;
-      if (task.resultNote) {
+      const noteText = task.resultNote || task.outcomeNote || '';
+      if (noteText) {
         dStat.recentResults.push({
           taskId: task.id,
           title: task.title,
           clientName: task.clientName || '',
-          resultNote: task.resultNote,
+          resultNote: noteText,
+          outcomeNote: noteText,
           completedAt: task.completedAt || task.dueDate || ''
         });
       }
@@ -199,7 +208,7 @@ export function computeTaskAnalytics(tasks = [], staffUsers = [], todayYmd = new
       dStat.active++;
       if (dueToday) dStat.dueToday++;
       if (overdue) dStat.overdue++;
-      if (task.status === 'بانتظار العميل') dStat.awaitingClient++;
+      if (isTaskWaiting) dStat.awaitingClient++;
       if (task.status === 'قيد التنفيذ') dStat.inProgress++;
     }
   }
@@ -221,5 +230,77 @@ export function computeTaskAnalytics(tasks = [], staffUsers = [], todayYmd = new
     counts,
     byEmployee,
     byDepartment
+  };
+}
+
+export function buildTaskFromContact({ client, contact, staffMember, todayStr } = {}) {
+  const today = todayStr || new Date().toISOString().split('T')[0];
+  const outcome = String(contact?.outcome || '');
+  const isWaiting = outcome.includes('عرض') || outcome.includes('بانتظار') || outcome.includes('موافقة');
+  const isUrgent = outcome.includes('عاجل');
+  const staffId = contact?.staffId || staffMember?.id || '';
+  const staffName = contact?.staffName || staffMember?.fullName || staffMember?.name || '';
+
+  return {
+    id: `tsk_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+    clientId: client?.id ?? null,
+    clientName: client?.fullName || '',
+    contactId: contact?.id ?? null,
+    department: staffMember?.department || contact?.department || 'suivi',
+    assignedStaffId: staffId,
+    assignedToId: staffId,
+    assignedStaffName: staffName,
+    assignedToName: staffName,
+    status: isWaiting ? 'بانتظار رد العميل' : 'مفتوحة',
+    priority: (isUrgent || isWaiting) ? 'عالية' : 'متوسطة',
+    dueDate: contact?.followUpDate || today,
+    title: contact?.nextAction || contact?.subject || 'متابعة عميل',
+    description: contact?.note || '',
+    createdAt: today
+  };
+}
+
+export function computeOperationsMetrics({ tasks = [], clients = [], staffUsers = [], todayStr } = {}) {
+  const today = todayStr || new Date().toISOString().split('T')[0];
+  const safeTasks = Array.isArray(tasks) ? tasks.filter(Boolean) : [];
+  const safeClients = Array.isArray(clients) ? clients.filter(Boolean) : [];
+  const safeStaff = Array.isArray(staffUsers) ? staffUsers.filter(Boolean) : [];
+
+  const waitingTasksCount = safeTasks.filter(
+    t => !isTaskClosed(t.status) && (t.status === 'بانتظار رد العميل' || t.status === 'بانتظار العميل')
+  ).length;
+  const analytics = computeTaskAnalytics(safeTasks, safeStaff, today);
+
+  const ownedReqsByStaff = new Map();
+  const ownedOpenIssuesByStaff = new Map();
+  for (const c of safeClients) {
+    for (const r of (Array.isArray(c.requirements) ? c.requirements : [])) {
+      if (!r || r.status === 'مرفوض' || r.status === 'منفذ') continue;
+      const sid = String(r.assignedToId || r.assignedStaffId || '');
+      if (sid) ownedReqsByStaff.set(sid, (ownedReqsByStaff.get(sid) || 0) + 1);
+    }
+    for (const iss of (Array.isArray(c.issues) ? c.issues : [])) {
+      if (!iss || iss.status === 'محلول' || iss.status === 'مغلق') continue;
+      const sid = String(iss.assignedToId || iss.assignedStaffId || '');
+      if (sid) ownedOpenIssuesByStaff.set(sid, (ownedOpenIssuesByStaff.get(sid) || 0) + 1);
+    }
+  }
+
+  return {
+    summary: {
+      ...analytics.counts,
+      waitingOnClient: waitingTasksCount
+    },
+    byDepartment: analytics.byDepartment.map(d => ({
+      ...d,
+      id: d.deptId,
+      outcomes: d.recentResults
+    })),
+    byEmployee: analytics.byEmployee.map(e => ({
+      ...e,
+      id: e.staffId,
+      ownedReqs: ownedReqsByStaff.get(String(e.staffId)) || 0,
+      ownedOpenIssues: ownedOpenIssuesByStaff.get(String(e.staffId)) || 0
+    }))
   };
 }

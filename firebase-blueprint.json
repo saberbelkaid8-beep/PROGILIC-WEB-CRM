@@ -103,6 +103,16 @@
           "type": "string",
           "description": "Contract end date (YYYY-MM-DD)"
         },
+        "renewalDate": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Support contract renewal date (YYYY-MM-DD)"
+        },
+        "supportContractStatus": {
+          "type": "string",
+          "enum": ["", "ساري", "قيد التجديد", "منتهي", "غير محدد"],
+          "description": "Support contract status"
+        },
         "lastContact": {
           "type": "string",
           "description": "Last touchpoint date (YYYY-MM-DD)"
@@ -179,6 +189,10 @@
           "type": "array",
           "description": "Audit log of software version upgrades applied across client devices"
         },
+        "versionUpdates": {
+          "type": "array",
+          "description": "Recent program version synchronization updates applied on the client"
+        },
         "updatedAt": {
           "type": "string",
           "description": "Server modification timestamp"
@@ -197,6 +211,8 @@
         "platform": { "type": "string", "enum": ["Desktop", "Mobile", "Web", "Hybrid"] },
         "type": { "type": "string" },
         "version": { "type": "string" },
+        "previousVersion": { "type": "string", "maxLength": 50 },
+        "lastVersionUpdate": { "type": "string", "maxLength": 20 },
         "installationsCount": { "type": "number" },
         "startDate": { "type": "string" },
         "endDate": { "type": "string" }
@@ -264,7 +280,7 @@
         "fullName": { "type": "string", "maxLength": 100 },
         "name": { "type": "string", "maxLength": 100 },
         "username": { "type": "string", "maxLength": 50 },
-        "department": { "type": "string", "enum": ["pre_vente", "commercial", "suivi", "technique"] },
+        "department": { "type": "string", "maxLength": 100 },
         "position": { "type": "string", "maxLength": 100 },
         "supervisor": { "type": "string", "maxLength": 100 },
         "phone": { "type": "string", "maxLength": 30 },
@@ -463,6 +479,53 @@
       },
       "required": ["id", "uid", "idempotencyKey", "notificationId", "actorStaffId", "createdAt", "expiresAt"]
     },
+    "Activity": {
+      "title": "Tenant Activity Log",
+      "description": "Audit log of CRM mutations and interactions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "clientId": { "type": "number" },
+        "clientName": { "type": "string", "maxLength": 100 },
+        "type": { "type": "string", "maxLength": 50 },
+        "category": { "type": "string", "maxLength": 30 },
+        "title": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "timestamp": { "type": "string", "maxLength": 40 },
+        "userName": { "type": "string", "maxLength": 100 },
+        "userRole": { "type": "string", "maxLength": 100 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 254 },
+        "source": { "type": "string", "maxLength": 20 },
+        "meta": { "type": "object" }
+      },
+      "required": ["id", "type", "category", "title", "timestamp", "userId", "actorUid", "source"]
+    },
+    "Task": {
+      "title": "Team Task",
+      "description": "Operational task assigned to staff or department",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "clientId": { "type": "number" },
+        "clientName": { "type": "string", "maxLength": 100 },
+        "contactId": { "type": "string", "maxLength": 128 },
+        "assignedStaffId": { "type": "string", "maxLength": 100 },
+        "assignedStaffName": { "type": "string", "maxLength": 100 },
+        "department": { "type": "string", "maxLength": 50 },
+        "dueDate": { "type": "string", "maxLength": 30 },
+        "priority": { "type": "string", "maxLength": 30 },
+        "status": { "type": "string", "maxLength": 30 },
+        "resultNote": { "type": "string", "maxLength": 1000 },
+        "completedAt": { "type": "string", "maxLength": 30 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "title", "status", "createdAt", "updatedAt"]
+    },
     "TestConnection": {
       "title": "Test Connection Document",
       "description": "Ping document to test connection status to Firestore backend",
@@ -501,9 +564,17 @@
       "schema": "Employee",
       "description": "Staff members, departments, and access control settings managed by the Gérant"
     },
+    "users/{userId}/activities/{activityId}": {
+      "schema": "Activity",
+      "description": "Tenant-isolated audit trail of CRM actions and events"
+    },
     "users/{userId}/backups/{backupId}": {
       "schema": "Backup",
       "description": "Cloud tenant backups for safe recovery and restore"
+    },
+    "users/{userId}/tasks/{taskId}": {
+      "schema": "Task",
+      "description": "Tenant-isolated tasks assigned to departments and staff"
     },
     "users/{userId}/weeklyReports/{reportId}": {
       "schema": "WeeklyReport",

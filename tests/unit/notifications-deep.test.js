@@ -535,6 +535,9 @@ describe('Comprehensive Notification Lifecycle & Deep-Link RBAC', () => {
       expect(nodeResult.ok).toBe(true);
       expect(nodeResult.sentCount).toBe(2); // Only peer_pc & peer_mobile
       expect(mockSendNotification).toHaveBeenCalledTimes(2);
+      for (const call of mockSendNotification.mock.calls) {
+        expect(call[2]).toEqual(expect.objectContaining({ TTL: 259200, urgency: 'high' }));
+      }
       const nodeEndpoints = mockSendNotification.mock.calls.map((c) => c[0].endpoint);
       expect(nodeEndpoints).toContain('https://fcm.googleapis.com/fcm/send/peer-pc');
       expect(nodeEndpoints).toContain('https://fcm.googleapis.com/fcm/send/peer-mob');
@@ -661,6 +664,108 @@ describe('Comprehensive Notification Lifecycle & Deep-Link RBAC', () => {
       expect(dispatchedRequests[0].body.devices).toBeUndefined();
     } finally {
       clearStaffSessionToken();
+      globalThis.fetch = origFetch;
+      Object.defineProperty(auth, 'currentUser', { configurable: true, value: prevAuthUser });
+    }
+  });
+
+  it('catches up missed unread notifications on reconnect or reopen beyond 2 minutes via persisted watermark', async () => {
+    const { auth } = await import('../../src/firebase/config.js');
+    const {
+      fetchNotificationsViaApi,
+      setStaffSessionToken,
+      clearStaffNotificationRuntimeState
+    } = await import('../../src/business/notificationService.js');
+
+    const prevAuthUser = auth.currentUser;
+    const origFetch = globalThis.fetch;
+    const prevVisibility = document.visibilityState;
+
+    Object.defineProperty(auth, 'currentUser', {
+      configurable: true,
+      value: {
+        uid: 'tenant-catchup-1',
+        getIdToken: async () => 'fake-firebase-jwt'
+      }
+    });
+
+    const staffAcc = {
+      ...accountant,
+      tenantId: 'tenant-catchup-1'
+    };
+    setStaffUsers([gerant, staffAcc, techStaff], 'tenant-catchup-1');
+    setCurrentUser({ uid: 'tenant-catchup-1', email: 'director@progilic.dz', role: 'gerant', isEmployee: false });
+    setCurrentStaffUser(staffAcc, 'tenant-catchup-1');
+    clearStaffNotificationRuntimeState();
+    setStaffSessionToken('signed.catchup.token');
+
+    const nowMs = Date.now();
+    // Simulate last time employee saw notifications was 30 minutes ago (app was closed or offline)
+    localStorage.setItem('progilic_notif_seen_ts_tenant-catchup-1_staff-acc', String(nowMs - 30 * 60 * 1000));
+
+    const missedCreditNotif = {
+      id: 'ntf_missed_offline_1',
+      uid: 'tenant-catchup-1',
+      activityId: 'act_missed_1',
+      type: 'CREDIT_ADDED',
+      category: 'credits',
+      requiredPerm: 'credits.view',
+      actorStaffId: 'gerant',
+      actorName: 'المدير العام',
+      title: 'إضافة كريدي أثناء انقطاع الإنترنت',
+      body: 'المدير العام قام بتحديث سجل مالي',
+      safeBody: 'المدير العام قام بتحديث سجل مالي',
+      priority: 'normal',
+      readByStaffIds: [],
+      dismissedByStaffIds: [],
+      createdAt: new Date(nowMs - 20 * 60 * 1000).toISOString() // 20 minutes ago
+    };
+
+    const alreadyReadNotif = {
+      ...missedCreditNotif,
+      id: 'ntf_already_read_1',
+      readByStaffIds: ['staff-acc']
+    };
+
+    const unauthorizedNotif = {
+      id: 'ntf_unauth_issue_1',
+      uid: 'tenant-catchup-1',
+      activityId: 'act_issue_1',
+      type: 'ISSUE_ADDED',
+      category: 'issues',
+      requiredPerm: 'issues.view', // accountant does NOT have issues.view
+      actorStaffId: 'gerant',
+      actorName: 'المدير العام',
+      title: 'تذكرة صيانة',
+      body: 'مشكلة تقنية',
+      safeBody: 'مشكلة تقنية',
+      priority: 'high',
+      readByStaffIds: [],
+      dismissedByStaffIds: [],
+      createdAt: new Date(nowMs - 10 * 60 * 1000).toISOString()
+    };
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+
+    globalThis.fetch = vi.fn(async (url) => {
+      if (String(url).includes('/api/push/notifications')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          notifications: [missedCreditNotif, alreadyReadNotif, unauthorizedNotif]
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return origFetch(url);
+    });
+
+    try {
+      const list = await fetchNotificationsViaApi({ triggerIncoming: true });
+      expect(list).toHaveLength(3);
+      // Missed credit notification should be recorded in toast / watermark updated
+      const updatedWatermark = Number(localStorage.getItem('progilic_notif_seen_ts_tenant-catchup-1_staff-acc') || 0);
+      expect(updatedWatermark).toBeGreaterThanOrEqual(nowMs);
+    } finally {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: prevVisibility });
+      clearStaffNotificationRuntimeState();
       globalThis.fetch = origFetch;
       Object.defineProperty(auth, 'currentUser', { configurable: true, value: prevAuthUser });
     }

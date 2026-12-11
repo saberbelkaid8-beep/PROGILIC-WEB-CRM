@@ -40,7 +40,10 @@ const svcMocks = vi.hoisted(() => ({
   saveEmployeeForTenant: vi.fn(),
   deleteEmployeeForTenant: vi.fn(),
   getTenantActivities: vi.fn(),
-  saveTenantActivity: vi.fn()
+  saveTenantActivity: vi.fn(),
+  subscribeTasksForTenant: vi.fn(),
+  subscribeTenantWeeklyReports: vi.fn(),
+  subscribeCreditsForTenant: vi.fn()
 }));
 
 const authState = vi.hoisted(() => ({
@@ -62,9 +65,12 @@ vi.mock('firebase/firestore', async (importOriginal) => {
   };
 });
 
+const resetNetworkMock = vi.hoisted(() => vi.fn().mockResolvedValue(true));
+
 vi.mock('../../src/firebase/config.js', () => ({
   db: { __mockDb: true },
-  auth: authState
+  auth: authState,
+  resetFirestoreNetworkConnection: resetNetworkMock
 }));
 
 vi.mock('../../src/firebase/service.js', async (importOriginal) => {
@@ -85,7 +91,10 @@ vi.mock('../../src/firebase/service.js', async (importOriginal) => {
     saveEmployeeForTenant: svcMocks.saveEmployeeForTenant,
     deleteEmployeeForTenant: svcMocks.deleteEmployeeForTenant,
     getTenantActivities: svcMocks.getTenantActivities,
-    saveTenantActivity: svcMocks.saveTenantActivity
+    saveTenantActivity: svcMocks.saveTenantActivity,
+    subscribeTasksForTenant: svcMocks.subscribeTasksForTenant,
+    subscribeTenantWeeklyReports: svcMocks.subscribeTenantWeeklyReports,
+    subscribeCreditsForTenant: svcMocks.subscribeCreditsForTenant
   };
 });
 
@@ -101,6 +110,8 @@ import {
   loadDataFromFirestore,
   commitOnlineMutation,
   reconnectRealtimeSync,
+  syncOnlineRecovery,
+  flushSyncQueue,
   handleFirestoreQuotaExceeded,
   resolveConflict
 } from '../../src/business/storage.js';
@@ -146,9 +157,13 @@ describe('CRM Strict Online-Only Real-Time Architecture', () => {
     svcMocks.saveUserData.mockResolvedValue(true);
     svcMocks.saveEmployeeForTenant.mockResolvedValue(true);
     svcMocks.saveTenantActivity.mockResolvedValue('act-1');
+    svcMocks.subscribeTasksForTenant.mockImplementation(() => vi.fn());
+    svcMocks.subscribeTenantWeeklyReports.mockImplementation(() => vi.fn());
+    svcMocks.subscribeCreditsForTenant.mockImplementation(() => vi.fn());
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     stopRealtimeSync();
     resetTenantSessionState();
   });
@@ -469,5 +484,102 @@ describe('CRM Strict Online-Only Real-Time Architecture', () => {
     expect(S.dataIsStale).toBe(false);
     expect(S.hasConfirmedServerSync).toBe(true);
     expect(S.connectionState).toBe('live');
+  });
+
+  it('auto-recovers transient Firestore stream transport errors with backoff without wiping confirmed data', async () => {
+    vi.useFakeTimers();
+    startRealtimeSync('tenant-A');
+    startClientDetailSync('tenant-A', 501);
+
+    const clientsSub = fsHarness.byPath('users/tenant-A/clients')[0];
+    const confirmedClient = { id: 501, fullName: 'عميل مستقر أثناء الانقطاع', status: 'نشط', version: 1 };
+    clientsSub.onNext({
+      empty: false,
+      metadata: { fromCache: false },
+      docs: [makeClientDoc(confirmedClient)],
+      docChanges: () => [{ type: 'added', doc: makeClientDoc(confirmedClient) }]
+    });
+    expect(S.connectionState).toBe('live');
+
+    // Simulate WebChannel Listen stream transport drop
+    clientsSub.onError({
+      code: 'unavailable',
+      message: "WebChannelConnection RPC 'Listen' stream transport errored."
+    });
+
+    // Confirmed data preserved while transitioning smoothly to reconnecting
+    expect(S.connectionState).toBe('reconnecting');
+    expect(S.dataIsStale).toBe(true);
+    expect(clients.find(c => c.id === 501).fullName).toBe('عميل مستقر أثناء الانقطاع');
+
+    // Coalesced backoff timer re-attaches listeners automatically
+    await vi.advanceTimersByTimeAsync(1600);
+    const recoveredClientsSub = fsHarness.byPath('users/tenant-A/clients')[0];
+    const recoveredDetailSub = fsHarness.byPath('users/tenant-A/clients/501/subcollections')[0];
+    expect(recoveredClientsSub).toBeDefined();
+    expect(recoveredClientsSub.id).not.toBe(clientsSub.id);
+    expect(recoveredDetailSub).toBeDefined();
+
+    // Server snapshot confirms -> smoothly returns to live
+    recoveredClientsSub.onNext({
+      empty: false,
+      metadata: { fromCache: false },
+      docs: [makeClientDoc(confirmedClient)],
+      docChanges: () => [{ type: 'added', doc: makeClientDoc(confirmedClient) }]
+    });
+    expect(S.connectionState).toBe('live');
+    expect(S.dataIsStale).toBe(false);
+  });
+
+  it('does not auto-retry non-transient permission-denied stream errors', async () => {
+    vi.useFakeTimers();
+    startRealtimeSync('tenant-A');
+    const clientsSub = fsHarness.byPath('users/tenant-A/clients')[0];
+    const initialCount = fsHarness.listeners.size;
+
+    clientsSub.onError({ code: 'permission-denied', message: 'Missing or insufficient permissions.' });
+    expect(S.connectionState).toBe('error');
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fsHarness.byPath('users/tenant-A/clients')[0].id).toBe(clientsSub.id);
+    expect(fsHarness.listeners.size).toBe(initialCount);
+  });
+
+  it('syncOnlineRecovery keeps healthy live listeners intact and recovers degraded listeners plus queued edits', async () => {
+    startRealtimeSync('tenant-A');
+    const clientsSub = fsHarness.byPath('users/tenant-A/clients')[0];
+    const confirmedClient = { id: 601, fullName: 'عميل متصل', status: 'نشط', version: 1 };
+    clientsSub.onNext({
+      empty: false,
+      metadata: { fromCache: false },
+      docs: [makeClientDoc(confirmedClient)],
+      docChanges: () => [{ type: 'added', doc: makeClientDoc(confirmedClient) }]
+    });
+    expect(S.connectionState).toBe('live');
+
+    // Healthy live listeners must NOT be torn down on focus/online checks
+    await syncOnlineRecovery('tenant-A');
+    expect(fsHarness.byPath('users/tenant-A/clients')[0].id).toBe(clientsSub.id);
+    expect(clientsSub.unsub).not.toHaveBeenCalled();
+
+    // Queue an offline edit, drop stream to reconnecting, and invoke syncOnlineRecovery
+    S.isOnline = false;
+    await commitOnlineMutation('UPDATE_CLIENT', {
+      clientId: '601',
+      clientData: { id: 601, fullName: 'تعديل أثناء الانقطاع' },
+      oldStatus: 'نشط',
+      stats: S.stats,
+      baseVersion: 1
+    });
+    expect(S.pendingSyncCount).toBe(1);
+
+    S.isOnline = true;
+    svcMocks.updateClientTransaction.mockResolvedValueOnce({ version: 2, updatedAt: '2026-12-10T00:00:00Z' });
+    await syncOnlineRecovery('tenant-A', { resetNetwork: true });
+
+    expect(svcMocks.updateClientTransaction).toHaveBeenCalledTimes(1);
+    expect(S.pendingSyncCount).toBe(0);
+    expect(resetNetworkMock).toHaveBeenCalled();
+    expect(fsHarness.byPath('users/tenant-A/clients')[0].id).not.toBe(clientsSub.id);
   });
 });

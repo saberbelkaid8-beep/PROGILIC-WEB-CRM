@@ -84,9 +84,12 @@ export function computeCustomerDimensions(client, options = {}) {
   const slaBreachedOpen = slaDetails.filter(x => x.sla.breached && !x.sla.isClosed);
 
   // Customer Satisfaction Ratings (1-5 stars on closed/rated issues)
-  const ratedIssues = issues.filter(i => Number(i.customerRating) >= 1 && Number(i.customerRating) <= 5);
+  const ratedIssues = issues.filter(i => {
+    const rating = Number(i.customerRating ?? i.csatScore);
+    return Number.isFinite(rating) && rating >= 1 && rating <= 5;
+  });
   const avgSatisfaction = ratedIssues.length > 0
-    ? Number((ratedIssues.reduce((s, i) => s + Number(i.customerRating), 0) / ratedIssues.length).toFixed(1))
+    ? Number((ratedIssues.reduce((s, i) => s + Number(i.customerRating ?? i.csatScore), 0) / ratedIssues.length).toFixed(1))
     : null;
 
   // Contact recency & Usage recency
@@ -95,7 +98,7 @@ export function computeCustomerDimensions(client, options = {}) {
 
   // Support contract & Renewal date
   const supportStatus = client.supportContractStatus || '';
-  const renewalDate = client.renewalDate || client.endDate || '';
+  const renewalDate = client.renewalDate || client.supportRenewalDate || client.endDate || '';
   const renewalDaysRemaining = daysUntil(renewalDate, nowMs);
 
   // Open Deals / Projects

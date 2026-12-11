@@ -586,7 +586,9 @@ export function hasPermission(perm) {
     'backup.download': 'canManageBackups',
     'backup.restore': 'canManageBackups',
     'backup.delete': 'canManageBackups',
-    'data.import': 'canManageBackups'
+    'backup.purge': 'canManageBackups',
+    'data.import': 'canManageBackups',
+    'system.purge': 'canManageBackups'
   };
 
   const camelToDot = {

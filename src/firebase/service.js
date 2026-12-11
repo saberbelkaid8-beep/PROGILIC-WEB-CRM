@@ -18,6 +18,7 @@ import {
 } from 'firebase/firestore';
 import { db, auth } from './config.js';
 import { isConfirmedClientStatus, isUnconfirmedClientStatus, normalizeClientStatus } from '../business/clientStatus.js';
+import { truncateUtf8Bytes } from '../utils/utf8.js';
 
 export const OperationType = {
   CREATE: 'create',
@@ -56,15 +57,47 @@ export function classifyFirestoreError(error) {
     code === 'network-offline' ||
     code === 'unavailable' ||
     code.endsWith('/unavailable') ||
+    code === 'deadline-exceeded' ||
+    code.endsWith('/deadline-exceeded') ||
+    code === 'aborted' ||
+    code.endsWith('/aborted') ||
+    code === 'cancelled' ||
+    code.endsWith('/cancelled') ||
+    code === 'internal' ||
+    code.endsWith('/internal') ||
     code === 'failed-precondition' ||
     msg.includes('the client is offline') ||
     msg.includes('offline') ||
     msg.includes('network') ||
+    msg.includes('webchannel') ||
+    msg.includes('transport') ||
+    msg.includes('listen') ||
+    msg.includes('stream') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('load failed') ||
     msg.includes('firestore_timeout')
   ) {
     return 'network-offline';
   }
   return 'unknown';
+}
+
+export function isTransientStreamError(error) {
+  if (!error) return false;
+  const kind = classifyFirestoreError(error);
+  if (
+    kind === 'quota-exceeded' ||
+    kind === 'permission-denied' ||
+    kind === 'unauthenticated' ||
+    kind === 'version-conflict'
+  ) {
+    return false;
+  }
+  const code = String(error?.code || '').toLowerCase();
+  if (code === 'invalid-argument' || code === 'not-found') {
+    return false;
+  }
+  return true;
 }
 
 export function assertOnlineForWrite() {
@@ -1020,37 +1053,54 @@ export async function syncProgramVersionTransaction(userId, clientId, {
 // 3. Tenant-Isolated Employees CRUD operations
 export function sanitizeEmployeeForFirestore(emp, tenantId) {
   if (!emp) return null;
-  const tid = tenantId || (auth?.currentUser ? auth.currentUser.uid : 'default');
-  const safeId = String(emp.id || `emp_${Date.now()}_${Math.floor(Math.random() * 1000)}`);
-  const fullName = String(emp.fullName || emp.name || 'موظف');
-  const name = String(emp.name || emp.fullName || 'موظف');
-  const username = String(emp.username || safeId).toLowerCase().trim();
-  const department = String(emp.department || 'pre_vente');
+  const rawTid = String(tenantId || (auth?.currentUser ? auth.currentUser.uid : 'default')).trim();
+  const tid = rawTid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128) || 'default';
+  const safeId = String(emp.id || `emp_${Date.now()}_${Math.floor(Math.random() * 1000)}`)
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 128) || `emp_${Date.now()}`;
+  const rawFullName = String(emp.fullName || emp.name || 'موظف').trim() || 'موظف';
+  const rawName = String(emp.name || emp.fullName || 'موظف').trim() || 'موظف';
+  const rawUsername = String(emp.username || safeId).toLowerCase().trim() || safeId.toLowerCase();
+  const rawDepartment = String(emp.department || 'pre_vente').trim() || 'pre_vente';
+  const rawPosition = String(emp.position || 'موظف').trim() || 'موظف';
   const status = (emp.status === 'معطل' || emp.status === 'inactive') ? 'معطل' : 'نشط';
+
+  const cleanPerms = {};
+  if (emp.permissions && typeof emp.permissions === 'object' && !Array.isArray(emp.permissions)) {
+    for (const [k, v] of Object.entries(emp.permissions)) {
+      if (v !== undefined && k) {
+        cleanPerms[truncateUtf8Bytes(String(k), 120)] = Boolean(v);
+      }
+    }
+  }
 
   const clean = {
     id: safeId,
     tenantId: tid,
-    fullName: fullName.slice(0, 100),
-    name: name.slice(0, 100),
-    username: username.slice(0, 50),
-    department: department.slice(0, 100),
+    fullName: truncateUtf8Bytes(rawFullName, 100) || 'موظف',
+    name: truncateUtf8Bytes(rawName, 100) || 'موظف',
+    username: truncateUtf8Bytes(rawUsername, 50) || truncateUtf8Bytes(safeId.toLowerCase(), 50),
+    department: truncateUtf8Bytes(rawDepartment, 100) || 'pre_vente',
     status: status,
-    position: String(emp.position || 'موظف').slice(0, 100),
-    supervisor: String(emp.supervisor || 'المدير العام (Gérant)').slice(0, 100),
-    phone: String(emp.phone || '').slice(0, 30),
-    email: String(emp.email || '').slice(0, 100),
-    tasks: String(emp.tasks || '').slice(0, 2000),
-    role: String(emp.role || 'employee').slice(0, 50),
-    createdAt: String(emp.createdAt || new Date().toISOString().split('T')[0]),
+    position: truncateUtf8Bytes(rawPosition, 100) || 'موظف',
+    supervisor: truncateUtf8Bytes(String(emp.supervisor || 'المدير العام (Gérant)').trim() || 'المدير العام (Gérant)', 100),
+    phone: truncateUtf8Bytes(String(emp.phone || '').trim(), 30),
+    email: truncateUtf8Bytes(String(emp.email || '').trim(), 100),
+    tasks: truncateUtf8Bytes(String(emp.tasks || ''), 2000),
+    role: truncateUtf8Bytes(String(emp.role || 'employee').trim() || 'employee', 50),
+    createdAt: truncateUtf8Bytes(String(emp.createdAt || new Date().toISOString().split('T')[0]), 40),
     updatedAt: new Date().toISOString(),
-    permissions: (emp.permissions && typeof emp.permissions === 'object') ? emp.permissions : {}
+    permissions: cleanPerms
   };
 
-  if (emp.adminEmail) clean.adminEmail = String(emp.adminEmail).slice(0, 100);
-  else if (auth?.currentUser?.email) clean.adminEmail = String(auth.currentUser.email).slice(0, 100);
+  if (emp.sessionVersion !== undefined && emp.sessionVersion !== null && Number.isFinite(Number(emp.sessionVersion))) {
+    clean.sessionVersion = Math.max(0, Math.floor(Number(emp.sessionVersion)));
+  }
 
-  if (emp.lastLogin) clean.lastLogin = String(emp.lastLogin).slice(0, 100);
+  if (emp.adminEmail) clean.adminEmail = truncateUtf8Bytes(String(emp.adminEmail), 100);
+  else if (auth?.currentUser?.email) clean.adminEmail = truncateUtf8Bytes(String(auth.currentUser.email), 100);
+
+  if (emp.lastLogin) clean.lastLogin = truncateUtf8Bytes(String(emp.lastLogin), 100);
   if (emp.passwordHash) clean.passwordHash = String(emp.passwordHash);
   if (emp.passwordSalt) clean.passwordSalt = String(emp.passwordSalt);
 
@@ -1058,8 +1108,9 @@ export function sanitizeEmployeeForFirestore(emp, tenantId) {
 }
 
 export async function getEmployeesForTenant(tenantId) {
-  if (!tenantId) return [];
-  const path = `users/${tenantId}/employees`;
+  const safeTenantId = sanitizeUserId(tenantId) || tenantId;
+  if (!safeTenantId) return [];
+  const path = `users/${safeTenantId}/employees`;
   try {
     const collRef = collection(db, path);
     const snap = await getDocs(collRef);
@@ -1071,15 +1122,14 @@ export async function getEmployeesForTenant(tenantId) {
 
 export async function saveEmployeeForTenant(tenantId, employee) {
   assertOnlineForWrite();
-  if (!tenantId || !employee || !employee.id) {
+  const safeTenantId = sanitizeUserId(tenantId) || tenantId;
+  if (!safeTenantId || !employee || !employee.id) {
     throw new Error('بيانات الموظف غير مكتملة للحفظ السحابي.');
   }
-  const safeId = String(employee.id);
-  const path = `users/${tenantId}/employees/${safeId}`;
+  const payload = sanitizeEmployeeForFirestore(employee, safeTenantId);
+  if (!payload) throw new Error('تعذر تهيئة بيانات الموظف.');
+  const path = `users/${safeTenantId}/employees/${payload.id}`;
   try {
-    const payload = sanitizeEmployeeForFirestore(employee, tenantId);
-    if (!payload) throw new Error('تعذر تهيئة بيانات الموظف.');
-
     const docRef = doc(db, path);
     await setDoc(docRef, payload);
     return payload;
@@ -1090,11 +1140,12 @@ export async function saveEmployeeForTenant(tenantId, employee) {
 
 export async function deleteEmployeeForTenant(tenantId, employeeId) {
   assertOnlineForWrite();
-  if (!tenantId || !employeeId) {
+  const safeTenantId = sanitizeUserId(tenantId) || tenantId;
+  if (!safeTenantId || !employeeId) {
     throw new Error('معرف الموظف مطلوب للحذف السحابي.');
   }
-  const safeId = String(employeeId);
-  const path = `users/${tenantId}/employees/${safeId}`;
+  const safeId = String(employeeId).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const path = `users/${safeTenantId}/employees/${safeId}`;
   try {
     const docRef = doc(db, path);
     await deleteDoc(docRef);
@@ -1105,8 +1156,9 @@ export async function deleteEmployeeForTenant(tenantId, employeeId) {
 }
 
 export function subscribeEmployeesForTenant(tenantId, onUpdate, onError) {
-  if (!tenantId) return () => {};
-  const path = `users/${tenantId}/employees`;
+  const safeTenantId = sanitizeUserId(tenantId) || tenantId;
+  if (!safeTenantId) return () => {};
+  const path = `users/${safeTenantId}/employees`;
   try {
     const collRef = collection(db, path);
     return onSnapshot(collRef, (snapshot) => {
@@ -1132,22 +1184,23 @@ export async function saveTenantActivity(tenantId, activity) {
   assertOnlineForWrite();
   const safeTenantId = sanitizeUserId(tenantId);
   if (!safeTenantId || !activity?.id) return null;
-  const path = `users/${safeTenantId}/activities/${String(activity.id)}`;
+  const safeId = String(activity.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const path = `users/${safeTenantId}/activities/${safeId}`;
   const payload = {
-    id: String(activity.id),
+    id: safeId,
     clientId: activity.clientId ? Number(activity.clientId) : null,
-    clientName: String(activity.clientName || '').slice(0, 100),
-    type: String(activity.type || 'UNKNOWN').slice(0, 50),
-    category: String(activity.category || 'system').slice(0, 30),
-    title: String(activity.title || '').slice(0, 200),
-    description: String(activity.description || '').slice(0, 2000),
-    timestamp: String(activity.timestamp || new Date().toISOString()),
-    userName: String(activity.userName || '').slice(0, 100),
-    userRole: String(activity.userRole || '').slice(0, 100),
-    userId: String(activity.userId || '').slice(0, 128),
+    clientName: truncateUtf8Bytes(String(activity.clientName || ''), 100),
+    type: truncateUtf8Bytes(String(activity.type || 'UNKNOWN'), 50) || 'UNKNOWN',
+    category: truncateUtf8Bytes(String(activity.category || 'system'), 30) || 'system',
+    title: truncateUtf8Bytes(String(activity.title || ''), 200),
+    description: truncateUtf8Bytes(String(activity.description || ''), 2000),
+    timestamp: truncateUtf8Bytes(String(activity.timestamp || new Date().toISOString()), 40),
+    userName: truncateUtf8Bytes(String(activity.userName || ''), 100),
+    userRole: truncateUtf8Bytes(String(activity.userRole || ''), 100),
+    userId: truncateUtf8Bytes(String(activity.userId || ''), 128),
     actorUid: safeTenantId,
-    actorEmail: String(activity.actorEmail || (auth && auth.currentUser && auth.currentUser.email) || '').slice(0, 254),
-    source: String(activity.source || 'local').slice(0, 20),
+    actorEmail: truncateUtf8Bytes(String(activity.actorEmail || (auth && auth.currentUser && auth.currentUser.email) || ''), 254),
+    source: truncateUtf8Bytes(String(activity.source || 'local'), 20) || 'local',
     meta: activity.meta || {}
   };
   try {
@@ -1217,8 +1270,8 @@ export async function saveTenantBackup(userId, backup) {
   const payload = {
     id: safeId,
     uid: safeUid,
-    timestamp: String(backup.timestamp || new Date().toISOString()),
-    reason: String(backup.reason || 'نسخة احتياطية سحابية').slice(0, 120),
+    timestamp: truncateUtf8Bytes(String(backup.timestamp || new Date().toISOString()), 40),
+    reason: truncateUtf8Bytes(String(backup.reason || 'نسخة احتياطية سحابية'), 120),
     clientCount: Number(backup.clientCount ?? (Array.isArray(backup.clients) ? backup.clients.length : 0)) || 0,
     nid: Number(backup.nid) || 100,
     stats: backup.stats || null,
@@ -1268,25 +1321,25 @@ export async function saveTaskForTenant(tenantId, task) {
   if (!safeTenantId || !task || !task.id) {
     throw new Error('بيانات المهمة غير مكتملة للحفظ السحابي.');
   }
-  const safeId = String(task.id);
+  const safeId = String(task.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
   const path = `users/${safeTenantId}/tasks/${safeId}`;
   const payload = {
     id: safeId,
-    title: String(task.title || '').slice(0, 200),
-    description: String(task.description || '').slice(0, 2000),
+    title: truncateUtf8Bytes(String(task.title || ''), 200) || 'مهمة',
+    description: truncateUtf8Bytes(String(task.description || ''), 2000),
     clientId: task.clientId ? Number(task.clientId) : null,
-    clientName: String(task.clientName || '').slice(0, 100),
-    contactId: task.contactId ? String(task.contactId) : null,
-    assignedStaffId: String(task.assignedStaffId || '').slice(0, 100),
-    assignedStaffName: String(task.assignedStaffName || '').slice(0, 100),
-    department: String(task.department || 'pre_vente').slice(0, 50),
-    dueDate: String(task.dueDate || '').slice(0, 30),
-    priority: String(task.priority || 'متوسطة').slice(0, 30),
-    status: String(task.status || 'معلقة').slice(0, 30),
-    resultNote: String(task.resultNote || '').slice(0, 1000),
-    completedAt: String(task.completedAt || '').slice(0, 30),
-    createdAt: String(task.createdAt || new Date().toISOString()),
-    updatedAt: String(task.updatedAt || new Date().toISOString())
+    clientName: truncateUtf8Bytes(String(task.clientName || ''), 100),
+    contactId: task.contactId ? truncateUtf8Bytes(String(task.contactId), 128) : null,
+    assignedStaffId: truncateUtf8Bytes(String(task.assignedStaffId || ''), 100),
+    assignedStaffName: truncateUtf8Bytes(String(task.assignedStaffName || ''), 100),
+    department: truncateUtf8Bytes(String(task.department || 'pre_vente'), 50) || 'pre_vente',
+    dueDate: truncateUtf8Bytes(String(task.dueDate || ''), 30),
+    priority: truncateUtf8Bytes(String(task.priority || 'متوسطة'), 30),
+    status: truncateUtf8Bytes(String(task.status || 'معلقة'), 30),
+    resultNote: truncateUtf8Bytes(String(task.resultNote || ''), 1000),
+    completedAt: truncateUtf8Bytes(String(task.completedAt || ''), 30),
+    createdAt: truncateUtf8Bytes(String(task.createdAt || new Date().toISOString()), 40),
+    updatedAt: truncateUtf8Bytes(String(task.updatedAt || new Date().toISOString()), 40)
   };
   try {
     await setDoc(doc(db, path), payload);
@@ -1440,15 +1493,15 @@ export function sanitizeWeeklyReportForFirestore(report, uid) {
     weekEnd: safeWeekEnd,
     weekOffset: safeNum(report?.weekOffset ?? report?.offset),
     periodType: safePeriodType,
-    wilayaScope: String(report?.wilayaScope || 'all').trim().slice(0, 60) || 'all',
-    source: String(report?.source || 'firestore').slice(0, 30),
+    wilayaScope: truncateUtf8Bytes(String(report?.wilayaScope || 'all').trim() || 'all', 60) || 'all',
+    source: truncateUtf8Bytes(String(report?.source || 'firestore'), 30),
     generatedAt: safeGeneratedAt,
-    generatedBy: String(report?.generatedBy || '').slice(0, 100),
+    generatedBy: truncateUtf8Bytes(String(report?.generatedBy || ''), 100),
     summary: cleanSummary,
     dailyBreakdown: (Array.isArray(report?.dailyBreakdown) ? report.dailyBreakdown : []).slice(0, 35).map(d => ({
       dayIndex: safeNum(d?.dayIndex),
-      dateYmd: String(d?.dateYmd || '').slice(0, 20),
-      dayNameAr: String(d?.dayNameAr || '').slice(0, 30),
+      dateYmd: truncateUtf8Bytes(String(d?.dateYmd || ''), 20),
+      dayNameAr: truncateUtf8Bytes(String(d?.dayNameAr || ''), 30),
       total: safeNum(d?.total),
       contacts: safeNum(d?.contacts),
       programs: safeNum(d?.programs),
@@ -1459,10 +1512,10 @@ export function sanitizeWeeklyReportForFirestore(report, uid) {
     })),
     topClients: (Array.isArray(report?.topClients) ? report.topClients : []).slice(0, 15).map(c => ({
       clientId: safeNum(c?.clientId),
-      fullName: String(c?.fullName || '').slice(0, 100),
-      company: String(c?.company || '').slice(0, 100),
-      wilaya: String(c?.wilaya || '').slice(0, 50),
-      status: String(c?.status || '').slice(0, 30),
+      fullName: truncateUtf8Bytes(String(c?.fullName || ''), 100),
+      company: truncateUtf8Bytes(String(c?.company || ''), 100),
+      wilaya: truncateUtf8Bytes(String(c?.wilaya || ''), 50),
+      status: truncateUtf8Bytes(String(c?.status || ''), 30),
       totalEvents: safeNum(c?.totalEvents),
       contacts: safeNum(c?.contacts),
       programs: safeNum(c?.programs),
@@ -1470,16 +1523,16 @@ export function sanitizeWeeklyReportForFirestore(report, uid) {
       issuesOpened: safeNum(c?.issuesOpened),
       issuesResolved: safeNum(c?.issuesResolved),
       requirements: safeNum(c?.requirements),
-      lastActivityAt: String(c?.lastActivityAt || '').slice(0, 40)
+      lastActivityAt: truncateUtf8Bytes(String(c?.lastActivityAt || ''), 40)
     })),
     staffBreakdown: (Array.isArray(report?.staffBreakdown) ? report.staffBreakdown : []).slice(0, 15).map(s => ({
-      actorName: String(s?.actorName || '').slice(0, 100),
-      role: String(s?.role || '').slice(0, 60),
+      actorName: truncateUtf8Bytes(String(s?.actorName || ''), 100),
+      role: truncateUtf8Bytes(String(s?.role || ''), 60),
       count: safeNum(s?.count)
     })),
     highlights: (Array.isArray(report?.highlights) ? report.highlights : [])
       .slice(0, 10)
-      .map(h => String(h || '').slice(0, 300))
+      .map(h => truncateUtf8Bytes(String(h || ''), 300))
       .filter(Boolean)
   };
 }
@@ -1580,12 +1633,12 @@ export function sanitizeCreditForFirestore(credit, userId) {
   const payments = rawPayments.map((p, idx) => ({
     id: String(p?.id || `pay_${Date.now()}_${idx}`).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64),
     amount: safeNum(p?.amount, 0),
-    date: String(p?.date || fallbackYmd).slice(0, 20) || fallbackYmd,
+    date: truncateUtf8Bytes(String(p?.date || fallbackYmd), 20) || fallbackYmd,
     method: ALLOWED_CREDIT_METHODS.includes(p?.method) ? p.method : safeMethod,
-    reference: String(p?.reference || '').trim().slice(0, 120),
-    note: String(p?.note || '').trim().slice(0, 400),
-    recordedBy: String(p?.recordedBy || '').trim().slice(0, 100),
-    recordedAt: String(p?.recordedAt || nowIso).slice(0, 40)
+    reference: truncateUtf8Bytes(String(p?.reference || '').trim(), 120),
+    note: truncateUtf8Bytes(String(p?.note || '').trim(), 400),
+    recordedBy: truncateUtf8Bytes(String(p?.recordedBy || '').trim(), 100),
+    recordedAt: truncateUtf8Bytes(String(p?.recordedAt || nowIso), 40)
   }));
 
   const rawPaid = payments.length > 0
@@ -1601,39 +1654,39 @@ export function sanitizeCreditForFirestore(credit, userId) {
     else status = 'غير مدفوع';
   }
 
-  const rawServiceDate = String(credit?.serviceDate || fallbackYmd).trim().slice(0, 20);
+  const rawServiceDate = truncateUtf8Bytes(String(credit?.serviceDate || fallbackYmd).trim(), 20);
   const safeServiceDate = rawServiceDate.length >= 8 ? rawServiceDate : fallbackYmd;
-  const rawCreatedAt = String(credit?.createdAt || nowIso).trim().slice(0, 40);
+  const rawCreatedAt = truncateUtf8Bytes(String(credit?.createdAt || nowIso).trim(), 40);
   const safeCreatedAt = rawCreatedAt.length >= 8 ? rawCreatedAt : nowIso.slice(0, 40);
-  const rawUpdatedAt = String(credit?.updatedAt || nowIso).trim().slice(0, 40);
+  const rawUpdatedAt = truncateUtf8Bytes(String(credit?.updatedAt || nowIso).trim(), 40);
   const safeUpdatedAt = rawUpdatedAt.length >= 8 ? rawUpdatedAt : nowIso.slice(0, 40);
 
   return {
     id: safeId,
     uid: String(userId || credit?.uid || ''),
     clientId: Number(credit?.clientId) || 0,
-    clientName: String(credit?.clientName || 'عميل').trim().slice(0, 100) || 'عميل',
-    clientCompany: String(credit?.clientCompany || '').trim().slice(0, 100),
-    clientPhone: String(credit?.clientPhone || '').trim().slice(0, 30),
-    clientWilaya: String(credit?.clientWilaya || '').trim().slice(0, 50),
-    serviceType: String(credit?.serviceType || 'خدمة').trim().slice(0, 100) || 'خدمة',
-    serviceDescription: String(credit?.serviceDescription || '').trim().slice(0, 1000),
+    clientName: truncateUtf8Bytes(String(credit?.clientName || 'عميل').trim(), 100) || 'عميل',
+    clientCompany: truncateUtf8Bytes(String(credit?.clientCompany || '').trim(), 100),
+    clientPhone: truncateUtf8Bytes(String(credit?.clientPhone || '').trim(), 30),
+    clientWilaya: truncateUtf8Bytes(String(credit?.clientWilaya || '').trim(), 50),
+    serviceType: truncateUtf8Bytes(String(credit?.serviceType || 'خدمة').trim(), 100) || 'خدمة',
+    serviceDescription: truncateUtf8Bytes(String(credit?.serviceDescription || '').trim(), 1000),
     serviceDate: safeServiceDate,
     totalAmount,
     paidAmount,
     remainingAmount,
     currency: 'DZD',
     paymentMethod: safeMethod,
-    paymentAccountRef: String(credit?.paymentAccountRef || '').trim().slice(0, 120),
-    dueDate: String(credit?.dueDate || '').trim().slice(0, 20),
+    paymentAccountRef: truncateUtf8Bytes(String(credit?.paymentAccountRef || '').trim(), 120),
+    dueDate: truncateUtf8Bytes(String(credit?.dueDate || '').trim(), 20),
     status,
-    lastPaymentDate: String(credit?.lastPaymentDate || '').trim().slice(0, 20),
-    lastReminderAt: String(credit?.lastReminderAt || '').trim().slice(0, 40),
+    lastPaymentDate: truncateUtf8Bytes(String(credit?.lastPaymentDate || '').trim(), 20),
+    lastReminderAt: truncateUtf8Bytes(String(credit?.lastReminderAt || '').trim(), 40),
     reminderCount: Math.max(0, Math.floor(Number(credit?.reminderCount) || 0)),
-    notes: String(credit?.notes || '').trim().slice(0, 1000),
+    notes: truncateUtf8Bytes(String(credit?.notes || '').trim(), 1000),
     payments,
-    createdBy: String(credit?.createdBy || '').trim().slice(0, 100),
-    updatedBy: String(credit?.updatedBy || '').trim().slice(0, 100),
+    createdBy: truncateUtf8Bytes(String(credit?.createdBy || '').trim(), 100),
+    updatedBy: truncateUtf8Bytes(String(credit?.updatedBy || '').trim(), 100),
     createdAt: safeCreatedAt,
     updatedAt: safeUpdatedAt
   };
@@ -1731,21 +1784,21 @@ export function sanitizePushDeviceForFirestore(device, tenantId) {
   return {
     id: safeId,
     uid: String(tenantId || device?.uid || ''),
-    staffId: String(device?.staffId || '').slice(0, 128),
-    staffName: String(device?.staffName || '').slice(0, 100),
+    staffId: truncateUtf8Bytes(String(device?.staffId || ''), 128),
+    staffName: truncateUtf8Bytes(String(device?.staffName || ''), 100),
     active: Boolean(device?.active),
     removed: Boolean(device?.removed),
-    platform: String(device?.platform || 'web').slice(0, 40) || 'web',
-    deviceLabel: String(device?.deviceLabel || '').slice(0, 120),
+    platform: truncateUtf8Bytes(String(device?.platform || 'web'), 40) || 'web',
+    deviceLabel: truncateUtf8Bytes(String(device?.deviceLabel || ''), 120),
     permissionState: permState,
-    endpoint: cleanSub ? cleanSub.endpoint : String(device?.endpoint || '').slice(0, 1000),
+    endpoint: cleanSub ? cleanSub.endpoint : truncateUtf8Bytes(String(device?.endpoint || ''), 1000),
     subscription: cleanSub,
     prefs: cleanPrefs,
     ...(typeof device?.deviceAttestation === 'string' && /^[a-f0-9]{64}$/.test(device.deviceAttestation)
       ? { deviceAttestation: device.deviceAttestation }
       : {}),
-    createdAt: String(device?.createdAt || nowIso).slice(0, 40),
-    updatedAt: String(device?.updatedAt || nowIso).slice(0, 40)
+    createdAt: truncateUtf8Bytes(String(device?.createdAt || nowIso), 40),
+    updatedAt: truncateUtf8Bytes(String(device?.updatedAt || nowIso), 40)
   };
 }
 
@@ -1839,36 +1892,36 @@ export function sanitizeNotificationForFirestore(notif, tenantId) {
     .slice(0, 128) || `ntf_${Date.now()}`;
   const category = ALLOWED_NOTIF_CATEGORIES.includes(notif?.category) ? notif.category : 'system';
   const priority = ALLOWED_NOTIF_PRIORITIES.includes(notif?.priority) ? notif.priority : 'normal';
-  const safeArr = (arr) => (Array.isArray(arr) ? arr : []).map(x => String(x || '').slice(0, 128)).filter(Boolean).slice(0, 50);
+  const safeArr = (arr) => (Array.isArray(arr) ? arr : []).map(x => truncateUtf8Bytes(String(x || ''), 128)).filter(Boolean).slice(0, 50);
 
   const out = {
     id: safeId,
     uid: String(tenantId || notif?.uid || ''),
     activityId: String(notif?.activityId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128),
-    idempotencyKey: String(notif?.idempotencyKey || safeId).slice(0, 160),
-    type: String(notif?.type || 'SYSTEM').slice(0, 60),
+    idempotencyKey: truncateUtf8Bytes(String(notif?.idempotencyKey || safeId), 160),
+    type: truncateUtf8Bytes(String(notif?.type || 'SYSTEM'), 60),
     category,
-    requiredPerm: String(notif?.requiredPerm || '').slice(0, 80),
-    actorStaffId: (String(notif?.actorStaffId || '').trim() || 'unknown_actor').slice(0, 128),
-    actorName: String(notif?.actorName || '').slice(0, 100),
+    requiredPerm: truncateUtf8Bytes(String(notif?.requiredPerm || ''), 80),
+    actorStaffId: truncateUtf8Bytes(String(notif?.actorStaffId || '').trim() || 'unknown_actor', 128) || 'unknown_actor',
+    actorName: truncateUtf8Bytes(String(notif?.actorName || ''), 100),
     targetStaffIds: safeArr(notif?.targetStaffIds),
-    targetDepartment: String(notif?.targetDepartment || '').slice(0, 60),
-    title: String(notif?.title || 'PROGILIC CRM').slice(0, 200) || 'PROGILIC CRM',
-    body: String(notif?.body || 'تحديث جديد').slice(0, 500) || 'تحديث جديد',
-    safeBody: String(notif?.safeBody || notif?.body || 'تحديث جديد').slice(0, 500) || 'تحديث جديد',
-    deepLinkView: String(notif?.deepLinkView || 'dashboard').slice(0, 40),
-    deepLinkTab: String(notif?.deepLinkTab || '').slice(0, 40),
+    targetDepartment: truncateUtf8Bytes(String(notif?.targetDepartment || ''), 60),
+    title: truncateUtf8Bytes(String(notif?.title || 'PROGILIC CRM'), 200) || 'PROGILIC CRM',
+    body: truncateUtf8Bytes(String(notif?.body || 'تحديث جديد'), 500) || 'تحديث جديد',
+    safeBody: truncateUtf8Bytes(String(notif?.safeBody || notif?.body || 'تحديث جديد'), 500) || 'تحديث جديد',
+    deepLinkView: truncateUtf8Bytes(String(notif?.deepLinkView || 'dashboard'), 40),
+    deepLinkTab: truncateUtf8Bytes(String(notif?.deepLinkTab || ''), 40),
     clientId: notif?.clientId !== null && notif?.clientId !== undefined && Number.isFinite(Number(notif.clientId))
       ? Number(notif.clientId)
       : null,
-    entityId: String(notif?.entityId || '').slice(0, 128),
+    entityId: truncateUtf8Bytes(String(notif?.entityId || ''), 128),
     priority,
     readByStaffIds: safeArr(notif?.readByStaffIds),
     dismissedByStaffIds: safeArr(notif?.dismissedByStaffIds),
-    createdAt: String(notif?.createdAt || nowIso).slice(0, 40)
+    createdAt: truncateUtf8Bytes(String(notif?.createdAt || nowIso), 40)
   };
-  if (notif?.secondaryPerm) out.secondaryPerm = String(notif.secondaryPerm).slice(0, 80);
-  if (notif?.sensitivityPerm) out.sensitivityPerm = String(notif.sensitivityPerm).slice(0, 80);
+  if (notif?.secondaryPerm) out.secondaryPerm = truncateUtf8Bytes(String(notif.secondaryPerm), 80);
+  if (notif?.sensitivityPerm) out.sensitivityPerm = truncateUtf8Bytes(String(notif.sensitivityPerm), 80);
   return out;
 }
 

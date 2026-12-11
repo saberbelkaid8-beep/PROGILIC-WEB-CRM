@@ -1,7 +1,8 @@
 // Employees & Departments Management Presentation Module for PROGILIC CRM
 // Renders the 4 PROGILIC Departments, Staff Directory, Role-Based Access Control Matrix, and Gérant Controls
 
-import { S, currentUser, currentStaffUser, hasPermission } from '../state/store.js';
+import { S, currentUser, currentStaffUser, hasPermission, setStaffUsers, setCurrentStaffUser, getActiveTenantId, updateState } from '../state/store.js';
+import { auth } from '../firebase/config.js';
 import { ALL_PERMISSIONS, PERMISSION_GROUPS } from '../constants/index.js';
 import {
   DEPARTMENTS,
@@ -16,10 +17,27 @@ import {
   exitEmployeeSession,
   isUserGerant
 } from '../business/employeeService.js';
+import { saveEmployeeForTenant, classifyFirestoreError } from '../firebase/service.js';
+import { handleFirestoreQuotaExceeded } from '../business/storage.js';
+import { syncStaffPoliciesToPushServer } from '../business/notificationService.js';
+import { logActivity, ActivityType } from '../business/timelineService.js';
 import { esc } from '../utils/index.js';
 import { t } from '../utils/i18n.js';
 import { showToast } from '../utils/toast.js';
 import { R } from './render-core.js';
+
+function ensureOnlineForEmpMutation() {
+  const isBrowserOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+  if (!S.isOnline || !isBrowserOnline) {
+    showToast(t('الاتصال بالإنترنت مقطوع. لا يمكن حفظ أي تعديل بدون تأكيد السحابة.'), 'error');
+    return false;
+  }
+  if (S.quotaExceeded || (typeof globalThis !== 'undefined' && globalThis.__progilicFirestoreQuotaExceeded)) {
+    showToast(t('تم تجاوز الحصة اليومية لـ Firestore. التعديلات موقوفة مؤقتاً لحماية قاعدة البيانات.'), 'error');
+    return false;
+  }
+  return true;
+}
 
 window.__empFilterDept = window.__empFilterDept || 'all';
 window.__empSearchQuery = window.__empSearchQuery || '';
@@ -614,7 +632,7 @@ window.loadDeptPresetTasks = function() {
   }
 };
 
-window.handleSaveEmployee = function(e) {
+window.handleSaveEmployee = async function(e) {
   e.preventDefault();
   const isEdit = S.modal === 'editEmployee';
   if (!isUserGerant(currentUser)) {
@@ -674,7 +692,45 @@ window.handleSaveEmployee = function(e) {
     payload.permissions = { ...getDepartment(department).defaultPermissions };
   }
 
-  upsertEmployee(payload);
+  const tenantId = getActiveTenantId();
+  const hasCloudAuth = Boolean(tenantId && tenantId !== 'default' && auth?.currentUser);
+  if (hasCloudAuth && !ensureOnlineForEmpMutation()) return;
+
+  const prevStaffList = (S.staffUsers || []).map(x => ({ ...x }));
+  const prevActiveStaff = S.currentStaffUser ? { ...S.currentStaffUser } : null;
+
+  const updatedList = upsertEmployee(payload, { skipCloudSync: true });
+  const savedEmp = isEdit
+    ? updatedList.find(x => x.id === window.__editingEmpId)
+    : updatedList[updatedList.length - 1];
+
+  if (hasCloudAuth && savedEmp) {
+    updateState({ isMutating: true });
+    try {
+      await saveEmployeeForTenant(tenantId, savedEmp);
+      syncStaffPoliciesToPushServer(tenantId, updatedList).catch(console.warn);
+      logActivity(
+        null,
+        isEdit ? ActivityType.STAFF_EDITED : ActivityType.STAFF_ADDED,
+        isEdit ? 'تعديل بيانات موظف' : 'إضافة موظف جديد',
+        `${isEdit ? 'تم تعديل' : 'تم إنشاء'} حساب الموظف "${savedEmp.fullName || savedEmp.name}".`,
+        'online-crm',
+        { targetStaffId: savedEmp.id }
+      ).catch(console.warn);
+    } catch (err) {
+      setStaffUsers(prevStaffList, tenantId);
+      if (prevActiveStaff) setCurrentStaffUser(prevActiveStaff, tenantId);
+      updateState({ isMutating: false });
+      if (classifyFirestoreError(err) === 'quota-exceeded') {
+        handleFirestoreQuotaExceeded('handleSaveEmployee', err);
+      } else {
+        showToast(t('فشل حفظ بيانات الموظف في السحابة: ') + (err?.message || ''), 'error');
+      }
+      return;
+    }
+    updateState({ isMutating: false });
+  }
+
   showToast(t(isEdit ? 'تم تحديث بيانات الموظف بنجاح.' : 'تم إنشاء حساب الموظف بنجاح.'), 'success');
   closeModal();
   R();
@@ -834,7 +890,7 @@ window.selectAllPerms = function(enableAll = true) {
   window.updateEmpPermCounter();
 };
 
-window.handleSavePermissions = function(e) {
+window.handleSavePermissions = async function(e) {
   e.preventDefault();
   const canAssign = isUserGerant(currentUser) || hasPermission('permissions.assign');
   const canRevoke = isUserGerant(currentUser) || hasPermission('permissions.revoke');
@@ -844,6 +900,10 @@ window.handleSavePermissions = function(e) {
   }
   const empId = window.__permTargetEmpId;
   const existingEmp = getEmployeeById(empId);
+  if (!existingEmp) {
+    showToast(t('لم يتم العثور على الموظف.'), 'error');
+    return;
+  }
   const prevPerms = existingEmp?.permissions || {};
   const newPerms = { ...prevPerms };
   PERMISSION_DEFINITIONS.forEach(def => {
@@ -855,7 +915,43 @@ window.handleSavePermissions = function(e) {
     }
   });
 
-  updateEmployeePermissions(empId, newPerms);
+  const tenantId = getActiveTenantId();
+  const hasCloudAuth = Boolean(tenantId && tenantId !== 'default' && auth?.currentUser);
+  if (hasCloudAuth && !ensureOnlineForEmpMutation()) return;
+
+  const prevStaffList = (S.staffUsers || []).map(x => ({ ...x }));
+  const prevActiveStaff = S.currentStaffUser ? { ...S.currentStaffUser } : null;
+
+  updateEmployeePermissions(empId, newPerms, { skipCloudSync: true });
+  const updatedEmp = getEmployeeById(empId);
+
+  if (hasCloudAuth && updatedEmp) {
+    updateState({ isMutating: true });
+    try {
+      await saveEmployeeForTenant(tenantId, updatedEmp);
+      syncStaffPoliciesToPushServer(tenantId, getEmployees()).catch(console.warn);
+      logActivity(
+        null,
+        ActivityType.STAFF_EDITED,
+        'تعديل صلاحيات موظف',
+        `تم تحديث مصفوفة الصلاحيات للموظف "${updatedEmp.fullName || updatedEmp.name}".`,
+        'online-crm',
+        { targetStaffId: updatedEmp.id }
+      ).catch(console.warn);
+    } catch (err) {
+      setStaffUsers(prevStaffList, tenantId);
+      if (prevActiveStaff) setCurrentStaffUser(prevActiveStaff, tenantId);
+      updateState({ isMutating: false });
+      if (classifyFirestoreError(err) === 'quota-exceeded') {
+        handleFirestoreQuotaExceeded('handleSavePermissions', err);
+      } else {
+        showToast(t('فشل حفظ الصلاحية في السحابة: ') + (err?.message || ''), 'error');
+      }
+      return;
+    }
+    updateState({ isMutating: false });
+  }
+
   showToast(t('تم حفظ الصلاحيات المحدثة للموظف بنجاح.'), 'success');
   closeModal();
   R();
@@ -892,7 +988,7 @@ export function renderChangePasswordModal() {
   `;
 }
 
-window.handleSavePassword = function(e) {
+window.handleSavePassword = async function(e) {
   e.preventDefault();
   if (!isUserGerant(currentUser) && !hasPermission('users.edit')) {
     showToast(t('⚠️ لا تملك صلاحية تعديل كلمات مرور الموظفين.'), 'error');
@@ -903,7 +999,44 @@ window.handleSavePassword = function(e) {
     showToast(t('يرجى إدخال كلمة مرور من 4 أحرف على الأقل.'), 'error');
     return;
   }
-  updateEmployeePassword(window.__passwordTargetEmpId, newPwd);
+  const empId = window.__passwordTargetEmpId;
+  const tenantId = getActiveTenantId();
+  const hasCloudAuth = Boolean(tenantId && tenantId !== 'default' && auth?.currentUser);
+  if (hasCloudAuth && !ensureOnlineForEmpMutation()) return;
+
+  const prevStaffList = (S.staffUsers || []).map(x => ({ ...x }));
+  const prevActiveStaff = S.currentStaffUser ? { ...S.currentStaffUser } : null;
+
+  updateEmployeePassword(empId, newPwd, { skipCloudSync: true });
+  const updatedEmp = getEmployeeById(empId);
+
+  if (hasCloudAuth && updatedEmp) {
+    updateState({ isMutating: true });
+    try {
+      await saveEmployeeForTenant(tenantId, updatedEmp);
+      syncStaffPoliciesToPushServer(tenantId, getEmployees()).catch(console.warn);
+      logActivity(
+        null,
+        ActivityType.STAFF_EDITED,
+        'تغيير كلمة مرور موظف',
+        `تم تحديث كلمة المرور للموظف "${updatedEmp.fullName || updatedEmp.name}".`,
+        'online-crm',
+        { targetStaffId: updatedEmp.id }
+      ).catch(console.warn);
+    } catch (err) {
+      setStaffUsers(prevStaffList, tenantId);
+      if (prevActiveStaff) setCurrentStaffUser(prevActiveStaff, tenantId);
+      updateState({ isMutating: false });
+      if (classifyFirestoreError(err) === 'quota-exceeded') {
+        handleFirestoreQuotaExceeded('handleSavePassword', err);
+      } else {
+        showToast(t('فشل تحديث كلمة المرور في السحابة: ') + (err?.message || ''), 'error');
+      }
+      return;
+    }
+    updateState({ isMutating: false });
+  }
+
   showToast(t('تم تحديث كلمة المرور للموظف بنجاح.'), 'success');
   closeModal();
   R();

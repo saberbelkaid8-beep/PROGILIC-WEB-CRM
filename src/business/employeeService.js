@@ -137,6 +137,52 @@ export const PERMISSION_DEFINITIONS = PERMISSION_GROUPS.flatMap(group =>
   }))
 );
 
+const LEGACY_PERMISSION_MAP = {
+  canViewClients: 'clients.view',
+  canAddClients: 'clients.create',
+  canEditClients: 'clients.edit',
+  canDeleteClients: 'clients.delete',
+  canExportData: 'clients.export',
+  canManagePrograms: 'programs.view',
+  canManageLicenses: 'programs.manage_licenses',
+  canManageIssues: 'issues.view',
+  canManageRequirements: 'features.view',
+  canManageContacts: 'contacts.view_history',
+  canViewDashboard: 'dashboard.view',
+  canAccessAi: 'analytics.view',
+  canManageEmployees: 'users.view',
+  canDeleteEmployees: 'users.delete',
+  canManageBackups: 'backup.view'
+};
+
+export function normalizePermissionsMap(perms = {}) {
+  const input = perms && typeof perms === 'object' ? perms : {};
+  const allowedSet = new Set(ALL_PERMISSIONS);
+  const result = {};
+
+  for (const [legacyKey, canonicalKey] of Object.entries(LEGACY_PERMISSION_MAP)) {
+    if (typeof input[legacyKey] === 'boolean' && allowedSet.has(canonicalKey)) {
+      result[canonicalKey] = input[legacyKey];
+    }
+  }
+  for (const def of PERMISSION_DEFINITIONS) {
+    if (def.legacyKey && typeof input[def.legacyKey] === 'boolean') {
+      result[def.key] = input[def.legacyKey];
+    }
+  }
+  for (const key of ALL_PERMISSIONS) {
+    if (typeof input[key] === 'boolean') {
+      result[key] = input[key];
+    }
+  }
+  return result;
+}
+
+export function countGrantedPermissions(perms = {}) {
+  const normalized = normalizePermissionsMap(perms);
+  return ALL_PERMISSIONS.reduce((count, key) => count + (normalized[key] === true ? 1 : 0), 0);
+}
+
 export const INITIAL_EMPLOYEES = [];
 
 function getCurrentUserUid() {
@@ -225,7 +271,7 @@ export function getEmployeeById(id) {
 /**
  * Creates or updates an employee and syncs to Firestore
  */
-export function upsertEmployee(employeeData) {
+export function upsertEmployee(employeeData, options = {}) {
   const list = [...getEmployees()];
   const index = list.findIndex(e => e.id === employeeData.id);
   const uid = getCurrentUserUid() || 'default';
@@ -279,7 +325,8 @@ export function upsertEmployee(employeeData) {
     delete list[index].pwd;
     finalEmp = list[index];
   } else {
-    const newId = employeeData.id || `emp_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    const rawNewId = employeeData.id || `emp_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    const newId = String(rawNewId).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128) || `emp_${Date.now()}`;
     const fullName = employeeData.fullName || employeeData.name || 'موظف جديد';
     const newEmp = {
       id: newId,
@@ -312,8 +359,8 @@ export function upsertEmployee(employeeData) {
 
   saveEmployees(list);
 
-  // Sync to Firestore under tenant isolation
-  if (uid && uid !== 'default' && finalEmp && !(typeof globalThis !== 'undefined' && globalThis.__progilicFirestoreQuotaExceeded)) {
+  // Sync to Firestore under tenant isolation unless caller explicitly awaits cloud persistence
+  if (!options?.skipCloudSync && uid && uid !== 'default' && finalEmp && !(typeof globalThis !== 'undefined' && globalThis.__progilicFirestoreQuotaExceeded)) {
     saveEmployeeForTenant(uid, finalEmp).catch(err => {
       console.warn("[EmployeeService] Background Firestore employee save notice:", err);
     });
@@ -428,7 +475,7 @@ export function deleteEmployee(id) {
 /**
  * Updates permissions for an employee (strictly Gérant action) and syncs to Firestore
  */
-export function updateEmployeePermissions(id, permissions) {
+export function updateEmployeePermissions(id, permissions, options = {}) {
   const list = getEmployees();
   const emp = list.find(e => e.id === id);
   if (!emp) return false;
@@ -442,7 +489,7 @@ export function updateEmployeePermissions(id, permissions) {
   }
 
   const uid = getCurrentUserUid() || 'default';
-  if (uid && uid !== 'default' && !(typeof globalThis !== 'undefined' && globalThis.__progilicFirestoreQuotaExceeded)) {
+  if (!options?.skipCloudSync && uid && uid !== 'default' && !(typeof globalThis !== 'undefined' && globalThis.__progilicFirestoreQuotaExceeded)) {
     saveEmployeeForTenant(uid, emp).catch(err => {
       console.warn("[EmployeeService] Background Firestore permissions save notice:", err);
     });
@@ -454,7 +501,7 @@ export function updateEmployeePermissions(id, permissions) {
 /**
  * Updates an employee's password securely using salted cryptographic hashing (strictly Gérant action) and syncs to Firestore
  */
-export function updateEmployeePassword(id, newPassword) {
+export function updateEmployeePassword(id, newPassword, options = {}) {
   const list = getEmployees();
   const emp = list.find(e => e.id === id);
   if (!emp) return false;
@@ -473,7 +520,7 @@ export function updateEmployeePassword(id, newPassword) {
   saveEmployees(list);
 
   const uid = getCurrentUserUid() || 'default';
-  if (uid && uid !== 'default' && !(typeof globalThis !== 'undefined' && globalThis.__progilicFirestoreQuotaExceeded)) {
+  if (!options?.skipCloudSync && uid && uid !== 'default' && !(typeof globalThis !== 'undefined' && globalThis.__progilicFirestoreQuotaExceeded)) {
     saveEmployeeForTenant(uid, emp).catch(err => {
       console.warn("[EmployeeService] Background Firestore password save notice:", err);
     });

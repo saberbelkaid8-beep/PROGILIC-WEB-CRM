@@ -22,6 +22,7 @@ import {
   redactSensitiveNotificationText,
   staffHasPermission
 } from '../src/business/notificationPolicy.js';
+import { truncateUtf8Bytes } from '../src/utils/utf8.js';
 import {
   checkRateLimit,
   hashStaffPasswordEdge,
@@ -247,9 +248,9 @@ async function tombstonePushDevice({ firestoreClient, uid, deviceDoc, reason = '
     staffName: '',
     active: false,
     removed: true,
-    removedReason: String(reason || 'unregistered').slice(0, 60),
-    platform: String(deviceDoc?.platform || 'web').slice(0, 40) || 'web',
-    deviceLabel: String(deviceDoc?.deviceLabel || '').slice(0, 120),
+    removedReason: truncateUtf8Bytes(String(reason || 'unregistered'), 60),
+    platform: truncateUtf8Bytes(String(deviceDoc?.platform || 'web'), 40) || 'web',
+    deviceLabel: truncateUtf8Bytes(String(deviceDoc?.deviceLabel || ''), 120),
     permissionState: ['granted', 'denied', 'default', 'unsupported'].includes(deviceDoc?.permissionState)
       ? deviceDoc.permissionState
       : 'default',
@@ -257,7 +258,7 @@ async function tombstonePushDevice({ firestoreClient, uid, deviceDoc, reason = '
     subscription: null,
     prefs: sanitizePrefsMap(deviceDoc?.prefs || {}),
     deviceAttestation,
-    createdAt: String(deviceDoc?.createdAt || nowIso).slice(0, 40),
+    createdAt: truncateUtf8Bytes(String(deviceDoc?.createdAt || nowIso), 40),
     updatedAt: nowIso
   };
 
@@ -469,7 +470,7 @@ export async function verifyBusinessEntityForActivity({ uid, activityDoc, rawNot
 }
 
 function buildAuthoritativeNotification(rawNotif, activityDoc, activityId, uid, callerStaff) {
-  const type = String(activityDoc?.type || rawNotif?.type || '').toUpperCase().trim().slice(0, 60);
+  const type = truncateUtf8Bytes(String(activityDoc?.type || rawNotif?.type || '').toUpperCase().trim(), 60);
   const rule = getNotificationRuleForActivityType(type);
   if (!rule.known) {
     const err = new Error('نوع الحدث غير مدعوم لإصدار الإشعارات.');
@@ -478,12 +479,12 @@ function buildAuthoritativeNotification(rawNotif, activityDoc, activityId, uid, 
   }
   const meta = (activityDoc?.meta && typeof activityDoc.meta === 'object') ? activityDoc.meta : {};
 
-  const actorName = String(callerStaff.fullName || callerStaff.name || activityDoc?.userName || rawNotif.actorName || 'مستخدم CRM').slice(0, 100);
-  const rawTitle = String(activityDoc?.title || rawNotif?.title || 'PROGILIC CRM').trim().slice(0, 200) || 'PROGILIC CRM';
+  const actorName = truncateUtf8Bytes(String(callerStaff.fullName || callerStaff.name || activityDoc?.userName || rawNotif.actorName || 'مستخدم CRM'), 100) || 'مستخدم CRM';
+  const rawTitle = truncateUtf8Bytes(String(activityDoc?.title || rawNotif?.title || 'PROGILIC CRM').trim(), 200) || 'PROGILIC CRM';
   const rawDesc = String(activityDoc?.description || rawNotif?.body || rawTitle).trim();
   const body = (rawNotif?.body && typeof rawNotif.body === 'string' && rawNotif.body.length <= 500 && !rawDesc)
-    ? rawNotif.body.trim().slice(0, 500)
-    : (`${actorName}: ${rawDesc}`.slice(0, 500) || 'تحديث جديد');
+    ? truncateUtf8Bytes(rawNotif.body.trim(), 500)
+    : (truncateUtf8Bytes(`${actorName}: ${rawDesc}`, 500) || 'تحديث جديد');
 
   const containsSensitive = Boolean(
     rule.sensitivityPerm ||
@@ -493,10 +494,10 @@ function buildAuthoritativeNotification(rawNotif, activityDoc, activityId, uid, 
   );
 
   const sensitivityPerm = rule.sensitivityPerm || (containsSensitive ? 'clients.view_sensitive' : '');
-  const clientName = String(activityDoc?.clientName || meta.clientName || '').trim().slice(0, 100);
+  const clientName = truncateUtf8Bytes(String(activityDoc?.clientName || meta.clientName || '').trim(), 100);
   const safeBody = rule.category === 'credits'
-    ? `${actorName} قام بتحديث سجل مالي${clientName ? ` للعميل (${clientName})` : ''}`.slice(0, 500)
-    : redactSensitiveNotificationText(body, `${actorName}: ${rawTitle}`);
+    ? truncateUtf8Bytes(`${actorName} قام بتحديث سجل مالي${clientName ? ` للعميل (${clientName})` : ''}`, 500)
+    : truncateUtf8Bytes(redactSensitiveNotificationText(body, `${actorName}: ${rawTitle}`), 500);
 
   const rawClientId = activityDoc?.clientId ?? rawNotif?.clientId;
   const clientId = rawClientId !== null && rawClientId !== undefined && Number.isFinite(Number(rawClientId))
@@ -504,15 +505,15 @@ function buildAuthoritativeNotification(rawNotif, activityDoc, activityId, uid, 
     : null;
 
   const targetStaffIds = [];
-  if (meta.assignedStaffId) targetStaffIds.push(String(meta.assignedStaffId).trim().slice(0, 128));
+  if (meta.assignedStaffId) targetStaffIds.push(truncateUtf8Bytes(String(meta.assignedStaffId).trim(), 128));
   if (Array.isArray(meta.targetStaffIds)) {
     for (const x of meta.targetStaffIds) {
-      const s = String(x || '').trim().slice(0, 128);
+      const s = truncateUtf8Bytes(String(x || '').trim(), 128);
       if (s && !targetStaffIds.includes(s)) targetStaffIds.push(s);
     }
   } else if (Array.isArray(rawNotif?.targetStaffIds)) {
     for (const x of rawNotif.targetStaffIds) {
-      const s = String(x || '').trim().slice(0, 128);
+      const s = truncateUtf8Bytes(String(x || '').trim(), 128);
       if (s && !targetStaffIds.includes(s)) targetStaffIds.push(s);
     }
   }
@@ -531,7 +532,7 @@ function buildAuthoritativeNotification(rawNotif, activityDoc, activityId, uid, 
   const rawId = sanitizeDocId(rawNotif?.id) ||
     (activityId ? sanitizeDocId(`ntf_${activityId}`) : '') ||
     `ntf_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  let deepLinkView = String(rawNotif?.deepLinkView || rule.deepLinkView || 'dashboard').slice(0, 40);
+  let deepLinkView = truncateUtf8Bytes(String(rawNotif?.deepLinkView || rule.deepLinkView || 'dashboard'), 40);
   if (deepLinkView === 'detail' && !clientId) {
     deepLinkView = 'list';
   }
@@ -540,27 +541,27 @@ function buildAuthoritativeNotification(rawNotif, activityDoc, activityId, uid, 
     id: rawId,
     uid: String(uid),
     activityId: String(activityId),
-    idempotencyKey: String(rawNotif?.idempotencyKey || activityId || rawId).slice(0, 160),
+    idempotencyKey: truncateUtf8Bytes(String(rawNotif?.idempotencyKey || activityId || rawId), 160),
     type,
     category: rule.category,
-    requiredPerm: rule.requiredPerm,
-    ...(rule.secondaryPerm ? { secondaryPerm: rule.secondaryPerm } : {}),
-    ...(sensitivityPerm ? { sensitivityPerm } : {}),
-    actorStaffId: String(callerStaff.id),
+    requiredPerm: truncateUtf8Bytes(String(rule.requiredPerm || ''), 80),
+    ...(rule.secondaryPerm ? { secondaryPerm: truncateUtf8Bytes(String(rule.secondaryPerm), 80) } : {}),
+    ...(sensitivityPerm ? { sensitivityPerm: truncateUtf8Bytes(String(sensitivityPerm), 80) } : {}),
+    actorStaffId: truncateUtf8Bytes(String(callerStaff.id), 128),
     actorName,
     targetStaffIds: targetStaffIds.slice(0, 50),
-    targetDepartment: String(meta.department || rawNotif?.targetDepartment || '').slice(0, 60),
+    targetDepartment: truncateUtf8Bytes(String(meta.department || rawNotif?.targetDepartment || ''), 60),
     title: rawTitle,
     body,
     safeBody,
     deepLinkView,
-    deepLinkTab: String(rawNotif?.deepLinkTab || rule.deepLinkTab || '').slice(0, 40),
+    deepLinkTab: truncateUtf8Bytes(String(rawNotif?.deepLinkTab || rule.deepLinkTab || ''), 40),
     clientId,
     entityId: resolvedEntityId,
     priority: ['normal', 'high', 'urgent'].includes(priority) ? priority : 'normal',
     readByStaffIds: [],
     dismissedByStaffIds: [],
-    createdAt: String(activityDoc?.timestamp || rawNotif?.createdAt || new Date().toISOString()).slice(0, 40)
+    createdAt: truncateUtf8Bytes(String(activityDoc?.timestamp || rawNotif?.createdAt || new Date().toISOString()), 40)
   };
 }
 
@@ -664,8 +665,8 @@ export async function executeOutboxDelivery({
     const pushPayload = JSON.stringify({
       id: notif.id,
       tag: notif.idempotencyKey || notif.id,
-      title: String(pushTitle).slice(0, 140),
-      body: String(pushBody).slice(0, 320),
+      title: truncateUtf8Bytes(String(pushTitle), 140),
+      body: truncateUtf8Bytes(String(pushBody), 320),
       category: notif.category,
       actorStaffId: notif.actorStaffId,
       deepLinkView: notif.deepLinkView,
@@ -681,8 +682,8 @@ export async function executeOutboxDelivery({
 
     const sendOutcome = await sendWithBoundedRetry(
       () => sendPushNotification(dev.subscription, pushPayload, vapid, {
-        TTL: 86400,
-        urgency: notif.priority === 'urgent' ? 'high' : 'normal'
+        TTL: 259200,
+        urgency: notif.priority === 'low' ? 'low' : 'high'
       }),
       2,
       retryDelayMs
@@ -724,9 +725,9 @@ export async function executeOutboxDelivery({
       const statusCode = Number(sendOutcome.statusCode || 0);
       failedDevices.push({
         deviceId,
-        deviceLabel: String(dev.deviceLabel || deviceId).slice(0, 120),
+        deviceLabel: truncateUtf8Bytes(String(dev.deviceLabel || deviceId), 120),
         statusCode,
-        error: String(sendOutcome.error?.message || sendOutcome.error || 'Push rejected').slice(0, 160)
+        error: truncateUtf8Bytes(String(sendOutcome.error?.message || sendOutcome.error || 'Push rejected'), 160)
       });
       skippedCount++;
     }

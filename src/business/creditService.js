@@ -5,6 +5,7 @@
  */
 
 import { CREDIT_METHODS, CREDIT_STATUSES, CREDIT_SERVICE_TYPES } from '../constants/index.js';
+import { truncateUtf8Bytes } from '../utils/utf8.js';
 
 export function getTodayYmd(dateObj = new Date()) {
   const d = dateObj instanceof Date && !Number.isNaN(dateObj.getTime()) ? dateObj : new Date();
@@ -102,16 +103,16 @@ export function getDisplayCreditStatus(credit, todayYmd = getTodayYmd()) {
 
 export function normalizeCreditPayment(raw, fallbackMethod = CREDIT_METHODS[0]) {
   const safeMethod = CREDIT_METHODS.includes(raw?.method) ? raw.method : fallbackMethod;
-  const safeDate = String(raw?.date || getTodayYmd()).slice(0, 20) || getTodayYmd();
+  const safeDate = truncateUtf8Bytes(String(raw?.date || getTodayYmd()), 20) || getTodayYmd();
   return {
-    id: String(raw?.id || `pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`).slice(0, 64),
+    id: String(raw?.id || `pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64),
     amount: roundMoney(raw?.amount),
     date: safeDate,
     method: safeMethod,
-    reference: String(raw?.reference || '').trim().slice(0, 120),
-    note: String(raw?.note || '').trim().slice(0, 400),
-    recordedBy: String(raw?.recordedBy || '').trim().slice(0, 100),
-    recordedAt: String(raw?.recordedAt || new Date().toISOString()).slice(0, 40)
+    reference: truncateUtf8Bytes(String(raw?.reference || '').trim(), 120),
+    note: truncateUtf8Bytes(String(raw?.note || '').trim(), 400),
+    recordedBy: truncateUtf8Bytes(String(raw?.recordedBy || '').trim(), 100),
+    recordedAt: truncateUtf8Bytes(String(raw?.recordedAt || new Date().toISOString()), 40)
   };
 }
 
@@ -133,14 +134,14 @@ export function normalizeCreditRecord(raw, fallbackClient = null) {
     : computeCreditStatus(totalAmount, paidAmount, raw?.status);
 
   const safeMethod = CREDIT_METHODS.includes(raw?.paymentMethod) ? raw.paymentMethod : CREDIT_METHODS[0];
-  const safeServiceType = String(raw?.serviceType || CREDIT_SERVICE_TYPES[0]).trim().slice(0, 100) || CREDIT_SERVICE_TYPES[0];
-  const safeServiceDate = String(raw?.serviceDate || getTodayYmd()).trim().slice(0, 20) || getTodayYmd();
-  const safeDueDate = String(raw?.dueDate || '').trim().slice(0, 20);
+  const safeServiceType = truncateUtf8Bytes(String(raw?.serviceType || CREDIT_SERVICE_TYPES[0]).trim(), 100) || CREDIT_SERVICE_TYPES[0];
+  const safeServiceDate = truncateUtf8Bytes(String(raw?.serviceDate || getTodayYmd()).trim(), 20) || getTodayYmd();
+  const safeDueDate = truncateUtf8Bytes(String(raw?.dueDate || '').trim(), 20);
 
   const sortedPaymentDates = rawPayments.map(p => p.date).filter(Boolean).sort();
-  const lastPaymentDate = String(
+  const lastPaymentDate = truncateUtf8Bytes(String(
     raw?.lastPaymentDate || (sortedPaymentDates.length > 0 ? sortedPaymentDates[sortedPaymentDates.length - 1] : '')
-  ).slice(0, 20);
+  ), 20);
 
   const nowIso = new Date().toISOString();
   const safeId = String(raw?.id || `crd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`)
@@ -151,30 +152,30 @@ export function normalizeCreditRecord(raw, fallbackClient = null) {
     id: safeId,
     uid: String(raw?.uid || ''),
     clientId: Number(raw?.clientId ?? client.id ?? 0),
-    clientName: String(raw?.clientName || client.fullName || 'عميل').trim().slice(0, 100) || 'عميل',
-    clientCompany: String(raw?.clientCompany ?? client.company ?? '').trim().slice(0, 100),
-    clientPhone: String(raw?.clientPhone ?? client.phone ?? '').trim().slice(0, 30),
-    clientWilaya: String(raw?.clientWilaya ?? client.wilaya ?? '').trim().slice(0, 50),
+    clientName: truncateUtf8Bytes(String(raw?.clientName || client.fullName || 'عميل').trim(), 100) || 'عميل',
+    clientCompany: truncateUtf8Bytes(String(raw?.clientCompany ?? client.company ?? '').trim(), 100),
+    clientPhone: truncateUtf8Bytes(String(raw?.clientPhone ?? client.phone ?? '').trim(), 30),
+    clientWilaya: truncateUtf8Bytes(String(raw?.clientWilaya ?? client.wilaya ?? '').trim(), 50),
     serviceType: safeServiceType,
-    serviceDescription: String(raw?.serviceDescription || '').trim().slice(0, 1000),
+    serviceDescription: truncateUtf8Bytes(String(raw?.serviceDescription || '').trim(), 1000),
     serviceDate: safeServiceDate,
     totalAmount,
     paidAmount,
     remainingAmount,
     currency: 'DZD',
     paymentMethod: safeMethod,
-    paymentAccountRef: String(raw?.paymentAccountRef || '').trim().slice(0, 120),
+    paymentAccountRef: truncateUtf8Bytes(String(raw?.paymentAccountRef || '').trim(), 120),
     dueDate: safeDueDate,
     status,
     lastPaymentDate,
-    lastReminderAt: String(raw?.lastReminderAt || '').slice(0, 40),
+    lastReminderAt: truncateUtf8Bytes(String(raw?.lastReminderAt || ''), 40),
     reminderCount: Math.max(0, Number(raw?.reminderCount) || 0),
-    notes: String(raw?.notes || '').trim().slice(0, 1000),
+    notes: truncateUtf8Bytes(String(raw?.notes || '').trim(), 1000),
     payments: rawPayments,
-    createdBy: String(raw?.createdBy || '').trim().slice(0, 100),
-    updatedBy: String(raw?.updatedBy || '').trim().slice(0, 100),
-    createdAt: String(raw?.createdAt || nowIso).slice(0, 40),
-    updatedAt: String(raw?.updatedAt || nowIso).slice(0, 40)
+    createdBy: truncateUtf8Bytes(String(raw?.createdBy || '').trim(), 100),
+    updatedBy: truncateUtf8Bytes(String(raw?.updatedBy || '').trim(), 100),
+    createdAt: truncateUtf8Bytes(String(raw?.createdAt || nowIso), 40),
+    updatedAt: truncateUtf8Bytes(String(raw?.updatedAt || nowIso), 40)
   };
 }
 

@@ -11,6 +11,23 @@ export function normalizeFeatureKey(rawTitle = '') {
     .replace(/\s+/g, ' ');
 }
 
+export function normalizeFeatureText(rawTitle = '') {
+  let norm = normalizeFeatureKey(rawTitle);
+  const fillerRe = /^(?:اضافه|ميزه|طلب|توفير|دعم|خاصيه)\s+/u;
+  while (fillerRe.test(norm)) {
+    norm = norm.replace(fillerRe, '').trim();
+  }
+  return norm;
+}
+
+export function buildBacklogDocId(key = '') {
+  const clean = String(key || '')
+    .trim()
+    .replace(/[^\p{L}\p{N}_-]+/gu, '_')
+    .replace(/^_+|_+$/g, '');
+  return clean || 'backlog_item';
+}
+
 function tokenizeFeature(str = '') {
   return new Set(normalizeFeatureKey(str).split(' ').filter(w => w.length >= 2));
 }
@@ -97,7 +114,7 @@ export function buildUnifiedBacklog(clients = [], backlogDocs = []) {
         continue;
       }
 
-      const normKey = normalizeFeatureKey(req.title || '');
+      const normKey = normalizeFeatureText(req.title || '');
       if (!normKey) continue;
       if (!virtualClusters.has(normKey)) {
         virtualClusters.set(normKey, {
@@ -153,6 +170,92 @@ export function buildUnifiedBacklog(clients = [], backlogDocs = []) {
   };
 }
 
+export function buildCentralBacklog(clientsList = [], metaMap = {}) {
+  const safeClients = Array.isArray(clientsList) ? clientsList.filter(c => c && typeof c === 'object') : [];
+  const metaObj = Array.isArray(metaMap)
+    ? Object.fromEntries(metaMap.filter(Boolean).map(m => [String(m.id), m]))
+    : (metaMap && typeof metaMap === 'object' ? metaMap : {});
+
+  const prioWeight = { 'عاجل': 4, 'عاجلة': 4, 'عالية': 3, 'متوسطة': 2, 'منخفضة': 1 };
+  const clusters = new Map();
+
+  for (const client of safeClients) {
+    const reqs = Array.isArray(client.requirements) ? client.requirements.filter(Boolean) : [];
+    for (const req of reqs) {
+      const explicitKey = req.backlogKey || req.backlogId || '';
+      const normText = normalizeFeatureText(req.title || '');
+      const clusterId = explicitKey ? buildBacklogDocId(explicitKey) : buildBacklogDocId(normText);
+      if (!explicitKey && !normText) continue;
+
+      const reqPrio = req.priority || 'متوسطة';
+      const reqEntry = {
+        clientId: client.id,
+        clientName: client.fullName || `عميل #${client.id}`,
+        clientCompany: client.company || '',
+        clientWilaya: client.wilaya || '',
+        reqId: req.id,
+        title: req.title || '',
+        priority: reqPrio,
+        status: req.status || 'مقترح',
+        impact: req.impact || 'متوسط',
+        type: req.type || 'ميزة جديدة',
+        date: req.date || '',
+        assignedToId: req.assignedToId || req.assignedStaffId || '',
+        assignedToName: req.assignedToName || req.assignedStaffName || ''
+      };
+
+      if (!clusters.has(clusterId)) {
+        const meta = metaObj[clusterId] || {};
+        clusters.set(clusterId, {
+          id: clusterId,
+          key: clusterId,
+          title: meta.canonicalTitle || meta.title || req.title || '',
+          devStatus: meta.devStatus || meta.status || req.status || 'مقترح',
+          status: meta.devStatus || meta.status || req.status || 'مقترح',
+          targetVersion: meta.targetVersion || '',
+          priority: meta.priority || reqPrio,
+          linkedRequests: [],
+          clientIdsSet: new Set()
+        });
+      }
+
+      const cEntry = clusters.get(clusterId);
+      cEntry.linkedRequests.push(reqEntry);
+      cEntry.clientIdsSet.add(String(client.id));
+      const meta = metaObj[clusterId];
+      if (!meta?.priority && (prioWeight[reqPrio] || 0) > (prioWeight[cEntry.priority] || 0)) {
+        cEntry.priority = reqPrio === 'عاجلة' ? 'عاجل' : reqPrio;
+      }
+    }
+  }
+
+  return Array.from(clusters.values())
+    .map(c => ({
+      id: c.id,
+      key: c.key,
+      title: c.title,
+      devStatus: c.devStatus,
+      status: c.status,
+      targetVersion: c.targetVersion,
+      priority: c.priority,
+      interestedClientsCount: c.clientIdsSet.size,
+      requestsCount: c.linkedRequests.length,
+      interestedClients: c.linkedRequests
+    }))
+    .sort((a, b) => {
+      if (b.interestedClientsCount !== a.interestedClientsCount) {
+        return b.interestedClientsCount - a.interestedClientsCount;
+      }
+      return (prioWeight[b.priority] || 0) - (prioWeight[a.priority] || 0);
+    });
+}
+
+export function buildClusterLookupMap(clientsList = [], metaMap = {}) {
+  const items = buildCentralBacklog(clientsList, metaMap);
+  const map = new Map(items.map(item => [item.id, item]));
+  return { items, map };
+}
+
 /**
  * Counts how many clients in the system share the same feature/requirement
  * (either linked to the same backlogId or matching normalized feature title).
@@ -161,14 +264,14 @@ export function getRequirementInterestCount(req, clients = []) {
   if (!req) return 1;
   const safeClients = Array.isArray(clients) ? clients.filter(c => c && typeof c === 'object') : [];
   const backlogId = req.backlogId ? String(req.backlogId) : '';
-  const targetNorm = normalizeFeatureKey(req.title || '');
+  const targetNorm = normalizeFeatureText(req.title || '');
   const matchedClients = new Set();
 
   for (const c of safeClients) {
     const reqs = Array.isArray(c.requirements) ? c.requirements.filter(Boolean) : [];
     const hit = reqs.some(r => {
       if (backlogId && r.backlogId && String(r.backlogId) === backlogId) return true;
-      if (targetNorm && normalizeFeatureKey(r.title || '') === targetNorm) return true;
+      if (targetNorm && normalizeFeatureText(r.title || '') === targetNorm) return true;
       return false;
     });
     if (hit) matchedClients.add(String(c.id));

@@ -69,6 +69,7 @@ export const ISSUE_SLA_HOURS = {
 };
 export const ISSUE_STATUSES = ["مفتوح", "قيد المعالجة", "محلول", "مغلق"];
 export const REQ_STATUSES = ["مقترح", "قيد الدراسة", "مخطط", "منفذ", "مرفوض"];
+export const TASK_STATUSES = ["مفتوحة", "قيد التنفيذ", "بانتظار العميل", "مكتملة", "ملغاة"];
 export const IMPACT_LEVELS = ["عالي", "متوسط", "منخفض"];
 
 export const ISSUE_TYPES = ["خطأ تقني", "أداء", "استفسار", "طلب ميزة", "خطأ مستخدم", "أخرى"];
@@ -269,6 +270,7 @@ export const PERMISSION_GROUPS = [
       { key: 'backup.download', label: 'تحميل ملفات النسخ الاحتياطي', desc: 'تنزيل ملف .dum أو .json محلياً' },
       { key: 'backup.restore', label: 'استرجاع البيانات من نسخة احتياطية', desc: 'استعادة بيانات من نسخة سابقة' },
       { key: 'backup.delete', label: 'حذف النسخ الاحتياطية', desc: 'تنظيف ومسح النسخ القديمة' },
+      { key: 'backup.purge', label: 'تصفية ومسح النسخ والسجلات', desc: 'تفريغ ومسح قاعدة البيانات والسجلات السحابية نهائياً' },
       { key: 'data.import', label: 'استيراد ملفات البيانات (.json / .dum / .csv)', desc: 'رفع واستيراد قواعد بيانات وملفات عملاء خارجية للنظام' },
       { key: 'system.purge', label: 'وحدة التصفية والمحو الشامل للبيانات (حساسة)', desc: 'محاكاة وتنفيذ محو أو تصفية قاعدة البيانات والسجلات السحابية' }
     ]

@@ -359,3 +359,68 @@ export function generateAutoNote(c){
   noteCache.set(c, res);
   return res;
 }
+
+export function getIssueSlaStatus(issue, nowMs = Date.now()) {
+  const res = evaluateIssueSla(issue, nowMs);
+  return {
+    ...res,
+    isBreached: Boolean(res.breached)
+  };
+}
+
+export function getClientCsatStats(client) {
+  const issues = Array.isArray(client?.issues) ? client.issues.filter(Boolean) : [];
+  const ratings = issues
+    .map(i => Number(i.customerRating ?? i.csatScore))
+    .filter(n => Number.isFinite(n) && n >= 1 && n <= 5);
+  if (ratings.length === 0) return { avg: null, count: 0 };
+  const sum = ratings.reduce((s, n) => s + n, 0);
+  return {
+    avg: Number((sum / ratings.length).toFixed(1)),
+    count: ratings.length
+  };
+}
+
+export function computeCustomerAxes(client, tasks = []) {
+  const nowMs = Date.now();
+  const dims = computeCustomerDimensions(client, { nowMs });
+  const ind = dims.indicators || {};
+  const todayStr = new Date(nowMs).toISOString().split('T')[0];
+  const safeTasks = Array.isArray(tasks) ? tasks.filter(Boolean) : [];
+  const overdueTasksCount = safeTasks.filter(t => {
+    if (client?.id !== undefined && String(t.clientId || '') !== String(client.id)) return false;
+    if (t.status === 'مكتملة' || t.status === 'ملغاة') return false;
+    return Boolean(t.dueDate && String(t.dueDate).trim() < todayStr);
+  }).length;
+
+  const valueScore = Number(dims.customerValue || 0);
+  const healthScore = Number(dims.customerHealth || 0);
+  const riskScore = Number(dims.customerRisk || 0);
+
+  const valueLevel = valueScore >= 70 ? 'high' : valueScore >= 40 ? 'medium' : 'low';
+  const healthLevel = healthScore >= 75 ? 'excellent' : healthScore >= 55 ? 'good' : healthScore >= 35 ? 'fair' : 'poor';
+  const riskLevel = dims.riskLevel || (riskScore >= 55 ? 'high' : riskScore >= 28 ? 'medium' : 'low');
+
+  const indicators = [
+    { key: 'lastProgramUsage', label: 'آخر استخدام للبرنامج', value: ind.daysSinceUsage },
+    { key: 'repeatedIssuesCount', label: 'المشاكل المتكررة', value: ind.repeatedIssuesCount || 0 },
+    { key: 'slaBreachedOpenCount', label: 'تجاوزات SLA', value: ind.slaBreachedOpenCount || 0 },
+    { key: 'avgSatisfaction', label: 'تقييم رضا العميل', value: ind.avgSatisfaction },
+    { key: 'daysSinceContact', label: 'أيام منذ آخر تواصل', value: ind.daysSinceContact },
+    { key: 'supportContractStatus', label: 'عقد الدعم التقني', value: ind.supportContractStatus || 'غير محدد' },
+    { key: 'openDealsCount', label: 'الصفقات المفتوحة', value: ind.openDealsCount || 0 },
+    { key: 'overdueTasksCount', label: 'المهام المتأخرة', value: overdueTasksCount }
+  ];
+
+  return {
+    valueScore,
+    healthScore,
+    riskScore,
+    valueLevel,
+    healthLevel,
+    riskLevel,
+    riskReasons: dims.riskReasons || [],
+    indicators,
+    dimensions: dims
+  };
+}
