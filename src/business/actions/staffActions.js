@@ -82,7 +82,7 @@ window.loginStaff = function(staffId, password) {
   }
 
   const tenantId = getActiveTenantId();
-  clearStaffNotificationRuntimeState();
+  clearStaffNotificationRuntimeState(tenantId);
   S.notifModalOpen = false;
   S.notifSettingsModalOpen = false;
   setCurrentStaffUser(found);
@@ -115,27 +115,43 @@ window.loginStaff = function(staffId, password) {
 
       let activeStaff = found;
       if (canReachCloud) {
-        try {
-          const sessionRes = await establishStaffSessionFromServer({
-            action: 'login',
-            staffId: found.id,
-            password: cleanPass
+        let sessionRes = null;
+        let lastSessionErr = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            sessionRes = await establishStaffSessionFromServer({
+              action: 'login',
+              staffId: found.id,
+              password: cleanPass
+            });
+            lastSessionErr = null;
+            break;
+          } catch (srvErr) {
+            const st = Number(srvErr?.status || 0);
+            if (st === 401 || st === 403 || st === 404) {
+              clearStaffNotificationRuntimeState();
+              setCurrentStaffUser(null);
+              S.showStaffPortal = true;
+              showToast(srvErr?.message || t("تم رفض تسجيل الدخول من الخادم."), "error");
+              R();
+              return;
+            }
+            lastSessionErr = srvErr;
+            if (attempt === 0) {
+              await new Promise((resolve) => setTimeout(resolve, 900));
+            }
+          }
+        }
+        if (sessionRes?.staff) {
+          activeStaff = sessionRes.staff;
+          setCurrentStaffUser(activeStaff, tenantId);
+        } else if (lastSessionErr) {
+          console.warn('[Auth] Server staff session notice:', lastSessionErr?.message || lastSessionErr);
+          updateState({
+            pushCloudRegistered: false,
+            pushSyncError: String(lastSessionErr?.message || 'تعذر تأكيد جلسة الإشعارات الفورية مع الخادم.')
           });
-          if (sessionRes?.staff) {
-            activeStaff = sessionRes.staff;
-            setCurrentStaffUser(activeStaff, tenantId);
-          }
-        } catch (srvErr) {
-          const st = Number(srvErr?.status || 0);
-          if (st === 401 || st === 403 || st === 404) {
-            clearStaffNotificationRuntimeState();
-            setCurrentStaffUser(null);
-            S.showStaffPortal = true;
-            showToast(srvErr?.message || t("تم رفض تسجيل الدخول من الخادم."), "error");
-            R();
-            return;
-          }
-          console.warn('[Auth] Server staff session notice:', srvErr?.message || srvErr);
+          showToast(t('تعذر تأكيد جلسة الإشعارات الفورية مع الخادم حالياً. يمكنك إعادة المحاولة من مركز الإشعارات.'), 'info', 6000);
         }
       }
 
@@ -168,26 +184,42 @@ window.switchStaffDirectly = async function(staffId) {
   const prevStaffToken = getStaffSessionToken();
   await unbindDeviceOnStaffLogout(prevStaffToken).catch(() => {});
   clearStaffNotificationRuntimeState();
+  updateState({ pushCloudRegistered: null, pushSyncError: '' });
   S.notifModalOpen = false;
   S.notifSettingsModalOpen = false;
 
   let verifiedStaff = { ...found };
   if (auth?.currentUser && S.isOnline && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
-    try {
-      const sessionRes = await establishStaffSessionFromServer({
-        action: 'switch',
-        targetStaffId: found.id,
-        callerSessionToken: prevStaffToken
+    let sessionRes = null;
+    let lastSwitchErr = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        sessionRes = await establishStaffSessionFromServer({
+          action: 'switch',
+          targetStaffId: found.id,
+          callerSessionToken: prevStaffToken
+        });
+        lastSwitchErr = null;
+        break;
+      } catch (srvErr) {
+        const st = Number(srvErr?.status || 0);
+        if (st === 401 || st === 403 || st === 404) {
+          showToast(srvErr?.message || t("فشل التحقق السحابي لتبديل الحساب."), "error");
+          return false;
+        }
+        lastSwitchErr = srvErr;
+        if (attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 900));
+        }
+      }
+    }
+    if (sessionRes?.staff) {
+      verifiedStaff = sessionRes.staff;
+    } else if (lastSwitchErr) {
+      updateState({
+        pushCloudRegistered: false,
+        pushSyncError: String(lastSwitchErr?.message || 'تعذر تأكيد جلسة الإشعارات الفورية مع الخادم.')
       });
-      if (sessionRes?.staff) {
-        verifiedStaff = sessionRes.staff;
-      }
-    } catch (srvErr) {
-      const st = Number(srvErr?.status || 0);
-      if (st === 401 || st === 403 || st === 404) {
-        showToast(srvErr?.message || t("فشل التحقق السحابي لتبديل الحساب."), "error");
-        return false;
-      }
     }
   }
 
@@ -202,11 +234,12 @@ window.switchStaffDirectly = async function(staffId) {
 
 window.logoutStaff = function() {
   const prevStaffToken = getStaffSessionToken();
-  clearStaffNotificationRuntimeState();
+  clearStaffNotificationRuntimeState(getActiveTenantId());
   if (prevStaffToken) {
     unbindDeviceOnStaffLogout(prevStaffToken).catch(console.warn);
   }
   setCurrentStaffUser(null);
+  updateState({ pushCloudRegistered: null, pushSyncError: '' });
   S.notifModalOpen = false;
   S.notifSettingsModalOpen = false;
   S.showStaffManager = false;
@@ -448,8 +481,8 @@ window.toggleStaffPermission = async function(staffId, permKey) {
   }
 
   perms[permKey] = nextVal;
-  const nextSessionVersion = Math.max(0, Math.floor(Number(staffList[idx].sessionVersion || 0))) + 1;
-  const updatedStaff = { ...staffList[idx], permissions: perms, sessionVersion: nextSessionVersion, updatedAt: new Date().toISOString() };
+  const preservedSessionVersion = Math.max(0, Math.floor(Number(staffList[idx].sessionVersion || 0)));
+  const updatedStaff = { ...staffList[idx], permissions: perms, sessionVersion: preservedSessionVersion, updatedAt: new Date().toISOString() };
 
   updateState({ isMutating: true });
   try {
@@ -502,8 +535,8 @@ window.grantAllStaffPermissions = async function(staffId, grant) {
   ALL_PERMISSIONS.forEach(p => {
     perms[p] = !!grant;
   });
-  const nextSessionVersion = Math.max(0, Math.floor(Number(staffList[idx].sessionVersion || 0))) + 1;
-  const updatedStaff = { ...staffList[idx], permissions: perms, sessionVersion: nextSessionVersion, updatedAt: new Date().toISOString() };
+  const preservedSessionVersion = Math.max(0, Math.floor(Number(staffList[idx].sessionVersion || 0)));
+  const updatedStaff = { ...staffList[idx], permissions: perms, sessionVersion: preservedSessionVersion, updatedAt: new Date().toISOString() };
 
   updateState({ isMutating: true });
   try {
@@ -566,8 +599,8 @@ window.grantStaffGroupPermissions = async function(staffId, groupId, grant) {
     perms[p.key] = !!grant;
   });
 
-  const nextSessionVersion = Math.max(0, Math.floor(Number(staffList[idx].sessionVersion || 0))) + 1;
-  const updatedStaff = { ...staffList[idx], permissions: perms, sessionVersion: nextSessionVersion, updatedAt: new Date().toISOString() };
+  const preservedSessionVersion = Math.max(0, Math.floor(Number(staffList[idx].sessionVersion || 0)));
+  const updatedStaff = { ...staffList[idx], permissions: perms, sessionVersion: preservedSessionVersion, updatedAt: new Date().toISOString() };
 
   updateState({ isMutating: true });
   try {
@@ -626,8 +659,8 @@ window.applyStaffDeptPreset = async function(staffId, deptId) {
   }
 
   const presetPerms = buildDeptPermissions(deptId);
-  const nextSessionVersion = Math.max(0, Math.floor(Number(staffList[idx].sessionVersion || 0))) + 1;
-  const updatedStaff = { ...staffList[idx], permissions: presetPerms, sessionVersion: nextSessionVersion, updatedAt: new Date().toISOString() };
+  const preservedSessionVersion = Math.max(0, Math.floor(Number(staffList[idx].sessionVersion || 0)));
+  const updatedStaff = { ...staffList[idx], permissions: presetPerms, sessionVersion: preservedSessionVersion, updatedAt: new Date().toISOString() };
 
   updateState({ isMutating: true });
   try {

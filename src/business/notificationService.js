@@ -28,6 +28,8 @@ import {
 import { showToast } from '../utils/toast.js';
 
 const DEVICE_ID_STORAGE_KEY = 'progilic_push_device_id';
+const SW_ROTATION_MARKER_KEY = '/__progilic_pending_push_rotation';
+const STAFF_SESSION_STORAGE_PREFIX = 'progilic_staff_session_v1:';
 let swRegistration = null;
 let deferredInstallPrompt = null;
 let pwaInitialized = false;
@@ -35,10 +37,99 @@ let pendingDeepLink = null;
 let cachedServerVapidKey = '';
 let staffSessionToken = '';
 let hasInitialServerNotifFetch = false;
+let hasFetchedPushDevices = false;
+let autoHealInFlightPromise = null;
+let lastAutoHealAttemptAt = 0;
 const seenServerNotifIds = new Set();
 const recentSwPushIds = new Set();
 const recentRealtimeHandledIds = new Set();
 const dispatchedLocallyNotifIds = new Set();
+
+function getStaffSessionStorageKey(tenantId) {
+  const clean = String(tenantId || '').trim();
+  return clean ? `${STAFF_SESSION_STORAGE_PREFIX}${clean}` : '';
+}
+
+function persistStaffSession(tenantId, staffId, token) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const key = getStaffSessionStorageKey(tenantId);
+    const cleanToken = String(token || '').trim();
+    const cleanStaffId = String(staffId || '').trim();
+    if (!key || !cleanToken || !cleanStaffId) return;
+    localStorage.setItem(key, JSON.stringify({
+      tenantId: String(tenantId),
+      staffId: cleanStaffId,
+      token: cleanToken,
+      savedAt: Date.now()
+    }));
+  } catch (_) {}
+}
+
+export function readPersistedStaffSession(tenantId) {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const key = getStaffSessionStorageKey(tenantId);
+    if (!key) return null;
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const token = String(parsed.token || '').trim();
+    const staffId = String(parsed.staffId || '').trim();
+    if (!token || !staffId) return null;
+    return { tenantId: String(tenantId), staffId, token, savedAt: Number(parsed.savedAt || 0) };
+  } catch (_) {
+    return null;
+  }
+}
+
+export function hasPersistedStaffSession(tenantId) {
+  return Boolean(readPersistedStaffSession(tenantId));
+}
+
+function clearPersistedStaffSession(tenantId = '') {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const key = getStaffSessionStorageKey(tenantId);
+    if (key) {
+      localStorage.removeItem(key);
+      return;
+    }
+    const keysToDelete = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(STAFF_SESSION_STORAGE_PREFIX)) {
+        keysToDelete.push(k);
+      }
+    }
+    keysToDelete.forEach((k) => localStorage.removeItem(k));
+  } catch (_) {}
+}
+
+async function getReadyServiceWorkerRegistration() {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
+  try {
+    let reg = swRegistration || (await navigator.serviceWorker.getRegistration('/'));
+    if (!reg && typeof navigator.serviceWorker.register === 'function') {
+      reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+    }
+    if (navigator.serviceWorker.ready) {
+      try {
+        const readyReg = await Promise.race([
+          navigator.serviceWorker.ready,
+          new Promise((resolve) => setTimeout(() => resolve(null), 4000))
+        ]);
+        if (readyReg) reg = readyReg;
+      } catch (_) {}
+    }
+    if (reg) swRegistration = reg;
+    return reg || null;
+  } catch (err) {
+    console.warn('[Push] ServiceWorker readiness notice:', err);
+    return swRegistration || null;
+  }
+}
 
 export function setStaffSessionToken(token) {
   staffSessionToken = typeof token === 'string' ? token.trim() : '';
@@ -48,14 +139,19 @@ export function getStaffSessionToken() {
   return staffSessionToken;
 }
 
-export function clearStaffSessionToken() {
+export function clearStaffSessionToken(tenantId = '') {
   staffSessionToken = '';
+  clearPersistedStaffSession(tenantId || resolveTenantUidSafe() || '');
 }
 
-export function clearStaffNotificationRuntimeState() {
+export function clearStaffNotificationRuntimeState(tenantId = '') {
   staffSessionToken = '';
+  clearPersistedStaffSession(tenantId);
   pendingDeepLink = null;
   hasInitialServerNotifFetch = false;
+  hasFetchedPushDevices = false;
+  autoHealInFlightPromise = null;
+  lastAutoHealAttemptAt = 0;
   seenServerNotifIds.clear();
   recentSwPushIds.clear();
   recentRealtimeHandledIds.clear();
@@ -207,9 +303,17 @@ async function authedPushFetch(path, options = {}) {
     }
   }
   if (!resp.ok) {
+    const isStaffTokenRejected =
+      resp.status === 401 &&
+      !String(path).includes('/api/push/staff-session') &&
+      (
+        json?.code === 'SESSION_REVOKED' ||
+        (Boolean(capturedStaffToken) && String(json?.error || '').includes('X-Staff-Session'))
+      );
+
     if (
       resp.status === 401 &&
-      json?.code !== 'SESSION_REVOKED' &&
+      !isStaffTokenRejected &&
       !options._retriedTokenRefresh &&
       auth?.currentUser &&
       typeof auth.currentUser.getIdToken === 'function'
@@ -220,22 +324,26 @@ async function authedPushFetch(path, options = {}) {
         _forceRefreshToken: true
       });
     }
-    if (resp.status === 401 && json?.code === 'SESSION_REVOKED') {
+    if (isStaffTokenRejected) {
       clearStaffNotificationRuntimeState();
-      if (!String(path).includes('/api/push/staff-session')) {
-        try {
-          const storeMod = await import('../state/store.js');
-          if (storeMod.currentStaffUser) {
-            storeMod.setCurrentStaffUser(null);
-            storeMod.S.notifModalOpen = false;
-            storeMod.S.notifSettingsModalOpen = false;
-            storeMod.S.showStaffPortal = true;
-            showToast(json?.error || 'تم إنهاء الجلسة لأن صلاحيات الموظف أو بياناته تغيرت. يرجى إعادة تسجيل الدخول.', 'error', 6500);
-            const renderMod = await import('../presentation/render-core.js');
-            if (typeof renderMod.R === 'function') renderMod.R();
-          }
-        } catch (_) {}
-      }
+      try {
+        const storeMod = await import('../state/store.js');
+        if (storeMod.currentStaffUser) {
+          storeMod.setCurrentStaffUser(null);
+          storeMod.S.notifModalOpen = false;
+          storeMod.S.notifSettingsModalOpen = false;
+          storeMod.S.showStaffPortal = true;
+          showToast(
+            json?.code === 'SESSION_REVOKED'
+              ? (json?.error || 'تم إنهاء الجلسة لأن صلاحيات الموظف أو بياناته تغيرت. يرجى إعادة تسجيل الدخول.')
+              : 'انتهت صلاحية جلسة الموظف السحابية. يرجى إعادة تسجيل الدخول لمتابعة استلام الإشعارات.',
+            'error',
+            6500
+          );
+          const renderMod = await import('../presentation/render-core.js');
+          if (typeof renderMod.R === 'function') renderMod.R();
+        }
+      } catch (_) {}
     }
     if (!parsedJsonOk || !json?.error) {
       const safeSnippet = rawText ? rawText.replace(/\s+/g, ' ').trim().slice(0, 140) : '';
@@ -273,8 +381,69 @@ export async function establishStaffSessionFromServer({ action = 'login', staffI
 
   if (res && typeof res.staffSessionToken === 'string' && res.staffSessionToken) {
     setStaffSessionToken(res.staffSessionToken);
+    const tid = resolveTenantUidSafe();
+    const resolvedStaffId = res.staff?.id || targetStaffId || staffId;
+    if (tid && tid !== 'offline-tenant' && resolvedStaffId) {
+      persistStaffSession(tid, resolvedStaffId, res.staffSessionToken);
+    }
   }
   return res;
+}
+
+let _resumeSessionPromise = null;
+
+export async function resumePersistedStaffSession(tenantId = resolveTenantUidSafe()) {
+  const tid = String(tenantId || '').trim();
+  if (!tid || tid === 'offline-tenant') return { ok: false, reason: 'none' };
+  const stored = readPersistedStaffSession(tid);
+  if (!stored) return { ok: false, reason: 'none' };
+
+  if (!auth?.currentUser) return { ok: false, reason: 'unauthenticated', staffId: stored.staffId };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { ok: false, reason: 'offline', staffId: stored.staffId };
+  }
+
+  if (_resumeSessionPromise) return _resumeSessionPromise;
+
+  _resumeSessionPromise = (async () => {
+    try {
+      const token = await getFirebaseIdTokenSafe(false);
+      if (!token) return { ok: false, reason: 'unauthenticated', staffId: stored.staffId };
+
+      const resp = await fetch('/api/push/staff-session', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Firebase-Auth': token,
+          'X-Staff-Session': stored.token
+        },
+        body: JSON.stringify({ action: 'resume' })
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (resp.ok && json?.staff && json?.staffSessionToken) {
+        setStaffSessionToken(json.staffSessionToken);
+        persistStaffSession(tid, json.staff.id, json.staffSessionToken);
+        return {
+          ok: true,
+          staff: json.staff,
+          staffSessionToken: json.staffSessionToken
+        };
+      }
+      if (resp.status === 401 || resp.status === 403 || resp.status === 404) {
+        clearPersistedStaffSession(tid);
+        staffSessionToken = '';
+        return { ok: false, reason: 'revoked', status: resp.status, error: json?.error || '' };
+      }
+      return { ok: false, reason: 'transient', status: resp.status, staffId: stored.staffId };
+    } catch (err) {
+      return { ok: false, reason: 'transient', staffId: stored.staffId, error: err?.message || '' };
+    }
+  })().finally(() => {
+    _resumeSessionPromise = null;
+  });
+
+  return _resumeSessionPromise;
 }
 
 const LAST_SEEN_NOTIF_TS_PREFIX = 'progilic_notif_seen_ts_';
@@ -360,12 +529,15 @@ export async function fetchNotificationsViaApi({ triggerIncoming = true } = {}) 
   }
 
   if (triggerIncoming && unseenCandidates.length > 0) {
-    const directItems = unseenCandidates.slice(0, 3);
+    const sortedCandidates = [...unseenCandidates].sort(
+      (a, b) => Date.parse(String(b?.createdAt || 0)) - Date.parse(String(a?.createdAt || 0))
+    );
+    const directItems = sortedCandidates.slice(0, 5);
     for (const item of directItems) {
       handleIncomingRealtimeNotification(item).catch(() => {});
     }
-    if (unseenCandidates.length > 3 && typeof document !== 'undefined' && document.visibilityState === 'visible') {
-      showToast(`لديك ${unseenCandidates.length} إشعارات جديدة وصلت أثناء عدم الاتصال أو إغلاق التطبيق.`, 'info', 6000);
+    if (sortedCandidates.length > 5 && typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      showToast(`لديك ${sortedCandidates.length} إشعارات جديدة وصلت أثناء عدم الاتصال أو إغلاق التطبيق.`, 'info', 6000);
     }
   }
 
@@ -388,9 +560,13 @@ export async function fetchPushDevicesViaApi() {
 
   const res = await authedPushFetch('/api/push/devices', { method: 'GET' });
   const list = Array.isArray(res?.devices) ? res.devices : [];
+  hasFetchedPushDevices = true;
   const prev = Array.isArray(S.pushDevices) ? S.pushDevices : [];
   if (prev.length !== list.length || JSON.stringify(prev) !== JSON.stringify(list)) {
     updateState({ pushDevices: list });
+  }
+  if (currentStaffUser && !autoHealInFlightPromise) {
+    refreshLocalPushSubscriptionState({ autoHeal: true }).catch(() => {});
   }
   return list;
 }
@@ -533,7 +709,7 @@ export async function handleIncomingRealtimeNotification(notif) {
     setTimeout(async () => {
       if (recentSwPushIds.has(nid)) return;
       try {
-        const reg = swRegistration || (navigator.serviceWorker ? await navigator.serviceWorker.getRegistration('/') : null);
+        const reg = await getReadyServiceWorkerRegistration();
         const lockPrefs = evaluateStaffNotificationEligibility(currentStaffUser, notif, prefs, {
           allowSelf: false,
           forLockScreen: true
@@ -575,33 +751,155 @@ export async function handleIncomingRealtimeNotification(notif) {
   return true;
 }
 
-export async function refreshLocalPushSubscriptionState() {
+async function computeEndpointHashHex(endpoint) {
+  const clean = String(endpoint || '').trim();
+  if (!clean || typeof crypto === 'undefined' || !crypto.subtle) return '';
+  try {
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(clean)));
+    let hex = '';
+    for (let i = 0; i < digest.length; i++) {
+      hex += digest[i].toString(16).padStart(2, '0');
+    }
+    return hex.slice(0, 16);
+  } catch {
+    return '';
+  }
+}
+
+async function checkAndConsumeSwRotationMarker(shouldClear = false) {
+  if (typeof caches === 'undefined') return false;
+  try {
+    const keys = await caches.keys();
+    const swCaches = keys.filter((k) => k.startsWith('progilic-crm-sw-'));
+    let found = false;
+    for (const cacheName of swCaches) {
+      const cache = await caches.open(cacheName);
+      const match = await cache.match(SW_ROTATION_MARKER_KEY);
+      if (match) {
+        found = true;
+        if (shouldClear) {
+          await cache.delete(SW_ROTATION_MARKER_KEY).catch(() => {});
+        }
+      }
+    }
+    return found;
+  } catch {
+    return false;
+  }
+}
+
+function describeCloudMismatchReason(reason) {
+  switch (reason) {
+    case 'device_not_registered':
+      return 'هذا الجهاز غير مسجل بعد في قاعدة بيانات الإشعارات السحابية.';
+    case 'device_tombstoned':
+      return 'انتهت صلاحية اشتراك المتصفح السابق وتم فصله؛ يلزم إعادة مزامنة الجهاز.';
+    case 'device_unbound_or_other_staff':
+      return 'هذا الجهاز غير مربوط حالياً بحساب الموظف النشط.';
+    case 'device_inactive':
+      return 'تم إيقاف هذا الجهاز في الخادم ويلزم إعادة تفعيله.';
+    case 'invalid_device_attestation':
+      return 'توقيع أمان الجهاز يحتاج إعادة مزامنة مع الخادم.';
+    case 'endpoint_mismatch':
+      return 'تغيّر معرف الإشعارات في المتصفح ولم يتطابق مع المسجل في السحابة.';
+    default:
+      return 'يلزم إعادة مزامنة الجهاز مع الخادم السحابي.';
+  }
+}
+
+export async function evaluateCurrentDeviceCloudHealth(browserSub = null) {
+  const activeStaff = currentStaffUser;
+  if (!hasFetchedPushDevices || !activeStaff) {
+    return { checked: false, healthy: false, reason: 'not_checked', record: null };
+  }
+  const deviceId = getOrCreatePushDeviceId();
+  const rec = (S.pushDevices || []).find((d) => d && d.id === deviceId) || null;
+  if (!rec) {
+    return { checked: true, healthy: false, reason: 'device_not_registered', record: null };
+  }
+  if (rec.removed === true) {
+    return { checked: true, healthy: false, reason: 'device_tombstoned', record: rec };
+  }
+  if (String(rec.staffId || '') !== String(activeStaff.id)) {
+    return { checked: true, healthy: false, reason: 'device_unbound_or_other_staff', record: rec };
+  }
+  if (rec.active !== true || rec.hasSubscription !== true) {
+    return { checked: true, healthy: false, reason: 'device_inactive', record: rec };
+  }
+  if (rec.isAttested === false || rec.registrationHealthy === false) {
+    return { checked: true, healthy: false, reason: 'invalid_device_attestation', record: rec };
+  }
+  const browserEndpoint = String(browserSub?.endpoint || '').trim();
+  if (browserEndpoint && rec.endpointHash) {
+    const localHash = await computeEndpointHashHex(browserEndpoint);
+    if (localHash && localHash !== rec.endpointHash) {
+      return { checked: true, healthy: false, reason: 'endpoint_mismatch', record: rec };
+    }
+  }
+  return { checked: true, healthy: true, reason: 'ok', record: rec };
+}
+
+export async function refreshLocalPushSubscriptionState({ autoHeal = true } = {}) {
   if (typeof window === 'undefined') return;
   const supported = isPushApiSupported();
   const permissionState = !supported
     ? 'unsupported'
     : (typeof Notification !== 'undefined' ? Notification.permission : 'default');
 
-  let subscribed = false;
+  let subscription = null;
   if (supported && navigator.serviceWorker) {
     try {
-      const reg = swRegistration || (await navigator.serviceWorker.getRegistration('/'));
+      const reg = await getReadyServiceWorkerRegistration();
       if (reg && reg.pushManager) {
         swRegistration = reg;
-        const { subscription } = await ensureValidBrowserSubscription(reg, {
+        const subResult = await ensureValidBrowserSubscription(reg, {
           subscribeIfMissing: permissionState === 'granted' && Boolean(currentStaffUser)
         });
-        subscribed = Boolean(subscription && subscription.endpoint);
+        subscription = subResult.subscription;
       }
     } catch (e) {
       console.warn('[Push] Subscription check failed:', e);
     }
   }
 
+  const browserSubscribed = Boolean(subscription && subscription.endpoint);
+  const canSyncCloud = Boolean(
+    currentStaffUser &&
+    staffSessionToken &&
+    auth?.currentUser &&
+    (typeof navigator === 'undefined' || navigator.onLine !== false)
+  );
+  const hasSwRotation = await checkAndConsumeSwRotationMarker(canSyncCloud);
+  const cloudHealth = await evaluateCurrentDeviceCloudHealth(subscription);
+  const cloudRegistered = cloudHealth.checked ? cloudHealth.healthy : null;
+  const effectiveSubscribed = browserSubscribed && cloudRegistered !== false;
+
+  const nextSyncError = cloudHealth.checked
+    ? (cloudHealth.healthy ? '' : describeCloudMismatchReason(cloudHealth.reason))
+    : S.pushSyncError;
+
   updateState({
     pushPermissionState: permissionState,
-    pushSubscribedOnDevice: subscribed
+    pushSubscribedOnDevice: effectiveSubscribed,
+    pushCloudRegistered: cloudRegistered,
+    pushSyncError: nextSyncError
   });
+
+  if (
+    autoHeal &&
+    permissionState === 'granted' &&
+    canSyncCloud &&
+    (hasSwRotation || (cloudHealth.checked && !cloudHealth.healthy)) &&
+    !autoHealInFlightPromise &&
+    (Date.now() - lastAutoHealAttemptAt) >= 15_000
+  ) {
+    lastAutoHealAttemptAt = Date.now();
+    autoHealInFlightPromise = enablePushOnCurrentDevice({}, { silent: true })
+      .catch(() => false)
+      .finally(() => {
+        autoHealInFlightPromise = null;
+      });
+  }
 }
 
 export function parseInitialDeepLinkFromUrl() {
@@ -902,9 +1200,10 @@ export async function enablePushOnCurrentDevice(prefsPatch = {}, options = {}) {
       return false;
     }
 
-    const reg = swRegistration || (await navigator.serviceWorker.register('/sw.js', { scope: '/' }));
-    swRegistration = reg;
-    await navigator.serviceWorker.ready;
+    const reg = await getReadyServiceWorkerRegistration();
+    if (!reg || !reg.pushManager) {
+      throw new Error('تعذر تهيئة عامل الخدمة (Service Worker) على هذا المتصفح.');
+    }
 
     const keyResp = await authedPushFetch('/api/push/vapid-public-key', { method: 'GET' });
     const publicKey = String(keyResp?.publicKey || '').replace(/^VAPID_PUBLIC_KEY\s*=\s*/i, '').trim();
@@ -931,6 +1230,7 @@ export async function enablePushOnCurrentDevice(prefsPatch = {}, options = {}) {
     const existing = getCurrentDeviceRecordSafe(deviceId);
     const mergedPrefs = { ...getCurrentDevicePrefs(), ...(prefsPatch || {}) };
 
+    const endpointHash = await computeEndpointHashHex(subJson.endpoint);
     const devicePayload = {
       id: deviceId,
       uid: tenantId,
@@ -941,6 +1241,10 @@ export async function enablePushOnCurrentDevice(prefsPatch = {}, options = {}) {
       deviceLabel: info.deviceLabel,
       permissionState: 'granted',
       endpoint: subJson.endpoint,
+      endpointHash,
+      isAttested: true,
+      registrationHealthy: true,
+      hasSubscription: true,
       subscription: subJson,
       prefs: mergedPrefs,
       createdAt: existing?.createdAt || new Date().toISOString(),
@@ -966,6 +1270,9 @@ export async function enablePushOnCurrentDevice(prefsPatch = {}, options = {}) {
       })
     });
 
+    await checkAndConsumeSwRotationMarker(true);
+    hasFetchedPushDevices = true;
+
     const nextDevicesList = [
       devicePayload,
       ...(S.pushDevices || []).filter((d) => d && d.id !== deviceId)
@@ -973,6 +1280,8 @@ export async function enablePushOnCurrentDevice(prefsPatch = {}, options = {}) {
     updateState({
       pushDevices: nextDevicesList,
       pushSubscribedOnDevice: true,
+      pushCloudRegistered: true,
+      pushSyncError: '',
       pushPermissionState: 'granted'
     });
     fetchPushDevicesViaApi().catch(() => {});
@@ -983,6 +1292,10 @@ export async function enablePushOnCurrentDevice(prefsPatch = {}, options = {}) {
     return true;
   } catch (err) {
     console.warn('[Push] Enable push error:', err);
+    updateState({
+      pushCloudRegistered: false,
+      pushSyncError: String(err?.message || 'REGISTER_FAILED')
+    });
     if (!options.silent) {
       showToast('تعذر تفعيل إشعارات الدفع حالياً: ' + (err?.message || ''), 'error');
     }
@@ -1000,7 +1313,7 @@ export async function disablePushOnCurrentDevice({ unsubscribeBrowser = true, si
 
   try {
     if (unsubscribeBrowser && isPushApiSupported()) {
-      const reg = swRegistration || (await navigator.serviceWorker.getRegistration('/'));
+      const reg = await getReadyServiceWorkerRegistration();
       if (reg && reg.pushManager) {
         const sub = await reg.pushManager.getSubscription();
         if (sub) {
@@ -1019,6 +1332,8 @@ export async function disablePushOnCurrentDevice({ unsubscribeBrowser = true, si
 
     updateState({
       pushSubscribedOnDevice: false,
+      pushCloudRegistered: false,
+      pushSyncError: '',
       pushDevices: (S.pushDevices || []).map((d) =>
         d && d.id === deviceId ? { ...d, active: false, staffId: '', staffName: '' } : d
       )
@@ -1043,8 +1358,102 @@ export async function bindCurrentStaffToDevice(staffMember) {
   const tenantId = resolveTenantUidSafe();
   if (!tenantId || !staffMember || !staffMember.id) return false;
 
+  let boundOk = false;
+
+  // Bind this device FIRST right after login so backgrounding the mobile PWA never drops registration
+  if (isPushApiSupported() && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    if (!staffSessionToken) {
+      updateState({
+        pushCloudRegistered: false,
+        pushSubscribedOnDevice: false,
+        pushSyncError: 'جلسة الموظف السحابية غير مفعلة حالياً.'
+      });
+    } else {
+      let lastBindErr = null;
+      for (let bindAttempt = 0; bindAttempt < 2; bindAttempt++) {
+        try {
+          const reg = await getReadyServiceWorkerRegistration();
+          const { subscription: sub } = await ensureValidBrowserSubscription(reg, { subscribeIfMissing: true });
+          if (!sub) {
+            throw new Error('SUBSCRIPTION_UNAVAILABLE');
+          }
+          const subJson = typeof sub.toJSON === 'function' ? sub.toJSON() : JSON.parse(JSON.stringify(sub));
+          const deviceId = getOrCreatePushDeviceId();
+          const existing = getCurrentDeviceRecordSafe(deviceId);
+          const info = detectDeviceInfo();
+          const mergedPrefs = getCurrentDevicePrefs();
+          const endpointHash = await computeEndpointHashHex(subJson.endpoint);
+
+          const devicePayload = {
+            id: deviceId,
+            uid: tenantId,
+            staffId: String(staffMember.id),
+            staffName: String(staffMember.fullName || staffMember.name || ''),
+            active: true,
+            platform: info.platform,
+            deviceLabel: info.deviceLabel,
+            permissionState: 'granted',
+            endpoint: subJson.endpoint,
+            endpointHash,
+            isAttested: true,
+            registrationHealthy: true,
+            hasSubscription: true,
+            subscription: subJson,
+            prefs: mergedPrefs,
+            createdAt: existing?.createdAt || new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          };
+
+          await authedPushFetch('/api/push/register', {
+            method: 'POST',
+            body: JSON.stringify({
+              deviceId,
+              staffId: String(staffMember.id),
+              staffName: devicePayload.staffName,
+              active: true,
+              platform: info.platform,
+              deviceLabel: info.deviceLabel,
+              permissionState: 'granted',
+              subscription: subJson,
+              prefs: mergedPrefs
+            })
+          });
+
+          await checkAndConsumeSwRotationMarker(true);
+          hasFetchedPushDevices = true;
+          updateState({
+            pushSubscribedOnDevice: true,
+            pushCloudRegistered: true,
+            pushSyncError: '',
+            pushDevices: [
+              devicePayload,
+              ...(S.pushDevices || []).filter((d) => d && d.id !== deviceId)
+            ]
+          });
+          boundOk = true;
+          lastBindErr = null;
+          break;
+        } catch (err) {
+          lastBindErr = err;
+          const st = Number(err?.status || 0);
+          if (st === 401 || st === 403 || st === 404 || bindAttempt === 1) {
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 900));
+        }
+      }
+      if (!boundOk && lastBindErr) {
+        console.warn('[Push] Bind staff device notice:', lastBindErr);
+        updateState({
+          pushCloudRegistered: false,
+          pushSubscribedOnDevice: false,
+          pushSyncError: String(lastBindErr?.message || 'BIND_FAILED')
+        });
+      }
+    }
+  }
+
   await syncStaffPoliciesToPushServer(tenantId);
-  await refreshLocalPushSubscriptionState();
 
   // After login, X-Staff-Session becomes available: drain queued backup mirrors, activities, push intents, and outbox in strict order
   try {
@@ -1063,66 +1472,11 @@ export async function bindCurrentStaffToDevice(staffMember) {
   }
   await recoverPendingPushOutbox().catch(() => {});
 
-  if (!isPushApiSupported() || Notification.permission !== 'granted') return false;
-  if (!staffSessionToken) return false;
+  fetchNotificationsViaApi({ triggerIncoming: true }).catch(() => {});
+  fetchPushDevicesViaApi().catch(() => {});
+  await refreshLocalPushSubscriptionState({ autoHeal: false }).catch(() => {});
 
-  try {
-    const reg = swRegistration || (await navigator.serviceWorker.getRegistration('/'));
-    const { subscription: sub } = await ensureValidBrowserSubscription(reg, { subscribeIfMissing: true });
-    if (!sub) return false;
-
-    const subJson = typeof sub.toJSON === 'function' ? sub.toJSON() : JSON.parse(JSON.stringify(sub));
-    const deviceId = getOrCreatePushDeviceId();
-    const existing = getCurrentDeviceRecordSafe(deviceId);
-    const info = detectDeviceInfo();
-    const mergedPrefs = getCurrentDevicePrefs();
-
-    const devicePayload = {
-      id: deviceId,
-      uid: tenantId,
-      staffId: String(staffMember.id),
-      staffName: String(staffMember.fullName || staffMember.name || ''),
-      active: true,
-      platform: info.platform,
-      deviceLabel: info.deviceLabel,
-      permissionState: 'granted',
-      endpoint: subJson.endpoint,
-      subscription: subJson,
-      prefs: mergedPrefs,
-      createdAt: existing?.createdAt || new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    };
-
-    await authedPushFetch('/api/push/register', {
-      method: 'POST',
-      body: JSON.stringify({
-        deviceId,
-        staffId: String(staffMember.id),
-        staffName: devicePayload.staffName,
-        active: true,
-        platform: info.platform,
-        deviceLabel: info.deviceLabel,
-        permissionState: 'granted',
-        subscription: subJson,
-        prefs: mergedPrefs
-      })
-    });
-
-    updateState({
-      pushSubscribedOnDevice: true,
-      pushDevices: [
-        devicePayload,
-        ...(S.pushDevices || []).filter((d) => d && d.id !== deviceId)
-      ]
-    });
-    fetchNotificationsViaApi({ triggerIncoming: false }).catch(() => {});
-    fetchPushDevicesViaApi().catch(() => {});
-
-    return true;
-  } catch (err) {
-    console.warn('[Push] Bind staff device notice:', err);
-    return false;
-  }
+  return boundOk;
 }
 
 export async function unbindDeviceOnStaffLogout(explicitStaffToken = '') {
@@ -1168,7 +1522,7 @@ export async function saveNotificationPreferencesForDevice(prefsPatch = {}) {
   try {
     let subJson = existing?.subscription || null;
     if (isPushApiSupported() && Notification.permission === 'granted') {
-      const reg = swRegistration || (await navigator.serviceWorker.getRegistration('/'));
+      const reg = await getReadyServiceWorkerRegistration();
       const sub = reg?.pushManager ? await reg.pushManager.getSubscription() : null;
       if (sub) {
         subJson = typeof sub.toJSON === 'function' ? sub.toJSON() : JSON.parse(JSON.stringify(sub));
@@ -1277,24 +1631,32 @@ export async function sendTestPushForCurrentDevice() {
     return false;
   }
 
-  if (!S.pushSubscribedOnDevice) {
-    const enabled = await enablePushOnCurrentDevice({}, { silent: false });
-    if (!enabled) return false;
-  }
-
   try {
     const deviceId = getOrCreatePushDeviceId();
-    const prefs = getCurrentDevicePrefs();
-    let subJson = getCurrentDeviceRecordSafe(deviceId)?.subscription || null;
+    let subJson = null;
     if (isPushApiSupported()) {
-      const reg = swRegistration || (await navigator.serviceWorker.getRegistration('/'));
+      const reg = await getReadyServiceWorkerRegistration();
       const { subscription: sub } = await ensureValidBrowserSubscription(reg, { subscribeIfMissing: true });
       if (sub) {
         subJson = typeof sub.toJSON === 'function' ? sub.toJSON() : JSON.parse(JSON.stringify(sub));
       }
     }
 
-    const res = await authedPushFetch('/api/push/test', {
+    const cloudHealth = await evaluateCurrentDeviceCloudHealth(subJson);
+    if (!S.pushSubscribedOnDevice || !subJson || !cloudHealth.checked || !cloudHealth.healthy) {
+      const enabled = await enablePushOnCurrentDevice({}, { silent: false });
+      if (!enabled) return false;
+      if (isPushApiSupported()) {
+        const reg = await getReadyServiceWorkerRegistration();
+        const { subscription: refreshedSub } = await ensureValidBrowserSubscription(reg, { subscribeIfMissing: false });
+        if (refreshedSub) {
+          subJson = typeof refreshedSub.toJSON === 'function' ? refreshedSub.toJSON() : JSON.parse(JSON.stringify(refreshedSub));
+        }
+      }
+    }
+
+    const prefs = getCurrentDevicePrefs();
+    const invokeTestApi = () => authedPushFetch('/api/push/test', {
       method: 'POST',
       body: JSON.stringify({
         staffId: String(activeStaff.id),
@@ -1305,19 +1667,55 @@ export async function sendTestPushForCurrentDevice() {
         body: `مرحباً ${activeStaff.fullName || activeStaff.name}، الإشعارات الفورية تعمل بنجاح على كافة أجهزتك النشطة.`
       })
     });
-    if (res.sent > 0) {
+
+    let res;
+    try {
+      res = await invokeTestApi();
+    } catch (firstErr) {
+      if (firstErr?.status === 409 || firstErr?.code === 'DEVICE_NOT_REGISTERED_FOR_REAL_PUSH' || firstErr?.payload?.needsResync) {
+        const resynced = await enablePushOnCurrentDevice({}, { silent: true });
+        if (resynced) {
+          if (isPushApiSupported()) {
+            const reg = await getReadyServiceWorkerRegistration();
+            const { subscription: syncedSub } = await ensureValidBrowserSubscription(reg, { subscribeIfMissing: false });
+            if (syncedSub) {
+              subJson = typeof syncedSub.toJSON === 'function' ? syncedSub.toJSON() : JSON.parse(JSON.stringify(syncedSub));
+            }
+          }
+          res = await invokeTestApi();
+        } else {
+          throw firstErr;
+        }
+      } else {
+        throw firstErr;
+      }
+    }
+
+    if (res && res.currentDeviceDelivered && res.sent > 0) {
       const failedCount = Array.isArray(res.failedDevices) ? res.failedDevices.length : 0;
       if (failedCount > 0) {
-        showToast(`تم الإرسال إلى ${res.sent} جهاز ✓ (تعذر الوصول إلى ${failedCount} جهاز قديم؛ أعد فتح التطبيق عليه لتحديث اشتراكه).`, 'info', 6500);
+        showToast(`تم الإرسال إلى هذا الجهاز و${Math.max(0, res.sent - 1)} أجهزة أخرى ✓ (تعذر الوصول إلى ${failedCount} جهاز قديم).`, 'info', 6500);
       } else {
-        showToast(`تم إرسال إشعار تجريبي إلى ${res.sent} جهاز نشط بنجاح ✓`, 'success');
+        showToast(`تم التحقق والإرسال الفعلي إلى هذا الجهاز (${res.sent} جهاز نشط) بنجاح ✓`, 'success');
       }
       return true;
     }
-    showToast('تم التحقق ولكن لم يلتقط المتصفح أي جهاز نشط مسجل. أعد تفعيل الإشعارات.', 'info');
+    updateState({
+      pushCloudRegistered: false,
+      pushSubscribedOnDevice: false,
+      pushSyncError: 'تعذر تأكيد وصول الإشعار التجريبي إلى هذا الجهاز.'
+    });
+    showToast('تعذر تأكيد وصول الإشعار إلى هذا الجهاز من الخادم. أعد تفعيل الإشعارات.', 'error');
     return false;
   } catch (err) {
     console.warn('[Push] Test push failed:', err);
+    if (err?.status === 409 || err?.code === 'DEVICE_NOT_REGISTERED_FOR_REAL_PUSH') {
+      updateState({
+        pushCloudRegistered: false,
+        pushSubscribedOnDevice: false,
+        pushSyncError: err?.message || 'الجهاز غير مسجل في السحابة.'
+      });
+    }
     showToast('تعذر إرسال الإشعار التجريبي: ' + (err?.message || ''), 'error');
     return false;
   }

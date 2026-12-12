@@ -1693,6 +1693,19 @@ export async function syncOnlineRecovery(userIdOverride = null, options = {}) {
 
     if (flushedOk !== false) {
       try {
+        const notifMod = await import('./notificationService.js');
+        if (
+          !notifMod.getStaffSessionToken?.() &&
+          typeof notifMod.hasPersistedStaffSession === 'function' &&
+          notifMod.hasPersistedStaffSession(uid)
+        ) {
+          const resumed = await notifMod.resumePersistedStaffSession(uid).catch(() => null);
+          if (resumed?.ok && resumed.staff) {
+            setCurrentStaffUser(resumed.staff, uid);
+            S.showStaffPortal = false;
+            await notifMod.bindCurrentStaffToDevice?.(resumed.staff).catch(() => {});
+          }
+        }
         const timelineMod = await import('./timelineService.js');
         if (typeof timelineMod.syncPendingBackupMirrors === 'function') {
           await timelineMod.syncPendingBackupMirrors(uid);
@@ -1703,7 +1716,6 @@ export async function syncOnlineRecovery(userIdOverride = null, options = {}) {
         if (typeof timelineMod.syncPendingNotificationIntents === 'function') {
           await timelineMod.syncPendingNotificationIntents(uid);
         }
-        const notifMod = await import('./notificationService.js');
         if (typeof notifMod.recoverPendingPushOutbox === 'function') {
           await notifMod.recoverPendingPushOutbox();
         }
@@ -1712,6 +1724,13 @@ export async function syncOnlineRecovery(userIdOverride = null, options = {}) {
         }
         if (typeof notifMod.fetchPushDevicesViaApi === 'function') {
           await notifMod.fetchPushDevicesViaApi().catch(() => {});
+        }
+        if (
+          S.pushPermissionState === 'granted' &&
+          (S.pushCloudRegistered === false || !S.pushSubscribedOnDevice) &&
+          typeof notifMod.refreshLocalPushSubscriptionState === 'function'
+        ) {
+          notifMod.refreshLocalPushSubscriptionState({ autoHeal: true }).catch(() => {});
         }
       } catch (tlErr) {
         console.warn('[Online Sync] Pending activity sync notice:', tlErr);
@@ -1785,6 +1804,18 @@ export async function reconnectRealtimeSync() {
   }
   if (flushedOk !== false) {
     try {
+      const notifMod = await import('./notificationService.js');
+      if (
+        !notifMod.getStaffSessionToken?.() &&
+        typeof notifMod.hasPersistedStaffSession === 'function' &&
+        notifMod.hasPersistedStaffSession(activeAuthUser.uid)
+      ) {
+        const resumed = await notifMod.resumePersistedStaffSession(activeAuthUser.uid).catch(() => null);
+        if (resumed?.ok && resumed.staff) {
+          setCurrentStaffUser(resumed.staff, activeAuthUser.uid);
+          S.showStaffPortal = false;
+        }
+      }
       const tl = await import('./timelineService.js');
       if (typeof tl.syncPendingBackupMirrors === 'function') {
         await tl.syncPendingBackupMirrors(activeAuthUser.uid);
@@ -1799,7 +1830,7 @@ export async function reconnectRealtimeSync() {
   }
 
   await loadDataFromFirestore(activeAuthUser);
-  fetchNotificationsViaApi({ triggerIncoming: false }).catch(() => {});
+  fetchNotificationsViaApi({ triggerIncoming: true }).catch(() => {});
   fetchPushDevicesViaApi().catch(() => {});
   recoverPendingPushOutbox().catch(() => {});
   return !_quotaBlocked;

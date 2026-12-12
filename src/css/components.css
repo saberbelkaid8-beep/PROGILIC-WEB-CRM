@@ -4186,6 +4186,18 @@ body.dark .credit-cp-opt-wilaya {
   color: var(--t3);
 }
 
+.ntf-device-state.warn {
+  background: rgba(255, 159, 10, 0.16);
+  color: var(--wt, #FF9F0A);
+}
+
+.ntf-sync-warn {
+  font-size: 12px;
+  color: var(--wt, #FF9F0A);
+  margin-top: 6px;
+  line-height: 1.45;
+}
+
 .ntf-switch {
   position: relative;
   width: 42px;

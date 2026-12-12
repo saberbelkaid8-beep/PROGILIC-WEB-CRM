@@ -42,8 +42,9 @@ function renderPushOnboardingBanner() {
   const deviceInfo = detectDeviceInfo();
   const perm = S.pushPermissionState || 'default';
   const subscribed = Boolean(S.pushSubscribedOnDevice);
+  const cloudOk = S.pushCloudRegistered !== false;
 
-  if (subscribed && perm === 'granted') {
+  if (subscribed && perm === 'granted' && cloudOk) {
     return `
       <div class="ntf-status-banner ntf-status-ok">
         <div class="ntf-status-main">
@@ -56,6 +57,29 @@ function renderPushOnboardingBanner() {
         <div class="ntf-status-actions">
           <button type="button" class="btn btn-outline btn-xs" onclick="triggerTestPushNotification()">إرسال إشعار تجريبي</button>
           <button type="button" class="btn btn-ghost btn-xs" onclick="openNotificationSettings()">إدارة الأجهزة والتفضيلات</button>
+        </div>
+      </div>
+    `;
+  }
+
+  if (perm === 'granted' && (!subscribed || !cloudOk)) {
+    const syncReason = S.pushSyncError
+      ? esc(S.pushSyncError)
+      : 'الإذن ممنوح في المتصفح لكن الجهاز غير مزامن مع قاعدة بيانات الإشعارات الفورية.';
+    return `
+      <div class="ntf-status-banner ntf-status-warn">
+        <div class="ntf-status-main">
+          <span class="ntf-status-dot warn"></span>
+          <div>
+            <div class="ntf-status-title">الجهاز بحاجة لمزامنة الإشعارات الفورية (<span dir="ltr">${esc(deviceInfo.deviceLabel)}</span>)</div>
+            <div class="ntf-status-sub">${syncReason}</div>
+          </div>
+        </div>
+        <div class="ntf-status-actions">
+          <button type="button" class="btn btn-primary btn-xs" ${S.pushSyncBusy ? 'disabled' : ''} onclick="enablePushNotificationsHere()">
+            ${S.pushSyncBusy ? 'جاري المزامنة...' : '🔄 مزامنة وتفعيل الجهاز الآن'}
+          </button>
+          <button type="button" class="btn btn-outline btn-xs" onclick="openNotificationSettings()">إعدادات الإشعارات</button>
         </div>
       </div>
     `;
@@ -325,14 +349,15 @@ export function renderNotificationSettingsModal() {
           <div>
             <div class="ntf-card-title">📲 حالة هذا الجهاز (<span dir="ltr">${esc(deviceInfo.deviceLabel)}</span>)</div>
             <div class="ntf-card-sub">حالة الإذن: <strong>${esc(permLabel)}</strong> · المستخدم النشط: <strong>${esc(activeStaff.fullName || activeStaff.name)}</strong></div>
+            ${(S.pushCloudRegistered === false && S.pushSyncError) ? `<div class="ntf-sync-warn">${esc(S.pushSyncError)}</div>` : ''}
           </div>
           <div class="ntf-status-actions">
-            ${S.pushSubscribedOnDevice ? `
+            ${(S.pushSubscribedOnDevice && S.pushCloudRegistered !== false) ? `
               <button type="button" class="btn btn-outline btn-xs" onclick="triggerTestPushNotification()">إرسال إشعار تجريبي</button>
               <button type="button" class="btn btn-danger-soft btn-xs" ${S.pushSyncBusy ? 'disabled' : ''} onclick="disablePushNotificationsHere()">إيقاف الإشعارات على هذا الجهاز</button>
             ` : `
               <button type="button" class="btn btn-primary btn-xs" ${S.pushSyncBusy ? 'disabled' : ''} onclick="enablePushNotificationsHere()">
-                ${S.pushSyncBusy ? 'جاري التفعيل...' : '🔔 تفعيل إشعارات الدفع الآن'}
+                ${S.pushSyncBusy ? 'جاري التفعيل...' : (S.pushPermissionState === 'granted' ? '🔄 مزامنة وتفعيل الجهاز الآن' : '🔔 تفعيل إشعارات الدفع الآن')}
               </button>
             `}
             ${(S.pwaInstallReady || (deviceInfo.isIos && !deviceInfo.isStandalone)) ? `
@@ -401,13 +426,16 @@ export function renderNotificationSettingsModal() {
             <div class="ntf-empty-sub">لا توجد أجهزة مسجلة لهذا الموظف بعد.</div>
           ` : staffDevices.map((d) => {
             const isThisDevice = d.id === currentDeviceId;
+            const isHealthy = d.registrationHealthy !== false;
+            const stateClass = d.active ? (isHealthy ? 'on' : 'warn') : 'off';
+            const stateLabel = d.active ? (isHealthy ? 'نشط' : 'يحتاج إعادة ربط') : 'موقوف';
             return `
               <div class="ntf-device-row">
                 <div>
                   <div class="ntf-pref-title">
                     ${esc(d.deviceLabel || d.platform || 'جهاز ويب')}
                     ${isThisDevice ? '<span class="ntf-perm-tag">هذا الجهاز</span>' : ''}
-                    <span class="ntf-device-state ${d.active ? 'on' : 'off'}">${d.active ? 'نشط' : 'موقوف'}</span>
+                    <span class="ntf-device-state ${stateClass}">${stateLabel}</span>
                   </div>
                   <div class="ntf-pref-desc num">آخر تحديث: ${esc(formatNotifTime(d.updatedAt))}</div>
                 </div>

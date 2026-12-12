@@ -300,13 +300,10 @@ export function upsertEmployee(employeeData, options = {}) {
     const prev = list[index];
     const nextStatus = sanitizedData.status || prev.status || 'نشط';
     const nextRole = sanitizedData.role !== undefined ? sanitizedData.role : prev.role;
-    const nextPermissions = sanitizedData.permissions !== undefined ? sanitizedData.permissions : prev.permissions;
-    const permissionsChanged = sanitizedData.permissions !== undefined && JSON.stringify(prev.permissions || {}) !== JSON.stringify(nextPermissions || {});
     const shouldRevokeSession = Boolean(
       passwordHash ||
       nextStatus !== (prev.status || 'نشط') ||
-      nextRole !== prev.role ||
-      permissionsChanged
+      nextRole !== prev.role
     );
     const prevSessionVersion = Math.max(0, Math.floor(Number(prev.sessionVersion || 0)));
 
@@ -480,7 +477,7 @@ export function updateEmployeePermissions(id, permissions, options = {}) {
   const emp = list.find(e => e.id === id);
   if (!emp) return false;
   emp.permissions = { ...permissions };
-  emp.sessionVersion = Math.max(0, Math.floor(Number(emp.sessionVersion || 0))) + 1;
+  emp.sessionVersion = Math.max(0, Math.floor(Number(emp.sessionVersion || 0)));
   emp.updatedAt = new Date().toISOString();
   saveEmployees(list);
 

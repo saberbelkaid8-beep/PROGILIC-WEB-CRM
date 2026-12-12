@@ -77,7 +77,15 @@ import { auth, testConnection } from './firebase/config.js';
 import { S, currentUser, setCurrentUser, setCurrentStaffUser, currentStaffUser, clients, getClients, setClients, subscribe, updateState, resetTenantSessionState, hasPermission } from './state/store.js';
 import { loadDataFromFirestore, stopRealtimeSync, stopClientDetailSync, startRealtimeSync, reconnectRealtimeSync, flushSyncQueue, syncOnlineRecovery } from './business/storage.js';
 import { getStoredEmployeeSession } from './business/employeeService.js';
-import { initPwaAndServiceWorker, bindCurrentStaffToDevice, consumePendingDeepLink } from './business/notificationService.js';
+import {
+  initPwaAndServiceWorker,
+  bindCurrentStaffToDevice,
+  consumePendingDeepLink,
+  hasPersistedStaffSession,
+  resumePersistedStaffSession,
+  getStaffSessionToken,
+  refreshLocalPushSubscriptionState
+} from './business/notificationService.js';
 
 // Subscribe render-core's R function to state changes for automatic reactivity
 subscribe(R);
@@ -231,24 +239,46 @@ window.mergeDatabase = actions.mergeWithSessionAndUser;
         isEmployee: false,
       };
       setCurrentUser(activeGerant);
-      // Strictly Online: No local session caching
-      
-      // If no user profile has logged in yet, show the Users Login Page so user can select their account
-      if (!currentStaffUser) {
+
+      const hasStoredStaffSession = !currentStaffUser && hasPersistedStaffSession(user.uid);
+      if (!currentStaffUser && !hasStoredStaffSession) {
         S.showStaffPortal = true;
       }
-      
+
       // Trigger initial render immediately so screen never stays white
       R();
       testConnection().catch(() => false);
       try {
-        await loadDataFromFirestore(user);
-        if (currentStaffUser) {
+        const loadPromise = loadDataFromFirestore(user);
+        const resumePromise = hasStoredStaffSession
+          ? resumePersistedStaffSession(user.uid)
+          : Promise.resolve(null);
+
+        const [, resumeRes] = await Promise.all([loadPromise, resumePromise]);
+        if (!currentStaffUser && resumeRes?.ok && resumeRes.staff) {
+          setCurrentStaffUser(resumeRes.staff, user.uid);
+          S.showStaffPortal = false;
+          bindCurrentStaffToDevice(resumeRes.staff).catch(console.warn);
+          consumePendingDeepLink().catch(console.warn);
+        } else if (!currentStaffUser && resumeRes?.reason === 'offline' && resumeRes.staffId) {
+          const offlineEmp = (S.staffUsers || []).find(
+            (s) => s && String(s.id) === String(resumeRes.staffId) && s.status !== 'معطل' && s.status !== 'inactive'
+          );
+          if (offlineEmp) {
+            setCurrentStaffUser(offlineEmp, user.uid);
+            S.showStaffPortal = false;
+          } else {
+            S.showStaffPortal = true;
+          }
+        } else if (!currentStaffUser) {
+          S.showStaffPortal = true;
+        } else if (currentStaffUser) {
           bindCurrentStaffToDevice(currentStaffUser).catch(console.warn);
           consumePendingDeepLink().catch(console.warn);
         }
       } catch (loadErr) {
         console.error("loadDataFromFirestore caught gracefully:", loadErr);
+        if (!currentStaffUser) S.showStaffPortal = true;
       } finally {
         R();
       }
@@ -381,10 +411,25 @@ function handleWakeRecovery() {
     if (needsRecovery) {
       _lastWakeRecoveryAt = now;
       triggerOnlineRecovery({ showReconnectToast: false, resetNetwork: false });
+    } else if (!getStaffSessionToken() && hasPersistedStaffSession(currentUser.uid)) {
+      _lastWakeRecoveryAt = now;
+      resumePersistedStaffSession(currentUser.uid)
+        .then((res) => {
+          if (res?.ok && res.staff) {
+            setCurrentStaffUser(res.staff, currentUser.uid);
+            S.showStaffPortal = false;
+            return bindCurrentStaffToDevice(res.staff);
+          }
+          return null;
+        })
+        .catch(() => {});
     } else if (currentStaffUser && currentStaffUser.id) {
       _lastWakeRecoveryAt = now;
       import('./business/notificationService.js')
         .then((mod) => {
+          if (S.pushPermissionState === 'granted' && (S.pushCloudRegistered === false || !S.pushSubscribedOnDevice)) {
+            mod.refreshLocalPushSubscriptionState?.({ autoHeal: true }).catch(() => {});
+          }
           if (typeof mod.recoverPendingPushOutbox === 'function') {
             mod.recoverPendingPushOutbox().catch(() => {});
           }

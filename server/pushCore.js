@@ -664,7 +664,7 @@ export async function executeOutboxDelivery({
 
     const pushPayload = JSON.stringify({
       id: notif.id,
-      tag: notif.idempotencyKey || notif.id,
+      tag: notif.id || notif.idempotencyKey,
       title: truncateUtf8Bytes(String(pushTitle), 140),
       body: truncateUtf8Bytes(String(pushBody), 320),
       category: notif.category,
@@ -1382,6 +1382,74 @@ export async function handlePushApiRequest({
       }
     }
 
+    if (action === 'resume') {
+      const callerToken = getHeader('x-staff-session') || String(body?.staffSessionToken || '').trim();
+      let staffClaims;
+      try {
+        staffClaims = await verifyStaffSessionToken(callerToken, uid, secretEnv, { requireSecretInProd });
+      } catch (err) {
+        return {
+          status: 401,
+          body: {
+            error: err?.message || 'انتهت صلاحية جلسة الموظف. يرجى إعادة تسجيل الدخول.',
+            code: 'SESSION_REVOKED'
+          }
+        };
+      }
+
+      const targetDoc = employees.find((e) => e && String(e.id) === String(staffClaims.staffId));
+      if (!targetDoc) {
+        return {
+          status: 404,
+          body: {
+            error: 'حساب الموظف غير موجود في المنصة.',
+            code: 'SESSION_REVOKED'
+          }
+        };
+      }
+      if (targetDoc.status === 'معطل' || targetDoc.status === 'inactive') {
+        return {
+          status: 403,
+          body: {
+            error: 'هذا الحساب معطل حالياً من طرف المسؤول العام.',
+            code: 'STAFF_DISABLED'
+          }
+        };
+      }
+
+      const tokenSv = Number.isFinite(Number(staffClaims.sv)) ? Math.max(0, Math.floor(Number(staffClaims.sv))) : 0;
+      const docSv = Number.isFinite(Number(targetDoc.sessionVersion)) ? Math.max(0, Math.floor(Number(targetDoc.sessionVersion))) : 0;
+      if (tokenSv !== docSv) {
+        return {
+          status: 401,
+          body: {
+            error: 'تم إلغاء صلاحية الجلسة بسبب تغيير كلمة المرور أو حالة الحساب. يرجى إعادة تسجيل الدخول.',
+            code: 'SESSION_REVOKED'
+          }
+        };
+      }
+
+      try {
+        const refreshedToken = await signStaffSessionToken({
+          uid,
+          staffId: targetDoc.id,
+          role: targetDoc.role || 'employee',
+          sessionVersion: docSv
+        }, secretEnv, { requireSecretInProd });
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            resumed: true,
+            staffSessionToken: refreshedToken,
+            staff: sanitizeStaffForPublicResponse(targetDoc)
+          }
+        };
+      } catch (err) {
+        return { status: err?.status || 503, body: { error: err?.message || 'Session signing error' } };
+      }
+    }
+
     return { status: 400, body: { error: 'Unsupported staff-session action' } };
   }
 
@@ -1568,13 +1636,24 @@ export async function handlePushApiRequest({
     }
 
     const canManageAll = callerIsGerant || staffHasPermission(callerStaff, 'account.manage_sessions');
-    const scoped = rawDevices
-      .filter((d) => {
-        if (!d || d.removed === true) return false;
-        if (canManageAll) return true;
-        return String(d.staffId || '') === String(callerStaff.id);
-      })
-      .map((d) => ({
+    const visibleDevices = rawDevices.filter((d) => {
+      if (!d || d.removed === true) return false;
+      if (canManageAll) return true;
+      return String(d.staffId || '') === String(callerStaff.id);
+    });
+    const scoped = await Promise.all(visibleDevices.map(async (d) => {
+      const subEndpoint = String(d.endpoint || d.subscription?.endpoint || '').trim();
+      const hasSub = isValidPushSubscription(d.subscription);
+      const attested = await verifyDeviceAttestation(d, uid, secretEnv, { requireSecretInProd });
+      const endpointHash = subEndpoint ? (await sha256HexUtf8(subEndpoint)).slice(0, 16) : '';
+      const registrationHealthy = Boolean(
+        d.removed !== true &&
+        d.active === true &&
+        String(d.staffId || '').trim() &&
+        hasSub &&
+        attested
+      );
+      return {
         id: d.id,
         uid: d.uid,
         staffId: String(d.staffId || ''),
@@ -1586,9 +1665,13 @@ export async function handlePushApiRequest({
         prefs: sanitizePrefsMap(d.prefs || {}),
         prefsUpdatedAt: Number(d.prefsUpdatedAt || 0),
         hasSubscription: Boolean(d.subscription && d.subscription.endpoint),
+        endpointHash,
+        isAttested: Boolean(attested),
+        registrationHealthy,
         createdAt: String(d.createdAt || ''),
         updatedAt: String(d.updatedAt || '')
-      }));
+      };
+    }));
 
     return {
       status: 200,
@@ -2331,26 +2414,55 @@ export async function handlePushApiRequest({
     const targets = [];
     const seenIds = new Set();
 
-    const matchingStoredCurrent = devices.find(
-      (d) => d && d.removed !== true && sanitizeDocId(d.id) === deviceId && String(d.staffId || '') === targetStaffId
-    );
-    const storedAttested = matchingStoredCurrent
-      ? await verifyDeviceAttestation(matchingStoredCurrent, uid, secretEnv, { requireSecretInProd })
+    // Inspect the exact stored Firestore record for `deviceId` using the SAME prerequisites as real dispatch
+    const storedCurrentDoc = devices.find(
+      (d) => d && sanitizeDocId(d.id || d.deviceId) === deviceId
+    ) || null;
+    const storedAttested = storedCurrentDoc
+      ? await verifyDeviceAttestation(storedCurrentDoc, uid, secretEnv, { requireSecretInProd })
       : false;
-    const directSub = isValidPushSubscription(body?.subscription)
-      ? body.subscription
-      : (storedAttested && isValidPushSubscription(matchingStoredCurrent?.subscription) ? matchingStoredCurrent.subscription : null);
+    const storedSubValid = isValidPushSubscription(storedCurrentDoc?.subscription);
+    const clientSubValid = isValidPushSubscription(body?.subscription);
+    const clientEndpoint = clientSubValid ? String(body.subscription.endpoint) : '';
+    const storedEndpoint = storedSubValid ? String(storedCurrentDoc.subscription.endpoint) : '';
 
-    if (isValidPushSubscription(directSub)) {
-      seenIds.add(deviceId);
-      targets.push({
-        deviceId,
-        deviceLabel: matchingStoredCurrent?.deviceLabel || deviceId,
-        subscription: directSub,
-        prefs: sanitizePrefsMap(matchingStoredCurrent?.prefs || {}),
-        rawDoc: matchingStoredCurrent || { id: deviceId, platform: 'web' }
-      });
+    let currentDeviceDiagnostic = 'ok';
+    if (!storedCurrentDoc) {
+      currentDeviceDiagnostic = 'device_not_registered';
+    } else if (storedCurrentDoc.removed === true) {
+      currentDeviceDiagnostic = 'device_tombstoned';
+    } else if (String(storedCurrentDoc.staffId || '') !== targetStaffId) {
+      currentDeviceDiagnostic = 'device_unbound_or_other_staff';
+    } else if (storedCurrentDoc.active !== true) {
+      currentDeviceDiagnostic = 'device_inactive';
+    } else if (!storedSubValid) {
+      currentDeviceDiagnostic = 'missing_subscription';
+    } else if (!storedAttested) {
+      currentDeviceDiagnostic = 'invalid_device_attestation';
+    } else if (clientEndpoint && storedEndpoint !== clientEndpoint) {
+      currentDeviceDiagnostic = 'endpoint_mismatch';
     }
+
+    if (currentDeviceDiagnostic !== 'ok') {
+      return {
+        status: 409,
+        body: {
+          error: 'هذا الجهاز غير مسجل أو غير مصادق عليه حالياً في قاعدة البيانات السحابية لإشعارات CRM الحقيقية. يرجى إعادة مزامنة وتفعيل الجهاز أولاً.',
+          code: 'DEVICE_NOT_REGISTERED_FOR_REAL_PUSH',
+          diagnostic: currentDeviceDiagnostic,
+          needsResync: true
+        }
+      };
+    }
+
+    seenIds.add(deviceId);
+    targets.push({
+      deviceId,
+      deviceLabel: storedCurrentDoc.deviceLabel || deviceId,
+      subscription: storedCurrentDoc.subscription,
+      prefs: sanitizePrefsMap(storedCurrentDoc.prefs || {}),
+      rawDoc: storedCurrentDoc
+    });
 
     for (const d of devices) {
       const id = sanitizeDocId(d?.id || d?.deviceId);
@@ -2369,11 +2481,9 @@ export async function handlePushApiRequest({
       });
     }
 
-    if (targets.length === 0) {
-      return { status: 404, body: { error: 'No active attested Web Push subscription found for your account' } };
-    }
-
     let sent = 0;
+    let currentDeviceDelivered = false;
+    const deliveredDeviceIds = [];
     const failedDevices = [];
     const goneDeviceIds = [];
     for (const target of targets) {
@@ -2397,6 +2507,8 @@ export async function handlePushApiRequest({
       );
       if (outcome.ok) {
         sent++;
+        deliveredDeviceIds.push(target.deviceId);
+        if (target.deviceId === deviceId) currentDeviceDelivered = true;
       } else {
         const statusCode = Number(outcome.statusCode || 0);
         failedDevices.push({
@@ -2420,14 +2532,28 @@ export async function handlePushApiRequest({
       }
     }
 
-    if (sent > 0) {
-      return { status: 200, body: { ok: true, delivered: true, sent, goneDeviceIds, failedDevices } };
+    if (currentDeviceDelivered) {
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          delivered: true,
+          currentDeviceDelivered: true,
+          sent,
+          deliveredDeviceIds,
+          goneDeviceIds,
+          failedDevices
+        }
+      };
     }
     return {
       status: 502,
       body: {
-        error: failedDevices[0]?.error || 'Push service rejected delivery',
-        statusCode: failedDevices[0]?.statusCode || 502,
+        error: failedDevices.find((f) => f.deviceId === deviceId)?.error || failedDevices[0]?.error || 'Push service rejected delivery',
+        statusCode: failedDevices.find((f) => f.deviceId === deviceId)?.statusCode || failedDevices[0]?.statusCode || 502,
+        currentDeviceDelivered: false,
+        sent,
+        deliveredDeviceIds,
         goneDeviceIds,
         failedDevices
       }

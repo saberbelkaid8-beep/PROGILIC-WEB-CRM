@@ -1750,5 +1750,364 @@ describe('Push Notifications & PWA Reliability Regression Suite', () => {
       Object.defineProperty(configMod.auth, 'currentUser', { configurable: true, value: prevAuthUser });
     }
   });
+
+  it('10) enforces full real-push parity in POST /api/push/test (rejects body.subscription bypass with 409 diagnostics) and exposes safe health fields in GET /api/push/devices', async () => {
+    const validSub = await makeFakeSub('android-phone-1');
+    const mismatchedSub = await makeFakeSub('android-phone-stale');
+    const pwCred = await hashStaffPasswordEdge('pass1234');
+    const staff = {
+      id: 'staff_mob',
+      fullName: 'موظف ميداني',
+      role: 'employee',
+      status: 'نشط',
+      sessionVersion: 1,
+      passwordHash: pwCred.hash,
+      passwordSalt: pwCred.salt,
+      permissions: { 'clients.view': true }
+    };
+
+    const healthyDev = {
+      id: 'dev_healthy',
+      uid: TENANT_UID,
+      staffId: 'staff_mob',
+      active: true,
+      removed: false,
+      platform: 'Android',
+      permissionState: 'granted',
+      endpoint: validSub.endpoint,
+      subscription: validSub,
+      prefs: { clients: true },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+    healthyDev.deviceAttestation = await signDeviceAttestation(healthyDev, { STAFF_SESSION_SECRET: SESSION_SECRET });
+
+    const tombstonedDev = {
+      ...structuredClone(healthyDev),
+      id: 'dev_tombstoned',
+      removed: true,
+      active: false,
+      staffId: ''
+    };
+    const inactiveDev = {
+      ...structuredClone(healthyDev),
+      id: 'dev_inactive',
+      active: false
+    };
+    const badAttestDev = {
+      ...structuredClone(healthyDev),
+      id: 'dev_bad_attest',
+      deviceAttestation: '0000badatt'
+    };
+
+    const store = createMemoryFirestore([staff], [healthyDev, tombstonedDev, inactiveDev, badAttestDev]);
+    const pushDeliveries = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (url, init) => {
+      if (String(url).includes('googleapis.com/service_accounts/v1/jwk/securetoken')) {
+        return new Response(JSON.stringify({ keys: [jwtSigner.pubJwk] }), { status: 200 });
+      }
+      if (String(url).includes('https://push.rel.test/')) {
+        pushDeliveries.push(String(url));
+        return new Response('', { status: 201 });
+      }
+      return origFetch(url, init);
+    });
+
+    try {
+      const env = {
+        VAPID_PUBLIC_KEY: vapidKeys.publicKey,
+        VAPID_PRIVATE_KEY: vapidKeys.privateKey,
+        STAFF_SESSION_SECRET: SESSION_SECRET,
+        __firestoreClient: store.client
+      };
+      const { staffSessionToken } = await (await onPushRouteRequest({
+        request: new Request('https://crm.test/api/push/staff-session', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${jwtSigner.idToken}` },
+          body: JSON.stringify({ action: 'login', staffId: 'staff_mob', password: 'pass1234' })
+        }),
+        params: { route: 'staff-session' },
+        env
+      })).json();
+
+      // A. GET /api/push/devices returns endpointHash, isAttested, registrationHealthy while stripping secrets
+      const listResp = await onPushRouteRequest({
+        request: new Request('https://crm.test/api/push/devices', {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${jwtSigner.idToken}`, 'X-Staff-Session': staffSessionToken }
+        }),
+        params: { route: 'devices' },
+        env
+      });
+      expect(listResp.status).toBe(200);
+      const listBody = await listResp.json();
+      const healthySummary = listBody.devices.find((d) => d.id === 'dev_healthy');
+      const badAttestSummary = listBody.devices.find((d) => d.id === 'dev_bad_attest');
+      expect(healthySummary.registrationHealthy).toBe(true);
+      expect(healthySummary.isAttested).toBe(true);
+      expect(healthySummary.endpointHash).toMatch(/^[0-9a-f]{16}$/);
+      expect(healthySummary.subscription).toBeUndefined();
+      expect(healthySummary.endpoint).toBeUndefined();
+      expect(healthySummary.deviceAttestation).toBeUndefined();
+      expect(badAttestSummary.isAttested).toBe(false);
+      expect(badAttestSummary.registrationHealthy).toBe(false);
+
+      const callTest = (deviceId, subOverride = validSub) => onPushRouteRequest({
+        request: new Request('https://crm.test/api/push/test', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${jwtSigner.idToken}`, 'X-Staff-Session': staffSessionToken },
+          body: JSON.stringify({ deviceId, subscription: subOverride })
+        }),
+        params: { route: 'test' },
+        env
+      });
+
+      // B. Passing a valid body.subscription MUST NOT bypass missing/tombstoned/inactive/unattested/mismatched Firestore records
+      const missingRes = await callTest('dev_nonexistent');
+      expect(missingRes.status).toBe(409);
+      expect(await missingRes.json()).toMatchObject({ code: 'DEVICE_NOT_REGISTERED_FOR_REAL_PUSH', diagnostic: 'device_not_registered', needsResync: true });
+
+      const tombRes = await callTest('dev_tombstoned');
+      expect(tombRes.status).toBe(409);
+      expect(await tombRes.json()).toMatchObject({ code: 'DEVICE_NOT_REGISTERED_FOR_REAL_PUSH', diagnostic: 'device_tombstoned', needsResync: true });
+
+      const inactiveRes = await callTest('dev_inactive');
+      expect(inactiveRes.status).toBe(409);
+      expect(await inactiveRes.json()).toMatchObject({ code: 'DEVICE_NOT_REGISTERED_FOR_REAL_PUSH', diagnostic: 'device_inactive', needsResync: true });
+
+      const attestRes = await callTest('dev_bad_attest');
+      expect(attestRes.status).toBe(409);
+      expect(await attestRes.json()).toMatchObject({ code: 'DEVICE_NOT_REGISTERED_FOR_REAL_PUSH', diagnostic: 'invalid_device_attestation', needsResync: true });
+
+      const mismatchRes = await callTest('dev_healthy', mismatchedSub);
+      expect(mismatchRes.status).toBe(409);
+      expect(await mismatchRes.json()).toMatchObject({ code: 'DEVICE_NOT_REGISTERED_FOR_REAL_PUSH', diagnostic: 'endpoint_mismatch', needsResync: true });
+
+      // Zero push payloads were sent across all 5 failing gates
+      expect(pushDeliveries).toHaveLength(0);
+
+      // C. Healthy device succeeds using stored subscription and confirms currentDeviceDelivered=true
+      const okRes = await callTest('dev_healthy', validSub);
+      expect(okRes.status).toBe(200);
+      expect(await okRes.json()).toMatchObject({ ok: true, sent: 1, currentDeviceDelivered: true });
+      expect(pushDeliveries).toEqual([validSub.endpoint]);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('11) detects cloud device mismatch despite active browser PushManager subscription, updates UI warning, and auto-heals via /api/push/register', async () => {
+    const configMod = await import('../../src/firebase/config.js');
+    const notifMod = await import('../../src/business/notificationService.js');
+    const renderNotifMod = await import('../../src/presentation/render-notifications.js');
+
+    const browserSub = await makeFakeSub('android-browser-real');
+    const deviceId = notifMod.getOrCreatePushDeviceId();
+    const prevAuthUser = configMod.auth.currentUser;
+    const prevNotif = globalThis.Notification;
+    const prevPushMgr = globalThis.PushManager;
+    const prevSw = navigator.serviceWorker;
+    const origFetch = globalThis.fetch;
+
+    Object.defineProperty(configMod.auth, 'currentUser', {
+      configurable: true,
+      value: { uid: TENANT_UID, email: 'g@p.dz', getIdToken: async () => jwtSigner.idToken }
+    });
+    Object.defineProperty(globalThis, 'Notification', {
+      configurable: true,
+      value: { permission: 'granted' }
+    });
+    Object.defineProperty(globalThis, 'PushManager', {
+      configurable: true,
+      value: function PushManager() {}
+    });
+
+    const mockSwReg = {
+      pushManager: {
+        getSubscription: vi.fn(async () => ({
+          endpoint: browserSub.endpoint,
+          options: { applicationServerKey: null },
+          toJSON: () => browserSub
+        })),
+        subscribe: vi.fn(async () => ({
+          endpoint: browserSub.endpoint,
+          toJSON: () => browserSub
+        }))
+      }
+    };
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        register: vi.fn(async () => mockSwReg),
+        getRegistration: vi.fn(async () => mockSwReg),
+        ready: Promise.resolve(mockSwReg),
+        addEventListener: vi.fn()
+      }
+    });
+
+    const registerCalls = [];
+    let devicesPayload = [
+      { id: deviceId, staffId: 'staff_1', active: true, removed: true, hasSubscription: true, isAttested: true, registrationHealthy: false }
+    ];
+    globalThis.fetch = vi.fn(async (url, init) => {
+      const u = String(url);
+      if (u.includes('/api/push/vapid-public-key')) {
+        return new Response(JSON.stringify({ publicKey: vapidKeys.publicKey }), { status: 200 });
+      }
+      if (u.includes('/api/push/devices')) {
+        return new Response(JSON.stringify({ ok: true, devices: devicesPayload }), { status: 200 });
+      }
+      if (u.includes('/api/push/register')) {
+        registerCalls.push(JSON.parse(init.body));
+        devicesPayload = [
+          {
+            id: deviceId,
+            staffId: 'staff_1',
+            active: true,
+            removed: false,
+            hasSubscription: true,
+            isAttested: true,
+            registrationHealthy: true,
+            endpointHash: await sha256HexUtf8(browserSub.endpoint).then((h) => h.slice(0, 16))
+          }
+        ];
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    try {
+      notifMod.clearStaffNotificationRuntimeState();
+      setCurrentUser({ uid: TENANT_UID, email: 'g@p.dz', role: 'gerant', isEmployee: false });
+      setCurrentStaffUser({ id: 'staff_1', fullName: 'بائع', role: 'employee', status: 'نشط', permissions: { 'clients.view': true } }, TENANT_UID);
+      notifMod.setStaffSessionToken('staff.valid.tok');
+
+      // Tombstoned device in cloud -> UI & store must NOT falsely show active green state before heal
+      await notifMod.fetchPushDevicesViaApi();
+      // Wait for triggered refreshLocalPushSubscriptionState + autoHeal promise
+      await vi.waitFor(() => {
+        expect(registerCalls.length).toBe(1);
+      });
+      expect(registerCalls[0].deviceId).toBe(deviceId);
+      expect(registerCalls[0].subscription.endpoint).toBe(browserSub.endpoint);
+      expect(S.pushCloudRegistered).toBe(true);
+      expect(S.pushSubscribedOnDevice).toBe(true);
+
+      // Verify renderNotificationCenterModal renders warning CTA when pushCloudRegistered === false
+      updateState({ pushCloudRegistered: false, pushSubscribedOnDevice: false, pushSyncError: 'تمت إزالة الجهاز من السحابة' });
+      const warnCenterHtml = renderNotifMod.renderNotificationCenterModal();
+      expect(warnCenterHtml).toContain('الجهاز بحاجة لمزامنة الإشعارات الفورية');
+      expect(warnCenterHtml).toContain('تمت إزالة الجهاز من السحابة');
+      expect(warnCenterHtml).not.toContain('الإشعارات الفورية مفعلة على هذا الجهاز');
+    } finally {
+      notifMod.clearStaffNotificationRuntimeState();
+      globalThis.fetch = origFetch;
+      Object.defineProperty(configMod.auth, 'currentUser', { configurable: true, value: prevAuthUser });
+      Object.defineProperty(globalThis, 'Notification', { configurable: true, value: prevNotif });
+      if (prevPushMgr === undefined) delete globalThis.PushManager;
+      else Object.defineProperty(globalThis, 'PushManager', { configurable: true, value: prevPushMgr });
+      Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: prevSw });
+    }
+  });
+
+  it('12) invokes POST /api/push/register BEFORE offline queue drain inside bindCurrentStaffToDevice so mobile backgrounding does not lose registration', async () => {
+    const configMod = await import('../../src/firebase/config.js');
+    const notifMod = await import('../../src/business/notificationService.js');
+    const timelineMod = await import('../../src/business/timelineService.js');
+
+    const browserSub = await makeFakeSub('android-fast-bind');
+    const prevAuthUser = configMod.auth.currentUser;
+    const prevNotif = globalThis.Notification;
+    const prevPushMgr = globalThis.PushManager;
+    const prevSw = navigator.serviceWorker;
+    const origFetch = globalThis.fetch;
+
+    Object.defineProperty(configMod.auth, 'currentUser', {
+      configurable: true,
+      value: { uid: TENANT_UID, email: 'g@p.dz', getIdToken: async () => jwtSigner.idToken }
+    });
+    Object.defineProperty(globalThis, 'Notification', {
+      configurable: true,
+      value: { permission: 'granted' }
+    });
+    Object.defineProperty(globalThis, 'PushManager', {
+      configurable: true,
+      value: function PushManager() {}
+    });
+
+    const mockSwReg = {
+      pushManager: {
+        getSubscription: vi.fn(async () => ({ endpoint: browserSub.endpoint, toJSON: () => browserSub })),
+        subscribe: vi.fn(async () => ({ endpoint: browserSub.endpoint, toJSON: () => browserSub }))
+      }
+    };
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        register: vi.fn(async () => mockSwReg),
+        getRegistration: vi.fn(async () => mockSwReg),
+        ready: Promise.resolve(mockSwReg),
+        addEventListener: vi.fn()
+      }
+    });
+
+    const callOrder = [];
+    vi.spyOn(timelineMod, 'syncPendingBackupMirrors').mockImplementation(async () => {
+      callOrder.push('syncPendingBackupMirrors');
+      return true;
+    });
+    vi.spyOn(timelineMod, 'syncPendingActivities').mockImplementation(async () => {
+      callOrder.push('syncPendingActivities');
+      return true;
+    });
+    vi.spyOn(timelineMod, 'syncPendingNotificationIntents').mockImplementation(async () => {
+      callOrder.push('syncPendingNotificationIntents');
+      return true;
+    });
+
+    globalThis.fetch = vi.fn(async (url) => {
+      const u = String(url);
+      if (u.includes('/api/push/vapid-public-key')) {
+        return new Response(JSON.stringify({ publicKey: vapidKeys.publicKey }), { status: 200 });
+      }
+      if (u.includes('/api/push/register')) {
+        callOrder.push('/api/push/register');
+      } else if (u.includes('/api/push/sync-policies')) {
+        callOrder.push('/api/push/sync-policies');
+      }
+      return new Response(JSON.stringify({ ok: true, devices: [], notifications: [] }), { status: 200 });
+    });
+
+    try {
+      notifMod.clearStaffNotificationRuntimeState();
+      const staff = { id: 'staff_mob', fullName: 'جوال', role: 'employee', status: 'نشط', permissions: { 'clients.view': true } };
+      setCurrentUser({ uid: TENANT_UID, email: 'g@p.dz', role: 'gerant', isEmployee: false });
+      setCurrentStaffUser(staff, TENANT_UID);
+      notifMod.setStaffSessionToken('staff.tok.fast');
+
+      await notifMod.bindCurrentStaffToDevice(staff);
+      expect(callOrder.indexOf('/api/push/register')).toBe(0);
+      expect(callOrder.indexOf('/api/push/register')).toBeLessThan(callOrder.indexOf('syncPendingBackupMirrors'));
+      expect(callOrder.indexOf('/api/push/register')).toBeLessThan(callOrder.indexOf('syncPendingActivities'));
+    } finally {
+      notifMod.clearStaffNotificationRuntimeState();
+      globalThis.fetch = origFetch;
+      Object.defineProperty(configMod.auth, 'currentUser', { configurable: true, value: prevAuthUser });
+      Object.defineProperty(globalThis, 'Notification', { configurable: true, value: prevNotif });
+      if (prevPushMgr === undefined) delete globalThis.PushManager;
+      else Object.defineProperty(globalThis, 'PushManager', { configurable: true, value: prevPushMgr });
+      Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: prevSw });
+    }
+  });
+
+  it('13) public/sw.js includes v3 cache bump, VAPID public key fallback, and persistent rotation marker for closed-window healing', () => {
+    const swPath = path.resolve(process.cwd(), 'public/sw.js');
+    const swSource = fs.readFileSync(swPath, 'utf8');
+    expect(swSource).toContain("const SW_VERSION = 'progilic-crm-sw-v3'");
+    expect(swSource).toContain('/api/push/vapid-public-key');
+    expect(swSource).toContain('/__progilic_pending_push_rotation');
+    expect(swSource).toContain('swUrlBase64ToUint8Array');
+  });
 });
 

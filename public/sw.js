@@ -1,6 +1,7 @@
 /* PROGILIC CRM v3 — Service Worker for Offline App Shell & Permission-Scoped Web Push */
-const SW_VERSION = 'progilic-crm-sw-v2';
+const SW_VERSION = 'progilic-crm-sw-v3';
 const APP_SHELL_CACHE = `${SW_VERSION}-shell`;
+const ROTATION_MARKER_KEY = '/__progilic_pending_push_rotation';
 const PRECACHE_URLS = [
   '/manifest.webmanifest',
   '/icons/icon-192.png',
@@ -44,9 +45,19 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/src/') || url.pathname.startsWith('/@')) return;
 
   if (req.mode === 'navigate') {
-    event.respondWith(
-      fetch(req).catch(() => caches.match('/') || Response.error())
-    );
+    event.respondWith((async () => {
+      try {
+        const netRes = await fetch(req);
+        if (netRes && netRes.ok) {
+          const copy = netRes.clone();
+          caches.open(APP_SHELL_CACHE).then((cache) => cache.put('/', copy)).catch(() => {});
+        }
+        return netRes;
+      } catch (_) {
+        const cached = await caches.match('/');
+        return cached || Response.error();
+      }
+    })());
     return;
   }
 
@@ -158,17 +169,54 @@ self.addEventListener('notificationclick', (event) => {
   })());
 });
 
-// Handle automatic browser push subscription rotation
+function swUrlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+// Handle automatic browser push subscription rotation (even when PWA windows are closed)
 self.addEventListener('pushsubscriptionchange', (event) => {
   event.waitUntil((async () => {
     try {
-      const opts = event.oldSubscription?.options || { userVisibleOnly: true };
-      const newSub = await self.registration.pushManager.subscribe(opts);
+      let applicationServerKey = event.oldSubscription?.options?.applicationServerKey || null;
+      if (!applicationServerKey) {
+        try {
+          const keyResp = await fetch('/api/push/vapid-public-key', { cache: 'no-store' });
+          if (keyResp && keyResp.ok) {
+            const keyJson = await keyResp.json();
+            const pk = String(keyJson?.publicKey || '').replace(/^VAPID_PUBLIC_KEY\s*=\s*/i, '').trim();
+            if (pk) applicationServerKey = swUrlBase64ToUint8Array(pk);
+          }
+        } catch (_) {}
+      }
+      const subscribeOpts = applicationServerKey
+        ? { userVisibleOnly: true, applicationServerKey }
+        : (event.oldSubscription?.options || { userVisibleOnly: true });
+
+      const newSub = await self.registration.pushManager.subscribe(subscribeOpts);
+      const newSubJson = typeof newSub?.toJSON === 'function' ? newSub.toJSON() : null;
+
+      try {
+        const cache = await caches.open(APP_SHELL_CACHE);
+        await cache.put(
+          ROTATION_MARKER_KEY,
+          new Response(JSON.stringify({ rotatedAt: Date.now(), endpoint: newSubJson?.endpoint || '' }), {
+            headers: { 'Content-Type': 'application/json' }
+          })
+        );
+      } catch (_) {}
+
       const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       for (const client of windowClients) {
         client.postMessage({
           type: 'PROGILIC_PUSH_SUBSCRIPTION_CHANGED',
-          subscription: typeof newSub.toJSON === 'function' ? newSub.toJSON() : null
+          subscription: newSubJson
         });
       }
     } catch (_) {}

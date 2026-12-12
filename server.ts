@@ -67,6 +67,14 @@ async function startServer() {
   const distIndex = path.join(distDir, 'index.html');
   const isDev = process.env.NODE_ENV === 'development' || !fs.existsSync(distIndex);
 
+  // Ensure Service Worker & Manifest are never pinned by stale browser HTTP caches on Android/Desktop
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.path === '/sw.js' || req.path === '/manifest.webmanifest') {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    }
+    next();
+  });
+
   // Attach authenticated Web Push API routes (/api/push/*) & autonomous outbox scheduler
   attachPushApiMiddlewares(app);
   startAutonomousOutboxScheduler({ intervalMs: 60_000 });
