@@ -676,6 +676,9 @@ describe('Push Notifications & PWA Reliability Regression Suite', () => {
     for (const icon of manifest.icons) {
       expect(fs.existsSync(path.resolve('public', icon.src.replace(/^\//, '')))).toBe(true);
     }
+    expect(fs.existsSync(path.resolve('public/icons/badge-96.png'))).toBe(true);
+    expect(fs.existsSync(path.resolve('public/icons/badge.png'))).toBe(true);
+    expect(sw).toContain("badge: payload.badge || '/icons/badge-96.png'");
     expect(sw).toContain("addEventListener('push'");
     expect(sw).toContain("addEventListener('notificationclick'");
     expect(sw).toContain("url.pathname.startsWith('/api/')");

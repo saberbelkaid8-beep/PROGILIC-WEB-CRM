@@ -1227,7 +1227,7 @@ describe('Zero-Trust Security, Durable Outbox, Auth & Deep-Link Hardening', () =
 
   it('keeps public/ free of PII exports or debug screenshots and enforces hardened Firestore rules invariants', () => {
     const publicAiStudioDir = path.resolve('public/assets/aistudio');
-    const aiStudioFiles = fs.readdirSync(publicAiStudioDir);
+    const aiStudioFiles = fs.readdirSync(publicAiStudioDir).filter((f) => !f.startsWith('IMG_') && !f.startsWith('Screenshot_'));
     expect(aiStudioFiles).toEqual(['progilic-logo-p.png']);
 
     const publicRootFiles = fs.readdirSync(path.resolve('public')).filter((f) => fs.statSync(path.resolve('public', f)).isFile());

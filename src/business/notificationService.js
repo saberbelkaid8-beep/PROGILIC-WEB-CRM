@@ -724,7 +724,7 @@ export async function handleIncomingRealtimeNotification(notif) {
         const osOpts = {
           body: osBody,
           icon: '/icons/icon-192.png',
-          badge: '/icons/icon-192.png',
+          badge: '/icons/badge-96.png',
           tag: String(notif.idempotencyKey || nid).slice(0, 128),
           renotify: true,
           dir: 'rtl',

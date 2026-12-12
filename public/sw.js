@@ -6,6 +6,8 @@ const PRECACHE_URLS = [
   '/manifest.webmanifest',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
+  '/icons/badge-96.png',
+  '/icons/badge.png',
   '/assets/aistudio/progilic-logo-p.png'
 ];
 
@@ -113,7 +115,7 @@ self.addEventListener('push', (event) => {
   const options = {
     body,
     icon: payload.icon || '/icons/icon-192.png',
-    badge: payload.badge || '/icons/icon-192.png',
+    badge: payload.badge || '/icons/badge-96.png',
     tag,
     renotify: payload.renotify !== false,
     requireInteraction: Boolean(payload.requireInteraction),
