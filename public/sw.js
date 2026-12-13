@@ -1,20 +1,61 @@
 /* PROGILIC CRM v3 — Service Worker for Offline App Shell & Permission-Scoped Web Push */
-const SW_VERSION = 'progilic-crm-sw-v3';
+const SW_VERSION = 'progilic-crm-sw-v4';
 const APP_SHELL_CACHE = `${SW_VERSION}-shell`;
 const ROTATION_MARKER_KEY = '/__progilic_pending_push_rotation';
+const DEFAULT_NOTIFICATION_ICON = '/icons/icon-192.png';
+const DEFAULT_NOTIFICATION_BADGE = '/icons/badge-96.png';
 const PRECACHE_URLS = [
   '/manifest.webmanifest',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/icons/badge-96.png',
+  '/icons/badge-72.png',
   '/icons/badge.png',
+  '/icons/apple-touch-icon.png',
   '/assets/aistudio/progilic-logo-p.png'
 ];
+
+function resolveNotificationIcon(rawIcon) {
+  const val = typeof rawIcon === 'string' ? rawIcon.trim() : '';
+  if (!val) return DEFAULT_NOTIFICATION_ICON;
+  if (val.includes('maskable') || val.includes('apple-touch-icon')) {
+    return DEFAULT_NOTIFICATION_ICON;
+  }
+  return val;
+}
+
+function resolveNotificationBadge(rawBadge) {
+  const val = typeof rawBadge === 'string' ? rawBadge.trim() : '';
+  if (
+    !val ||
+    val.includes('icon-192') ||
+    val.includes('icon-512') ||
+    val.includes('maskable') ||
+    val.includes('apple-touch-icon') ||
+    val.includes('badge-color')
+  ) {
+    return DEFAULT_NOTIFICATION_BADGE;
+  }
+  return val;
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(APP_SHELL_CACHE)
-      .then((cache) => cache.addAll(PRECACHE_URLS).catch(() => {}))
+      .then(async (cache) => {
+        await Promise.all(
+          PRECACHE_URLS.map(async (url) => {
+            try {
+              const req = typeof Request !== 'undefined' ? new Request(url, { cache: 'reload' }) : url;
+              await cache.add(req);
+            } catch (_) {
+              try {
+                await cache.add(url);
+              } catch (__) {}
+            }
+          })
+        );
+      })
       .then(() => self.skipWaiting())
   );
 });
@@ -114,8 +155,8 @@ self.addEventListener('push', (event) => {
 
   const options = {
     body,
-    icon: payload.icon || '/icons/icon-192.png',
-    badge: payload.badge || '/icons/badge-96.png',
+    icon: resolveNotificationIcon(payload.icon),
+    badge: resolveNotificationBadge(payload.badge),
     tag,
     renotify: payload.renotify !== false,
     requireInteraction: Boolean(payload.requireInteraction),

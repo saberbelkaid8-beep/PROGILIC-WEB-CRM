@@ -237,7 +237,7 @@ export function renderAiAssistantWidget() {
     </style>
 
     <!-- FLOATING LAUNCHER FAB BUTTON -->
-    <button type="button" class="ai-fab-btn" onclick="toggleAiAssistantWidget()" title="المساعد الذكي (Alt + A)" aria-label="${t('مساعد CRM الذكي')}">
+    <button type="button" class="ai-fab-btn" onclick="toggleAiAssistantWidget()" title="${t('المساعد الذكي (Alt + A)')}" aria-label="${t('مساعد CRM الذكي')}">
       ${aIc('spark', 22, 2)}
     </button>
 

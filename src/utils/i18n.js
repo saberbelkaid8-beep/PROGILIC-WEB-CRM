@@ -1,5 +1,6 @@
 import { S } from '../state/store.js';
 import locationsData from '../data/algeria-locations.json';
+import { CRM_EXTRA_TRANSLATIONS } from './i18n-dictionaries.js';
 
 export const SUPPORTED_LANGUAGES = ['ar', 'fr', 'en'];
 
@@ -2252,6 +2253,8 @@ Object.assign(extraTranslations, {
   "تغيير": ["Changer", "Change"]
 });
 
+Object.assign(extraTranslations, CRM_EXTRA_TRANSLATIONS);
+
 const locationTranslations = {};
 if (Array.isArray(locationsData)) {
   for (const w of locationsData) {
@@ -2352,24 +2355,75 @@ function translateExactUiText(text, lang) {
   return sourceArabicKey;
 }
 
+function translateStructuredString(str, lang, depth = 0) {
+  if (!str || lang === 'ar' || depth > 2) return str;
+  const dictionary = getDictionary(lang);
+
+  // Prefix matching like "تاريخ التقرير: 12" or "آخر تحديث: ..."
+  const dynamicPrefix = Object.keys(dictionary)
+    .filter(key => (key.endsWith(': ') || key.endsWith(':')) && str.startsWith(key))
+    .sort((a, b) => b.length - a.length)[0];
+  if (dynamicPrefix) {
+    const rest = str.slice(dynamicPrefix.length);
+    const trimmedRest = rest.trim();
+    const translatedRest = trimmedRest && /[\u0600-\u06FF]/.test(trimmedRest)
+      ? t(trimmedRest)
+      : trimmedRest;
+    const spacer = dictionary[dynamicPrefix].endsWith(' ') || !translatedRest ? '' : ' ';
+    return dictionary[dynamicPrefix] + spacer + translatedRest;
+  }
+
+  // Composite labels delimited by " · " or " — " or " | "
+  for (const sep of [' · ', ' — ', ' | ']) {
+    if (str.includes(sep)) {
+      const parts = str.split(sep);
+      if (parts.length >= 2 && parts.length <= 5) {
+        const translatedParts = parts.map(part => {
+          const p = part.trim();
+          if (!p || !/[\u0600-\u06FF]/.test(p)) return p;
+          const exact = translateExactUiText(p, lang);
+          if (exact !== p) return exact;
+          const dyn = translateDynamicText(p, lang);
+          if (dyn) return dyn;
+          const cached = autoTransCache[lang]?.get(p);
+          if (cached) return cached;
+          return p;
+        });
+        const joined = translatedParts.join(sep);
+        if (joined !== str) return joined;
+      }
+    }
+  }
+
+  return str;
+}
+
 export function t(str) {
   if (!str) return '';
   const lang = S.lang || 'ar';
   const exactTranslation = translateExactUiText(str, lang);
   if (exactTranslation !== str) return exactTranslation;
   if (lang === 'ar') return str;
+
   const dictionary = getDictionary(lang);
   if (dictionary[str]) return dictionary[str];
+
   const dynamicTranslation = translateDynamicText(str, lang);
   if (dynamicTranslation) return dynamicTranslation;
-  const dynamicPrefix = Object.keys(dictionary)
-    .filter(key => (key.endsWith(': ') || key.endsWith(':')) && str.startsWith(key))
-    .sort((a, b) => b.length - a.length)[0];
-  return dynamicPrefix ? dictionary[dynamicPrefix] + str.slice(dynamicPrefix.length) : str;
+
+  if (autoTransCache[lang]?.has(str)) {
+    return autoTransCache[lang].get(str);
+  }
+
+  const structured = translateStructuredString(str, lang, 0);
+  if (structured !== str) return structured;
+
+  return str;
 }
 
 function translateDynamicText(str, lang) {
   if (lang === 'ar') return str;
+
   const importMatch = str.match(/^تم استيراد (\d+) عميل بنجاح من ملف (.+)!$/);
   if (importMatch) {
     return lang === 'fr'
@@ -2394,7 +2448,7 @@ function translateDynamicText(str, lang) {
       ? `${userCountMatch[1]} utilisateur(s) enregistré(s)`
       : `${userCountMatch[1]} registered user(s)`;
   }
-  const contactGapMatch = str.match(/^غياب تواصل لـ (\d+) يوم — يستدعي المتابعة العاجلة\.$/);
+  const contactGapMatch = str.match(/^غياب تواصل لـ (\d+) يوم — يستدعي المتابعة العاجلة\.?$/);
   if (contactGapMatch) {
     return lang === 'fr'
       ? `Absence de contact pendant ${contactGapMatch[1]} jours — un suivi urgent est nécessaire.`
@@ -2413,7 +2467,7 @@ function translateDynamicText(str, lang) {
       : `${resultsMatch[1]} matching client(s)`;
   }
   const pageSizeMatch = str.match(/^(\d+) \/ صفحة$/);
-  if (pageSizeMatch) return lang === 'fr' ? `${pageSizeMatch[1]} / page` : `${pageSizeMatch[1]} / page`;
+  if (pageSizeMatch) return `${pageSizeMatch[1]} / page`;
   const licensedSoftwareMatch = str.match(/^(\d+) برنامج مرخص$/);
   if (licensedSoftwareMatch) {
     return lang === 'fr'
@@ -2459,11 +2513,7 @@ function translateDynamicText(str, lang) {
   const clientsMatch = str.match(/^العملاء \((\d+)\)$/);
   if (clientsMatch) return lang === 'fr' ? `Clients (${clientsMatch[1]})` : `Clients (${clientsMatch[1]})`;
   const clientCountMatch = str.match(/^(\d+) عميل$/);
-  if (clientCountMatch) {
-    return lang === 'fr'
-      ? `${clientCountMatch[1]} client(s)`
-      : `${clientCountMatch[1]} client(s)`;
-  }
+  if (clientCountMatch) return `${clientCountMatch[1]} client(s)`;
   const licenseCountMatch = str.match(/^(\d+) ترخيص$/);
   if (licenseCountMatch) {
     return lang === 'fr'
@@ -2500,6 +2550,248 @@ function translateDynamicText(str, lang) {
       ? `${devicesUnitMatch[1]} appareil(s)`
       : `${devicesUnitMatch[1]} device(s)`;
   }
+
+  // Relative timestamps & durations
+  const relMinMatch = str.match(/^(?:منذ|قبل) (\d+) د(?:قيقة)?$/);
+  if (relMinMatch) {
+    return lang === 'fr' ? `Il y a ${relMinMatch[1]} min` : `${relMinMatch[1]}m ago`;
+  }
+  const relHourMatch = str.match(/^(?:منذ|قبل) (\d+) (?:س|ساعة)$/);
+  if (relHourMatch) {
+    return lang === 'fr' ? `Il y a ${relHourMatch[1]} h` : `${relHourMatch[1]}h ago`;
+  }
+  const relDayMatch = str.match(/^(?:منذ|قبل) (\d+) يوم$/);
+  if (relDayMatch) {
+    return lang === 'fr' ? `Il y a ${relDayMatch[1]} j` : `${relDayMatch[1]}d ago`;
+  }
+  const parenDaysMatch = str.match(/^\(منذ (\d+) يوم\)$/);
+  if (parenDaysMatch) {
+    return lang === 'fr' ? `(il y a ${parenDaysMatch[1]} j)` : `(${parenDaysMatch[1]}d ago)`;
+  }
+
+  // Notifications & Push center dynamic labels
+  const unreadBellMatch = str.match(/^(\d+) إشعار غير مقروء — فتح مركز الإشعارات$/);
+  if (unreadBellMatch) {
+    return lang === 'fr'
+      ? `${unreadBellMatch[1]} notification(s) non lue(s) — Ouvrir le centre de notifications`
+      : `${unreadBellMatch[1]} unread notification(s) — Open Notification Center`;
+  }
+  const activeAlertsBellMatch = str.match(/^(\d+) تنبيه نشط — فتح مركز الإشعارات$/);
+  if (activeAlertsBellMatch) {
+    return lang === 'fr'
+      ? `${activeAlertsBellMatch[1]} alerte(s) active(s) — Ouvrir le centre de notifications`
+      : `${activeAlertsBellMatch[1]} active alert(s) — Open Notification Center`;
+  }
+  const allChipMatch = str.match(/^الكل \((\d+)\)$/);
+  if (allChipMatch) return lang === 'fr' ? `Tout (${allChipMatch[1]})` : `All (${allChipMatch[1]})`;
+  const unreadChipMatch = str.match(/^غير مقروء \((\d+)\)$/);
+  if (unreadChipMatch) return lang === 'fr' ? `Non lus (${unreadChipMatch[1]})` : `Unread (${unreadChipMatch[1]})`;
+  const devicesLinkedMatch = str.match(/^💻 الأجهزة المرتبطة بحسابك \((\d+)\)$/);
+  if (devicesLinkedMatch) {
+    return lang === 'fr'
+      ? `💻 Appareils liés à votre compte (${devicesLinkedMatch[1]})`
+      : `💻 Devices Linked to Your Account (${devicesLinkedMatch[1]})`;
+  }
+  const boundPermMatch = str.match(/^مربوط بصلاحيات: (.+) · (\d+) غير مقروء$/);
+  if (boundPermMatch) {
+    return lang === 'fr'
+      ? `Lié aux accès : ${boundPermMatch[1]} · ${boundPermMatch[2]} non lu(s)`
+      : `Scoped to permissions: ${boundPermMatch[1]} · ${boundPermMatch[2]} unread`;
+  }
+  const pushOnDeviceMatch = str.match(/^الإشعارات الفورية مفعلة على هذا الجهاز \((.+)\)$/);
+  if (pushOnDeviceMatch) {
+    return lang === 'fr'
+      ? `Notifications push activées sur cet appareil (${pushOnDeviceMatch[1]})`
+      : `Push notifications enabled on this device (${pushOnDeviceMatch[1]})`;
+  }
+  const pushNeedsSyncMatch = str.match(/^الجهاز بحاجة لمزامنة الإشعارات الفورية \((.+)\)$/);
+  if (pushNeedsSyncMatch) {
+    return lang === 'fr'
+      ? `L'appareil nécessite une synchronisation push (${pushNeedsSyncMatch[1]})`
+      : `Device needs push synchronization (${pushNeedsSyncMatch[1]})`;
+  }
+  const deviceStatusHeaderMatch = str.match(/^📲 حالة هذا الجهاز \((.+)\)$/);
+  if (deviceStatusHeaderMatch) {
+    return lang === 'fr'
+      ? `📲 État de cet appareil (${deviceStatusHeaderMatch[1]})`
+      : `📲 Device Status (${deviceStatusHeaderMatch[1]})`;
+  }
+  const permsCountMatch = str.match(/^(\d+) صلاحية$/);
+  if (permsCountMatch) {
+    return lang === 'fr' ? `${permsCountMatch[1]} permission(s)` : `${permsCountMatch[1]} permission(s)`;
+  }
+  const grantAllCountMatch = str.match(/^منح الكل \((\d+)\)$/);
+  if (grantAllCountMatch) {
+    return lang === 'fr' ? `Tout accorder (${grantAllCountMatch[1]})` : `Grant All (${grantAllCountMatch[1]})`;
+  }
+  const noPermSearchMatch = str.match(/^لا توجد صلاحيات مطابقة لعبارة البحث "(.+)"$/);
+  if (noPermSearchMatch) {
+    return lang === 'fr'
+      ? `Aucune permission ne correspond à « ${noPermSearchMatch[1]} »`
+      : `No permissions match "${noPermSearchMatch[1]}"`;
+  }
+  const clientIdFallbackMatch = str.match(/^عميل #(\d+)$/);
+  if (clientIdFallbackMatch) {
+    return lang === 'fr' ? `Client #${clientIdFallbackMatch[1]}` : `Client #${clientIdFallbackMatch[1]}`;
+  }
+
+  // Alerts, Customer Health, Intelligence & Reports dynamic patterns
+  const noContactClientMatch = str.match(/^لم يتم التواصل مع (.+) منذ (\d+) يوم$/);
+  if (noContactClientMatch) {
+    return lang === 'fr'
+      ? `Aucun contact avec ${noContactClientMatch[1]} depuis ${noContactClientMatch[2]} j`
+      : `No contact with ${noContactClientMatch[1]} for ${noContactClientMatch[2]} days`;
+  }
+  const slaBreachMatch = str.match(/^تجاوز SLA \(([\d.]+)سا \/ ([\d.]+)سا\): (.+)$/);
+  if (slaBreachMatch) {
+    return lang === 'fr'
+      ? `Dépassement SLA (${slaBreachMatch[1]}h / ${slaBreachMatch[2]}h) : ${slaBreachMatch[3]}`
+      : `SLA Breached (${slaBreachMatch[1]}h / ${slaBreachMatch[2]}h): ${slaBreachMatch[3]}`;
+  }
+  const urgentIssuePrefixMatch = str.match(/^مشكلة عاجلة: (.+)$/);
+  if (urgentIssuePrefixMatch) {
+    return lang === 'fr'
+      ? `Incident urgent : ${urgentIssuePrefixMatch[1]}`
+      : `Urgent Issue: ${urgentIssuePrefixMatch[1]}`;
+  }
+  const lastUsageMatch = str.match(/^آخر استخدام للبرنامج منذ (\d+) يوم \((.+)\)$/);
+  if (lastUsageMatch) {
+    return lang === 'fr'
+      ? `Dernière utilisation du logiciel il y a ${lastUsageMatch[1]} j (${lastUsageMatch[2]})`
+      : `Last software usage ${lastUsageMatch[1]} days ago (${lastUsageMatch[2]})`;
+  }
+  const contractExpClientMatch = str.match(/^عقد الدعم التقني منتهي: (.+)$/);
+  if (contractExpClientMatch) {
+    return lang === 'fr'
+      ? `Contrat de support expiré : ${contractExpClientMatch[1]}`
+      : `Support contract expired: ${contractExpClientMatch[1]}`;
+  }
+  const renewalClientMatch = str.match(/^موعد تجديد العقد\/الخدمة خلال (\d+) يوم: (.+)$/);
+  if (renewalClientMatch) {
+    return lang === 'fr'
+      ? `Renouvellement prévu dans ${renewalClientMatch[1]} j : ${renewalClientMatch[2]}`
+      : `Contract renewal due in ${renewalClientMatch[1]} day(s): ${renewalClientMatch[2]}`;
+  }
+  const lowCsatClientMatch = str.match(/^انخفاض تقييم رضا (.+) \(([\d.]+)\/5\)$/);
+  if (lowCsatClientMatch) {
+    return lang === 'fr'
+      ? `Baisse de satisfaction pour ${lowCsatClientMatch[1]} (${lowCsatClientMatch[2]}/5)`
+      : `Low satisfaction rating for ${lowCsatClientMatch[1]} (${lowCsatClientMatch[2]}/5)`;
+  }
+  const slaOpenRiskMatch = str.match(/^(\d+) تذكرة مفتوحة تجاوزت مدة SLA$/);
+  if (slaOpenRiskMatch) {
+    return lang === 'fr'
+      ? `${slaOpenRiskMatch[1]} ticket(s) ouvert(s) hors délai SLA`
+      : `${slaOpenRiskMatch[1]} open ticket(s) breached SLA`;
+  }
+  const urgentOpenRiskMatch = str.match(/^(\d+) مشكلة عاجلة قيد المعالجة$/);
+  if (urgentOpenRiskMatch) {
+    return lang === 'fr'
+      ? `${urgentOpenRiskMatch[1]} incident(s) urgent(s) en traitement`
+      : `${urgentOpenRiskMatch[1]} urgent issue(s) in progress`;
+  }
+  const repeatRiskMatch = str.match(/^(\d+) مشكلات متكررة تؤثر على الاستقرار$/);
+  if (repeatRiskMatch) {
+    return lang === 'fr'
+      ? `${repeatRiskMatch[1]} incident(s) récurrent(s) affectant la stabilité`
+      : `${repeatRiskMatch[1]} repeated issue(s) affecting stability`;
+  }
+  const lowCsatRiskMatch = str.match(/^تقييم رضا منخفض \(([\d.]+) \/ 5\)$/);
+  if (lowCsatRiskMatch) {
+    return lang === 'fr'
+      ? `Note de satisfaction faible (${lowCsatRiskMatch[1]} / 5)`
+      : `Low satisfaction score (${lowCsatRiskMatch[1]} / 5)`;
+  }
+  const noContactRiskMatch = str.match(/^لا يوجد تواصل منذ (\d+) يوم$/);
+  if (noContactRiskMatch) {
+    return lang === 'fr'
+      ? `Aucun contact depuis ${noContactRiskMatch[1]} j`
+      : `No contact for ${noContactRiskMatch[1]} days`;
+  }
+  const lowUsageRiskMatch = str.match(/^تراجع أو انقطاع في استعمال البرنامج منذ (\d+) يوم$/);
+  if (lowUsageRiskMatch) {
+    return lang === 'fr'
+      ? `Baisse ou arrêt d'utilisation depuis ${lowUsageRiskMatch[1]} j`
+      : `Decline or pause in usage for ${lowUsageRiskMatch[1]} days`;
+  }
+  const renewalSoonMatch = str.match(/^موعد التجديد قريب \((\d+) يوم\)$/);
+  if (renewalSoonMatch) {
+    return lang === 'fr'
+      ? `Renouvellement imminent (${renewalSoonMatch[1]} j)`
+      : `Renewal due soon (${renewalSoonMatch[1]} days)`;
+  }
+  const progDevMatch = str.match(/^(\d+) برامج · (\d+) جهاز$/);
+  if (progDevMatch) {
+    return lang === 'fr'
+      ? `${progDevMatch[1]} logiciel(s) · ${progDevMatch[2]} appareil(s)`
+      : `${progDevMatch[1]} program(s) · ${progDevMatch[2]} device(s)`;
+  }
+  const crossCaseMatch = str.match(/^(\d+) حالة \/ (\d+) عملاء$/);
+  if (crossCaseMatch) {
+    return lang === 'fr'
+      ? `${crossCaseMatch[1]} cas / ${crossCaseMatch[2]} clients`
+      : `${crossCaseMatch[1]} case(s) / ${crossCaseMatch[2]} clients`;
+  }
+  const autoConfLowMatch = str.match(/^⚠ درجة الثقة في التشخيص منخفضة جداً \((\d+)%\) — يستوجب إعادة الفحص$/);
+  if (autoConfLowMatch) {
+    return lang === 'fr'
+      ? `⚠ Indice de confiance très faible (${autoConfLowMatch[1]} %) — réexamen nécessaire`
+      : `⚠ Very low diagnostic confidence (${autoConfLowMatch[1]}%) — re-check needed`;
+  }
+  const usesProgsMatch = str.match(/^يستخدم (\d+) برامج — ارتباط قوي بالمنصة$/);
+  if (usesProgsMatch) {
+    return lang === 'fr'
+      ? `Utilise ${usesProgsMatch[1]} logiciels — fort engagement sur la plateforme`
+      : `Uses ${usesProgsMatch[1]} programs — strong platform adoption`;
+  }
+  const urgUnresolvedMatch = str.match(/^يعاني من (\d+) مشكلة عاجلة لم تُحل بعد$/);
+  if (urgUnresolvedMatch) {
+    return lang === 'fr'
+      ? `Rencontre ${urgUnresolvedMatch[1]} incident(s) urgent(s) non résolu(s)`
+      : `Has ${urgUnresolvedMatch[1]} unresolved urgent issue(s)`;
+  }
+  const openProcMatch = str.match(/^لديه (\d+) مشكلة مفتوحة قيد المعالجة$/);
+  if (openProcMatch) {
+    return lang === 'fr'
+      ? `A ${openProcMatch[1]} incident(s) ouvert(s) en cours`
+      : `Has ${openProcMatch[1]} open issue(s) in progress`;
+  }
+  const structRepeatMatch = str.match(/^(\d+) مشاكل تتكرر باستمرار تشير إلى خلل بنيوي$/);
+  if (structRepeatMatch) {
+    return lang === 'fr'
+      ? `${structRepeatMatch[1]} incidents récurrents indiquant un défaut structurel`
+      : `${structRepeatMatch[1]} recurring issues indicating a structural defect`;
+  }
+  const hiReqsEngagedMatch = str.match(/^طلب (\d+) ميزات ذات تأثير عالٍ — عميل مشارك ومهتم بالتطوير$/);
+  if (hiReqsEngagedMatch) {
+    return lang === 'fr'
+      ? `A demandé ${hiReqsEngagedMatch[1]} fonctionnalités à fort impact — client très engagé`
+      : `Requested ${hiReqsEngagedMatch[1]} high-impact features — engaged client`;
+  }
+  const pendReqsExpectMatch = str.match(/^لديه (\d+) طلب قيد الانتظار — يتوقع ردوداً$/);
+  if (pendReqsExpectMatch) {
+    return lang === 'fr'
+      ? `A ${pendReqsExpectMatch[1]} demande(s) en attente de réponse`
+      : `Has ${pendReqsExpectMatch[1]} pending request(s) awaiting feedback`;
+  }
+  const hiReqOppMatch = str.match(/^(\d+) طلب ذو تأثير عالٍ — فرصة لتوسيع التراخيص$/);
+  if (hiReqOppMatch) {
+    return lang === 'fr'
+      ? `${hiReqOppMatch[1]} demande(s) à fort impact — opportunité d'extension des licences`
+      : `${hiReqOppMatch[1]} high-impact request(s) — license expansion opportunity`;
+  }
+  const featOppConvMatch = str.match(/^(\d+) مشكلة قابلة للتحويل لميزة — قيمة منتج مضافة$/);
+  if (featOppConvMatch) {
+    return lang === 'fr'
+      ? `${featOppConvMatch[1]} incident(s) convertible(s) en fonctionnalité produit`
+      : `${featOppConvMatch[1]} issue(s) convertible to product feature`;
+  }
+  const impactLevelInline = str.match(/^تأثير (عالي|متوسط|منخفض)$/);
+  if (impactLevelInline) {
+    const translatedLevel = translateExactUiText(impactLevelInline[1], lang);
+    return lang === 'fr' ? `Impact ${translatedLevel}` : `${translatedLevel} Impact`;
+  }
+
   return '';
 }
 
@@ -2517,13 +2809,15 @@ const protectedAttrSelector = [
   '[data-user-content="true"]', '[data-no-translate="true"]', '[translate="no"]'
 ].join(',');
 
-// In-memory + persistent cache for dynamic machine translations
+// In-memory + persistent bounded cache for online translations
+const MAX_AUTO_TRANS_CACHE = 1500;
 const autoTransCache = {
   fr: new Map(),
   en: new Map()
 };
 
 function initAutoTransCache() {
+  if (typeof localStorage === 'undefined') return;
   for (const lang of ['fr', 'en']) {
     try {
       const raw = localStorage.getItem(`crm_auto_trans_${lang}`);
@@ -2538,10 +2832,22 @@ function initAutoTransCache() {
 }
 initAutoTransCache();
 
-let persistTimer = null;
+const persistTimers = { fr: null, en: null };
+function setCachedTranslation(lang, source, translated) {
+  if (!autoTransCache[lang] || !source || !translated) return;
+  const map = autoTransCache[lang];
+  if (map.size >= MAX_AUTO_TRANS_CACHE && !map.has(source)) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
+  }
+  map.set(source, translated);
+  persistAutoTransCache(lang);
+}
+
 function persistAutoTransCache(lang) {
-  if (persistTimer) clearTimeout(persistTimer);
-  persistTimer = setTimeout(() => {
+  if (typeof localStorage === 'undefined') return;
+  if (persistTimers[lang]) clearTimeout(persistTimers[lang]);
+  persistTimers[lang] = setTimeout(() => {
     try {
       const map = autoTransCache[lang];
       if (map) {
@@ -2549,20 +2855,114 @@ function persistAutoTransCache(lang) {
         localStorage.setItem(`crm_auto_trans_${lang}`, JSON.stringify(obj));
       }
     } catch (e) {}
-  }, 800);
+  }, 500);
 }
 
-// In-flight request deduplication map
+// Micro-batched online translation via /api/translate with Google GTX fallback
 const pendingRequests = new Map();
+const batchQueues = {
+  fr: new Map(), // text -> Array<{ resolve }>
+  en: new Map()
+};
+const batchTimers = { fr: null, en: null };
 
-export async function fetchMachineTranslation(text, targetLang) {
-  if (!text || typeof text !== 'string') return text;
+async function fallbackSingleGtx(text, targetLang) {
+  try {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(text)}`;
+    const response = await fetch(url);
+    if (!response.ok) return text;
+    const data = await response.json();
+    if (Array.isArray(data) && Array.isArray(data[0])) {
+      const full = data[0].map(seg => seg?.[0] || '').join('').trim();
+      return full || text;
+    }
+    return text;
+  } catch {
+    return text;
+  }
+}
+
+async function flushBatchQueue(targetLang) {
+  batchTimers[targetLang] = null;
+  const queue = batchQueues[targetLang];
+  if (!queue || queue.size === 0) return;
+
+  const entries = Array.from(queue.entries());
+  queue.clear();
+
+  // Chunk into batches of 40 strings for /api/translate
+  for (let i = 0; i < entries.length; i += 40) {
+    const chunk = entries.slice(i, i + 40);
+    const texts = chunk.map(([text]) => text);
+    let results = null;
+
+    try {
+      const canCallBackend = typeof fetch === 'function' && (
+        typeof window === 'undefined' ||
+        !window.location ||
+        window.location.protocol === 'http:' ||
+        window.location.protocol === 'https:' ||
+        texts.length > 0
+      );
+      if (canCallBackend) {
+        const res = await fetch('/api/translate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ texts, targetLang, sourceLang: 'auto' })
+        });
+        if (res && res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data?.translations) && data.translations.length === texts.length) {
+            results = data.translations;
+          }
+        }
+      }
+    } catch {
+      // Fallback below
+    }
+
+    if (!results) {
+      // Concurrency-limited fallback (4 at a time) to direct GTX when backend route is unavailable
+      results = new Array(texts.length);
+      let cursor = 0;
+      const workerCount = Math.min(4, texts.length);
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (cursor < texts.length) {
+          const idx = cursor++;
+          results[idx] = await fallbackSingleGtx(texts[idx], targetLang);
+        }
+      });
+      await Promise.allSettled(workers);
+    }
+
+    let updatedLiveCache = false;
+    chunk.forEach(([origText, waiters], idx) => {
+      const translated = String(results[idx] || '').trim() || origText;
+      if (translated && translated !== origText && !/[\u0600-\u06FF]/.test(translated)) {
+        setCachedTranslation(targetLang, origText, translated);
+        updatedLiveCache = true;
+      } else if (translated && translated !== origText) {
+        setCachedTranslation(targetLang, origText, translated);
+        updatedLiveCache = true;
+      }
+      pendingRequests.delete(`${targetLang}:${origText}`);
+      for (const resolve of waiters) resolve(translated);
+    });
+
+    if (updatedLiveCache && S.lang === targetLang && typeof document !== 'undefined' && document.body) {
+      localizeRenderedDom(document.body, { queueOnline: false });
+    }
+  }
+}
+
+export function fetchMachineTranslation(text, targetLang) {
+  if (!text || typeof text !== 'string') return Promise.resolve(text);
   const trimmed = text.trim();
-  if (!trimmed || !/[\u0600-\u06FF]/.test(trimmed)) return text;
-  if (targetLang === 'ar') return text;
+  if (!trimmed || !/[\u0600-\u06FF]/.test(trimmed)) return Promise.resolve(text);
+  if (targetLang === 'ar' || !autoTransCache[targetLang]) return Promise.resolve(text);
 
-  if (autoTransCache[targetLang]?.has(trimmed)) {
-    return autoTransCache[targetLang].get(trimmed);
+  if (autoTransCache[targetLang].has(trimmed)) {
+    return Promise.resolve(autoTransCache[targetLang].get(trimmed));
   }
 
   const cacheKey = `${targetLang}:${trimmed}`;
@@ -2570,27 +2970,17 @@ export async function fetchMachineTranslation(text, targetLang) {
     return pendingRequests.get(cacheKey);
   }
 
-  const promise = (async () => {
-    try {
-      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${targetLang}&dt=t&q=${encodeURIComponent(trimmed)}`;
-      const response = await fetch(url);
-      if (!response.ok) return trimmed;
-      const data = await response.json();
-      if (Array.isArray(data) && Array.isArray(data[0])) {
-        const fullTranslation = data[0].map(segment => segment[0]).join('');
-        if (fullTranslation && fullTranslation.trim()) {
-          autoTransCache[targetLang].set(trimmed, fullTranslation);
-          persistAutoTransCache(targetLang);
-          return fullTranslation;
-        }
-      }
-      return trimmed;
-    } catch (err) {
-      return trimmed;
-    } finally {
-      pendingRequests.delete(cacheKey);
+  const promise = new Promise((resolve) => {
+    const queue = batchQueues[targetLang];
+    if (!queue.has(trimmed)) queue.set(trimmed, []);
+    queue.get(trimmed).push(resolve);
+
+    if (!batchTimers[targetLang]) {
+      batchTimers[targetLang] = setTimeout(() => {
+        flushBatchQueue(targetLang);
+      }, 20);
     }
-  })();
+  });
 
   pendingRequests.set(cacheKey, promise);
   return promise;
@@ -2639,197 +3029,219 @@ function translateRenderedText(text, dictionary, lang) {
   const dynamicTranslation = translateDynamicText(text, lang);
   if (dynamicTranslation) return dynamicTranslation;
 
-  // Check auto-translation cache for dynamic/user texts
   if (lang !== 'ar' && autoTransCache[lang]?.has(text)) {
     return autoTransCache[lang].get(text);
   }
 
-  return replaceKnownSourcePhrases(
+  const structured = translateStructuredString(text, lang, 0);
+  if (structured !== text) return structured;
+
+  const phraseReplaced = replaceKnownSourcePhrases(
     replaceKnownPhrases(text, dictionary, lang),
     lang
   );
+  // Avoid mangling an Arabic sentence into broken half-Arabic / half-Latin when online translation can translate the full sentence cleanly
+  if (lang !== 'ar' && /[\u0600-\u06FF]/.test(text) && /[\u0600-\u06FF]/.test(phraseReplaced)) {
+    // Allow structured prefix+suffix (already handled above), otherwise keep original clean Arabic for online batch translation
+    return text;
+  }
+  return phraseReplaced;
 }
 
-export function localizeRenderedDom(root) {
+let isLocalizingDom = false;
+
+export function localizeRenderedDom(root, options = {}) {
   if (!root || !root.ownerDocument) return;
+  const queueOnline = options.queueOnline !== false;
   const lang = S.lang || 'ar';
   const direction = lang === 'ar' ? 'rtl' : 'ltr';
   const doc = root.ownerDocument;
-  doc.documentElement.lang = lang;
-  doc.documentElement.dir = direction;
-  if (doc.body) doc.body.dir = direction;
-  root.dir = direction;
 
-  if (lang === 'ar') {
-    for (const element of root.querySelectorAll('[data-i18n-direction]')) {
-      element.style.direction = element.dataset.i18nDirection;
-      delete element.dataset.i18nDirection;
-    }
-    for (const element of root.querySelectorAll('[data-i18n-align]')) {
-      element.style.textAlign = element.dataset.i18nAlign;
-      delete element.dataset.i18nAlign;
-    }
-  }
-
-  const dictionary = getDictionary(lang);
-  const walker = doc.createTreeWalker(root, doc.defaultView.NodeFilter.SHOW_TEXT);
-  const textNodes = [];
-  while (walker.nextNode()) textNodes.push(walker.currentNode);
-
-  for (const node of textNodes) {
-    const element = node.parentElement;
-    if (!element) continue;
-    if (element.closest('style, script, code, pre')) continue;
-    if (element.closest(protectedContentSelector)) continue;
+  isLocalizingDom = true;
+  try {
+    doc.documentElement.lang = lang;
+    doc.documentElement.dir = direction;
+    if (doc.body) doc.body.dir = direction;
+    root.dir = direction;
 
     if (lang === 'ar') {
-      // Lossless restoration + reverse EN/FR->AR UI translation + Arabic digit localization
-      const base = node.__crm_orig !== undefined ? node.__crm_orig : node.nodeValue;
-      let arText = base;
-      const trimmedBase = base.trim();
-      if (trimmedBase && !/[\u0600-\u06FF]/.test(trimmedBase)) {
-        const translated = translateRenderedText(trimmedBase, dictionary, 'ar');
-        if (translated && translated !== trimmedBase) {
-          const start = base.indexOf(trimmedBase);
-          arText = base.slice(0, start) + translated + base.slice(start + trimmedBase.length);
-        }
+      for (const element of root.querySelectorAll('[data-i18n-direction]')) {
+        element.style.direction = element.dataset.i18nDirection;
+        delete element.dataset.i18nDirection;
       }
-      const arTrimmed = arText.trim();
-      if (
-        arTrimmed &&
-        !/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(arTrimmed) &&
-        !/^https?:\/\//i.test(arTrimmed)
-      ) {
-        if (node.__crm_orig === undefined) {
-          node.__crm_orig = base;
-        }
-        arText = arText.replace(/(?<![a-zA-Z0-9_.-])([0-9]+)(?![a-zA-Z0-9_.-])/g, m => localizeDigits(m, 'ar'));
+      for (const element of root.querySelectorAll('[data-i18n-align]')) {
+        element.style.textAlign = element.dataset.i18nAlign;
+        delete element.dataset.i18nAlign;
       }
-      node.nodeValue = arText;
-      continue;
     }
 
-    // Save pristine original value for lossless round-trip reversion
-    if (node.__crm_orig === undefined) {
-      node.__crm_orig = node.nodeValue;
-    }
+    const dictionary = getDictionary(lang);
+    const walker = doc.createTreeWalker(root, doc.defaultView.NodeFilter.SHOW_TEXT);
+    const textNodes = [];
+    while (walker.nextNode()) textNodes.push(walker.currentNode);
 
-    const original = node.__crm_orig;
-    const trimmed = original.trim();
-    if (!trimmed) continue;
+    const pendingTexts = new Set();
 
-    // Skip pure numbers, dates, times, emails, phone numbers, and urls
-    if (/^[0-9\s.,/:\-+%#$€£¥]+$/.test(trimmed)) continue;
-    if (/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(trimmed)) continue;
-    if (/^https?:\/\//i.test(trimmed)) continue;
+    for (const node of textNodes) {
+      const element = node.parentElement;
+      if (!element) continue;
+      if (element.closest('style, script, code, pre')) continue;
+      if (element.closest(protectedContentSelector)) continue;
 
-    const translated = translateRenderedText(trimmed, dictionary, lang);
-    const localized = localizeDigits(translated, lang);
-
-    if (localized !== trimmed) {
-      const start = original.indexOf(trimmed);
-      node.nodeValue = original.slice(0, start) + localized + original.slice(start + trimmed.length);
-    } else if (/[\u0600-\u06FF]/.test(trimmed)) {
-      // Dynamic machine translation for any custom text, activities, notes, or entries
-      fetchMachineTranslation(trimmed, lang).then(autoTranslated => {
-        if (autoTranslated && autoTranslated !== trimmed && S.lang === lang && node.parentElement) {
-          const loc = localizeDigits(autoTranslated, lang);
-          const start = original.indexOf(trimmed);
-          node.nodeValue = original.slice(0, start) + loc + original.slice(start + trimmed.length);
-        }
-      });
-    }
-  }
-
-  // Localize Attributes: placeholder, title, aria-label
-  for (const element of root.querySelectorAll('[title], [placeholder], [aria-label]')) {
-    if (element.matches('input:focus, textarea:focus')) continue;
-    if (element.closest(protectedAttrSelector)) continue;
-
-    for (const attribute of ['title', 'placeholder', 'aria-label']) {
-      const attrKey = `data-crm-orig-${attribute}`;
       if (lang === 'ar') {
-        const savedOrig = element.getAttribute(attrKey);
-        if (savedOrig !== null) {
-          element.setAttribute(attribute, savedOrig);
-          element.removeAttribute(attrKey);
+        const base = node.__crm_orig !== undefined ? node.__crm_orig : node.nodeValue;
+        let arText = base;
+        const trimmedBase = base.trim();
+        if (trimmedBase && !/[\u0600-\u06FF]/.test(trimmedBase)) {
+          const translated = translateRenderedText(trimmedBase, dictionary, 'ar');
+          if (translated && translated !== trimmedBase) {
+            const start = base.indexOf(trimmedBase);
+            arText = base.slice(0, start) + translated + base.slice(start + trimmedBase.length);
+          }
+        }
+        const arTrimmed = arText.trim();
+        if (
+          arTrimmed &&
+          !/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(arTrimmed) &&
+          !/^https?:\/\//i.test(arTrimmed)
+        ) {
+          if (node.__crm_orig === undefined) {
+            node.__crm_orig = base;
+          }
+          arText = arText.replace(/(?<![a-zA-Z0-9_.-])([0-9]+)(?![a-zA-Z0-9_.-])/g, m => localizeDigits(m, 'ar'));
+        }
+        node.nodeValue = arText;
+        continue;
+      }
+
+      if (node.__crm_orig === undefined) {
+        node.__crm_orig = node.nodeValue;
+      }
+
+      const original = node.__crm_orig;
+      const trimmed = original.trim();
+      if (!trimmed) continue;
+
+      if (/^[0-9\s.,/:\-+%#$€£¥]+$/.test(trimmed)) continue;
+      if (/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(trimmed)) continue;
+      if (/^https?:\/\//i.test(trimmed)) continue;
+
+      const translated = translateRenderedText(trimmed, dictionary, lang);
+      const localized = localizeDigits(translated, lang);
+
+      if (localized !== trimmed) {
+        const start = original.indexOf(trimmed);
+        node.nodeValue = original.slice(0, start) + localized + original.slice(start + trimmed.length);
+      }
+
+      // Always queue for full online batch translation whenever any Arabic text remains
+      if (queueOnline && /[\u0600-\u06FF]/.test(localized)) {
+        pendingTexts.add(trimmed);
+      }
+    }
+
+    // Localize Attributes: placeholder, title, aria-label
+    for (const element of root.querySelectorAll('[title], [placeholder], [aria-label]')) {
+      if (element.matches('input:focus, textarea:focus')) continue;
+      if (element.closest(protectedAttrSelector)) continue;
+
+      for (const attribute of ['title', 'placeholder', 'aria-label']) {
+        const attrKey = `data-crm-orig-${attribute}`;
+        if (lang === 'ar') {
+          const savedOrig = element.getAttribute(attrKey);
+          if (savedOrig !== null) {
+            element.setAttribute(attribute, savedOrig);
+            element.removeAttribute(attrKey);
+          }
+          continue;
+        }
+
+        const value = element.getAttribute(attribute);
+        if (!value) continue;
+        if (!element.hasAttribute(attrKey)) {
+          element.setAttribute(attrKey, value);
+        }
+
+        const origVal = element.getAttribute(attrKey).trim();
+        if (!origVal) continue;
+        const translated = localizeDigits(translateRenderedText(origVal, dictionary, lang), lang);
+        if (translated !== origVal) {
+          element.setAttribute(attribute, translated);
+        }
+        if (queueOnline && /[\u0600-\u06FF]/.test(translated)) {
+          pendingTexts.add(origVal);
+        }
+      }
+    }
+
+    // Localize <select> <option> text content
+    for (const opt of root.querySelectorAll('option')) {
+      if (lang === 'ar') {
+        if (opt.dataset.crmOrigText !== undefined) {
+          opt.textContent = opt.dataset.crmOrigText;
+          delete opt.dataset.crmOrigText;
         }
         continue;
       }
 
-      const value = element.getAttribute(attribute);
-      if (!value) continue;
-      if (!element.hasAttribute(attrKey)) {
-        element.setAttribute(attrKey, value);
+      if (!opt.dataset.crmOrigText) {
+        opt.dataset.crmOrigText = opt.textContent;
       }
 
-      const origVal = element.getAttribute(attrKey);
-      const translated = localizeDigits(translateRenderedText(origVal, dictionary, lang), lang);
-      if (translated !== origVal) {
-        element.setAttribute(attribute, translated);
-      } else if (/[\u0600-\u06FF]/.test(origVal)) {
-        fetchMachineTranslation(origVal, lang).then(autoTranslated => {
-          if (autoTranslated && autoTranslated !== origVal && S.lang === lang) {
-            element.setAttribute(attribute, localizeDigits(autoTranslated, lang));
-          }
-        });
+      const origText = opt.dataset.crmOrigText.trim();
+      if (!origText) continue;
+
+      const translated = localizeDigits(translateRenderedText(origText, dictionary, lang), lang);
+      if (translated !== origText) {
+        opt.textContent = translated;
+      }
+      if (queueOnline && /[\u0600-\u06FF]/.test(translated)) {
+        pendingTexts.add(origText);
       }
     }
-  }
 
-  // Localize <select> <option> text content
-  for (const opt of root.querySelectorAll('option')) {
     if (lang === 'ar') {
-      if (opt.dataset.crmOrigText !== undefined) {
-        opt.textContent = opt.dataset.crmOrigText;
-        delete opt.dataset.crmOrigText;
+      for (const element of root.querySelectorAll('[data-i18n-dir]')) {
+        element.setAttribute('dir', element.dataset.i18nDir);
+        delete element.dataset.i18nDir;
       }
-      continue;
+    } else {
+      for (const element of root.querySelectorAll('[dir="rtl"]')) {
+        element.dataset.i18nDir = 'rtl';
+        element.setAttribute('dir', 'ltr');
+      }
     }
 
-    if (!opt.dataset.crmOrigText) {
-      opt.dataset.crmOrigText = opt.textContent;
-    }
-
-    const origText = opt.dataset.crmOrigText.trim();
-    if (!origText) continue;
-
-    const translated = localizeDigits(translateRenderedText(origText, dictionary, lang), lang);
-    if (translated !== origText) {
-      opt.textContent = translated;
-    } else if (/[\u0600-\u06FF]/.test(origText)) {
-      fetchMachineTranslation(origText, lang).then(autoTranslated => {
-        if (autoTranslated && autoTranslated !== origText && S.lang === lang) {
-          opt.textContent = localizeDigits(autoTranslated, lang);
+    if (lang !== 'ar') {
+      for (const element of root.querySelectorAll('[style]')) {
+        if (element.style.direction === 'rtl') {
+          element.dataset.i18nDirection = 'rtl';
+          element.style.direction = 'ltr';
         }
-      });
-    }
-  }
-
-  if (lang === 'ar') {
-    for (const element of root.querySelectorAll('[data-i18n-dir]')) {
-      element.setAttribute('dir', element.dataset.i18nDir);
-      delete element.dataset.i18nDir;
-    }
-  } else {
-    for (const element of root.querySelectorAll('[dir="rtl"]')) {
-      element.dataset.i18nDir = 'rtl';
-      element.setAttribute('dir', 'ltr');
-    }
-  }
-
-  if (lang !== 'ar') {
-    for (const element of root.querySelectorAll('[style]')) {
-      if (element.style.direction === 'rtl') {
-        element.dataset.i18nDirection = 'rtl';
-        element.style.direction = 'ltr';
-      }
-      if (element.style.textAlign === 'right') {
-        element.dataset.i18nAlign = 'right';
-        element.style.textAlign = 'left';
+        if (element.style.textAlign === 'right') {
+          element.dataset.i18nAlign = 'right';
+          element.style.textAlign = 'left';
+        }
       }
     }
+
+    if (queueOnline && lang !== 'ar' && pendingTexts.size > 0) {
+      for (const text of pendingTexts) {
+        fetchMachineTranslation(text, lang);
+      }
+    }
+  } finally {
+    isLocalizingDom = false;
   }
+}
+
+export function scheduleOnlineTranslationSweep(root) {
+  if (typeof document === 'undefined') return;
+  const lang = S.lang || 'ar';
+  if (lang === 'ar') return;
+  const targetRoot = root || document.getElementById('app') || document.body;
+  if (!targetRoot) return;
+  localizeRenderedDom(targetRoot, { queueOnline: true });
 }
 
 // Global Mutation Observer to automatically translate dynamically injected DOM components (modals, rows, toasts)
@@ -2841,7 +3253,7 @@ export function initTranslationObserver() {
   if (transObserver) return;
 
   transObserver = new MutationObserver((mutations) => {
-    if (S.lang === 'ar') return;
+    if (isLocalizingDom || S.lang === 'ar') return;
     let hasRelevantMutations = false;
     for (const m of mutations) {
       if (m.type === 'childList' && m.addedNodes.length > 0) {
@@ -2853,40 +3265,58 @@ export function initTranslationObserver() {
 
     if (transDebounce) clearTimeout(transDebounce);
     transDebounce = setTimeout(() => {
-      const app = document.getElementById('app');
-      if (app && S.lang !== 'ar') {
-        localizeRenderedDom(app);
+      if (S.lang !== 'ar' && document.body) {
+        localizeRenderedDom(document.body, { queueOnline: true });
       }
-    }, 60);
+    }, 50);
   });
 
-  const appEl = document.getElementById('app') || document.body;
-  if (appEl) {
-    transObserver.observe(appEl, { childList: true, subtree: true });
+  const target = document.body || document.documentElement;
+  if (target) {
+    transObserver.observe(target, { childList: true, subtree: true });
   }
 }
 
-// Auto-initialize when file is imported in browser
 if (typeof window !== 'undefined') {
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', initTranslationObserver);
   } else {
-    setTimeout(initTranslationObserver, 100);
+    setTimeout(initTranslationObserver, 50);
   }
 }
 
 export function setLanguage(lang) {
   if (!SUPPORTED_LANGUAGES.includes(lang)) return;
+  for (const otherLang of ['fr', 'en']) {
+    if (otherLang !== lang) {
+      if (batchTimers[otherLang]) {
+        clearTimeout(batchTimers[otherLang]);
+        batchTimers[otherLang] = null;
+      }
+      if (batchQueues[otherLang]?.size) {
+        for (const [text, waiters] of batchQueues[otherLang].entries()) {
+          pendingRequests.delete(`${otherLang}:${text}`);
+          for (const resolve of waiters) resolve(text);
+        }
+        batchQueues[otherLang].clear();
+      }
+    }
+  }
   S.lang = lang;
   try {
-    localStorage.setItem('crm_lang', lang);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('crm_lang', lang);
+    }
   } catch (e) {}
   applyLanguageToDocument(lang);
-  if (window.R) window.R();
-  if (document.body) localizeRenderedDom(document.body);
+  if (typeof window !== 'undefined' && window.R) window.R();
+  if (typeof document !== 'undefined' && document.body) {
+    localizeRenderedDom(document.body, { queueOnline: true });
+  }
 }
 
 export function applyLanguageToDocument(lang = S.lang || 'ar') {
+  if (typeof document === 'undefined') return;
   const direction = lang === 'ar' ? 'rtl' : 'ltr';
   document.documentElement.dir = direction;
   document.documentElement.lang = lang;
@@ -2922,3 +3352,4 @@ export function toggleLanguage() {
   const next = order[(order.indexOf(current) + 1) % order.length];
   setLanguage(next);
 }
+

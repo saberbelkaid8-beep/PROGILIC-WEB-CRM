@@ -212,18 +212,18 @@ export function renderStaffManagerModal() {
                     </div>
                     <div>
                       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                        <h3 style="font-size:16px;font-weight:800;margin:0;color:var(--t1)">${esc(st.name || st.fullName)}</h3>
+                        <h3 class="staff-name" style="font-size:16px;font-weight:800;margin:0;color:var(--t1)">${esc(st.name || st.fullName)}</h3>
                         <span style="font-size:11.5px;font-weight:700;color:${isG ? 'var(--wt)' : 'var(--info-t)'}">
-                          · ${isG ? 'المسؤول العام (الرئيس)' : esc(st.department || 'القسم التقني')}
+                          · ${isG ? t('المسؤول العام (الرئيس)') : esc(t(st.department || 'القسم التقني'))}
                         </span>
                         <span style="font-size:11.5px;font-weight:700;color:${st.status === 'معطل' ? 'var(--rt)' : 'var(--gt)'}">
-                          · ${st.status === 'معطل' ? 'معطل' : 'نشط'}
+                          · ${st.status === 'معطل' ? t('معطل') : t('نشط')}
                         </span>
                       </div>
                       <div style="font-size:12px;color:var(--t2);margin-top:4px;display:flex;gap:14px;flex-wrap:wrap">
-                        <span><strong>المسمى الوظيفي:</strong> ${esc(st.position || 'موظف')}</span>
+                        <span><strong>المسمى الوظيفي:</strong> ${st.position ? `<span class="staff-position">${esc(st.position)}</span>` : t('موظف')}</span>
                         <span><strong>اسم المستخدم:</strong> <code style="direction:ltr;font-family:monospace;color:var(--info-t)">${esc(st.username || 'user')}</code></span>
-                        ${st.supervisor ? `<span><strong>المسؤول المباشر:</strong> ${esc(st.supervisor)}</span>` : ''}
+                        ${st.supervisor ? `<span><strong>المسؤول المباشر:</strong> <span class="staff-supervisor">${esc(st.supervisor)}</span></span>` : ''}
                       </div>
                     </div>
                   </div>
@@ -248,7 +248,7 @@ export function renderStaffManagerModal() {
                       ${(canAssign && canRevoke) ? `
                         <select class="fctl" style="width:auto;min-height:28px;font-size:11.5px;padding:2px 8px" onchange="if(this.value){ window.applyStaffDeptPreset('${esc(st.id)}', this.value); this.value=''; }" title="تطبيق صلاحيات قسم كاملة بنقرة واحدة">
                           <option value="">تطبيق قالب قسم...</option>
-                          ${DEPARTMENTS.map(d => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('')}
+                          ${DEPARTMENTS.map(d => `<option value="${esc(d.id)}">${esc(t(d.name))}</option>`).join('')}
                         </select>
                       ` : ''}
                       ${canAssign ? `

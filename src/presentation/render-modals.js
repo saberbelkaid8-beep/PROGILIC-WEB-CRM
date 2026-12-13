@@ -1323,20 +1323,20 @@ export function renderTicketsAndReqsModal() {
             <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap">
               <div>
                 <div style="font-weight:700;font-size:14px;color:var(--t1);margin-bottom:4px">
-                  ${esc(item.title || item.name || 'بدون عنوان')}
+                  ${esc(item.title || item.name || t('بدون عنوان'))}
                 </div>
                 <div style="font-size:12px;color:var(--t2);display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <span style="display:inline-flex;align-items:center;gap:4px">${mIc('user', 12)} <strong>${esc(item.clientName)}</strong></span>
+                  <span style="display:inline-flex;align-items:center;gap:4px">${mIc('user', 12)} <strong class="client-name" data-user-content="true">${esc(item.clientName)}</strong></span>
                   <span aria-hidden="true">·</span>
-                  <span style="display:inline-flex;align-items:center;gap:4px">${mIc('pin', 12)} ${esc(item.clientWilaya || '—')}</span>
+                  <span style="display:inline-flex;align-items:center;gap:4px">${mIc('pin', 12)} ${esc(t(item.clientWilaya || '—'))}</span>
                   ${item.date ? `<span aria-hidden="true">·</span><span class="num" style="display:inline-flex;align-items:center;gap:4px">${mIc('calendar', 12)} ${esc(item.date)}</span>` : ''}
-                  ${item.repeatCount && Number(item.repeatCount) > 1 ? `<span aria-hidden="true">·</span><span class="num" style="color:var(--rt);font-weight:700;display:inline-flex;align-items:center;gap:4px">${mIc('refresh', 12)} تكررت ${item.repeatCount} مرات</span>` : ''}
+                  ${item.repeatCount && Number(item.repeatCount) > 1 ? `<span aria-hidden="true">·</span><span class="num" style="color:var(--rt);font-weight:700;display:inline-flex;align-items:center;gap:4px">${mIc('refresh', 12)} ${t('تكررت')} ${item.repeatCount} ${t('مرات')}</span>` : ''}
                 </div>
               </div>
               <div style="display:flex;gap:8px;align-items:center;flex-shrink:0;font-size:12px;font-weight:700">
-                ${item.priority ? `<span style="color:${prioColor}">${esc(item.priority)}</span><span style="color:var(--t3)" aria-hidden="true">·</span>` : ''}
-                ${item.impact ? `<span style="color:${impactColor}">تأثير ${esc(item.impact)}</span><span style="color:var(--t3)" aria-hidden="true">·</span>` : ''}
-                <span style="color:${statusColor}">${esc(item.status || 'مفتوح')}</span>
+                ${item.priority ? `<span style="color:${prioColor}">${esc(t(item.priority))}</span><span style="color:var(--t3)" aria-hidden="true">·</span>` : ''}
+                ${item.impact ? `<span style="color:${impactColor}">${esc(t(`تأثير ${item.impact}`))}</span><span style="color:var(--t3)" aria-hidden="true">·</span>` : ''}
+                <span style="color:${statusColor}">${esc(t(item.status || 'مفتوح'))}</span>
               </div>
             </div>
             ${item.solution ? `

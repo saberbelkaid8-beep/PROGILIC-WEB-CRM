@@ -1070,6 +1070,11 @@ export async function initPwaAndServiceWorker() {
 
   try {
     swRegistration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+    try {
+      if (swRegistration && typeof swRegistration.update === 'function') {
+        swRegistration.update().catch(() => {});
+      }
+    } catch (_) {}
     await refreshLocalPushSubscriptionState();
 
     navigator.serviceWorker.addEventListener('message', (event) => {

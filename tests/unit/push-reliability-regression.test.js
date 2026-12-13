@@ -678,7 +678,10 @@ describe('Push Notifications & PWA Reliability Regression Suite', () => {
     }
     expect(fs.existsSync(path.resolve('public/icons/badge-96.png'))).toBe(true);
     expect(fs.existsSync(path.resolve('public/icons/badge.png'))).toBe(true);
-    expect(sw).toContain("badge: payload.badge || '/icons/badge-96.png'");
+    expect(fs.existsSync(path.resolve('public/icons/apple-touch-icon.png'))).toBe(true);
+    expect(sw).toContain('resolveNotificationBadge(payload.badge)');
+    expect(sw).toContain("const DEFAULT_NOTIFICATION_BADGE = '/icons/badge-96.png'");
+    expect(sw).toContain("const DEFAULT_NOTIFICATION_ICON = '/icons/icon-192.png'");
     expect(sw).toContain("addEventListener('push'");
     expect(sw).toContain("addEventListener('notificationclick'");
     expect(sw).toContain("url.pathname.startsWith('/api/')");
@@ -2104,10 +2107,12 @@ describe('Push Notifications & PWA Reliability Regression Suite', () => {
     }
   });
 
-  it('13) public/sw.js includes v3 cache bump, VAPID public key fallback, and persistent rotation marker for closed-window healing', () => {
+  it('13) public/sw.js includes v4 cache bump, transparent icon/badge guards, VAPID public key fallback, and persistent rotation marker for closed-window healing', () => {
     const swPath = path.resolve(process.cwd(), 'public/sw.js');
     const swSource = fs.readFileSync(swPath, 'utf8');
-    expect(swSource).toContain("const SW_VERSION = 'progilic-crm-sw-v3'");
+    expect(swSource).toContain("const SW_VERSION = 'progilic-crm-sw-v4'");
+    expect(swSource).toContain('resolveNotificationIcon');
+    expect(swSource).toContain('resolveNotificationBadge');
     expect(swSource).toContain('/api/push/vapid-public-key');
     expect(swSource).toContain('/__progilic_pending_push_rotation');
     expect(swSource).toContain('swUrlBase64ToUint8Array');

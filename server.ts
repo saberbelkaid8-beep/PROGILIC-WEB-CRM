@@ -6,6 +6,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import { SYSTEM_PROMPT, buildUserPrompt } from './src/business/ai/prompts.js';
 import { attachPushApiMiddlewares, startAutonomousOutboxScheduler } from './server/pushEngine.js';
+import { translateBatchOnline } from './server/translateService.js';
 
 function loadDotEnvFile() {
   const envPath = path.resolve(process.cwd(), '.env');
@@ -71,6 +72,8 @@ async function startServer() {
   app.use((req: Request, res: Response, next: NextFunction) => {
     if (req.path === '/sw.js' || req.path === '/manifest.webmanifest') {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    } else if (req.path.startsWith('/icons/')) {
+      res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
     }
     next();
   });
@@ -104,7 +107,7 @@ async function startServer() {
       });
 
       const promptText = buildUserPrompt(userMessage, activeContext, conversationHistory);
-      const modelsToTry = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+      const modelsToTry = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
       let response: { text?: string } | null = null;
       let lastError: unknown = null;
 
@@ -147,7 +150,9 @@ async function startServer() {
             },
           };
 
-          if (modelName.startsWith('gemini-4') || modelName.startsWith('gemini-3')) {
+          if (modelName === 'gemini-3.5-flash-lite') {
+            genConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
+          } else if (modelName.startsWith('gemini-4') || modelName.startsWith('gemini-3')) {
             genConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
           }
 
@@ -180,6 +185,41 @@ async function startServer() {
         error: errMsg,
         code: is503 ? 'UNAVAILABLE' : is429 ? 'RATE_LIMIT' : 'SERVER_ERROR',
         temporary: is503 || is429,
+      });
+    }
+  });
+
+  // Online Batch Translation Gateway route (/api/translate)
+  app.post('/api/translate', async (req: Request, res: Response) => {
+    try {
+      const body = await readRawJsonBody(req, 512 * 1024);
+      const targetLang = String(body.targetLang || '').trim().toLowerCase();
+      if (targetLang !== 'ar' && targetLang !== 'fr' && targetLang !== 'en') {
+        res.status(400).json({ error: 'INVALID_TARGET_LANG' });
+        return;
+      }
+
+      const texts = Array.isArray(body.texts) ? body.texts : [];
+      if (texts.length === 0) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ translations: [], provider: 'none' });
+        return;
+      }
+
+      const result = await translateBatchOnline({
+        texts: texts as string[],
+        targetLang,
+        sourceLang: typeof body.sourceLang === 'string' ? body.sourceLang : 'auto',
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(result);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.error('[Server Translate Error]:', errMsg);
+      res.status(502).json({
+        error: errMsg,
+        code: 'TRANSLATION_UPSTREAM_FAILED',
       });
     }
   });

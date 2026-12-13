@@ -17,7 +17,7 @@ import { filterNotificationsForStaff } from '../business/notificationPolicy.js';
 
 
 // DOM Morphing/Reconciliation Engine (Reuses DOM, prevents recreation, maintains inputs, selection and focus)
-function morph(dom, vdom) {
+export function morph(dom, vdom) {
   // 1. Handle mismatched Node Types - Replace the entire subtree
   if (dom.nodeType !== vdom.nodeType) {
     if (dom.parentNode) {
@@ -27,10 +27,11 @@ function morph(dom, vdom) {
     return;
   }
 
-  // 2. Handle Text and Comment Nodes - Update textContent inline
+  // 2. Handle Text and Comment Nodes - Update textContent inline and reset cached localization key
   if (dom.nodeType === Node.TEXT_NODE || dom.nodeType === Node.COMMENT_NODE) {
     if (dom.nodeValue !== vdom.nodeValue) {
       dom.nodeValue = vdom.nodeValue;
+      if (dom.__crm_orig !== undefined) delete dom.__crm_orig;
       if (window.__renderAudit) window.__renderAudit.domNodesReused++;
     }
     return;
@@ -362,7 +363,7 @@ function performRender() { try {
   while (doc.body.firstChild) {
     tempWrapper.appendChild(doc.body.firstChild);
   }
-  localizeRenderedDom(tempWrapper);
+  localizeRenderedDom(tempWrapper, { queueOnline: false });
 
   // Perform surgical DOM updates using Morphing Reconciliation with graceful fallback
   try {
@@ -370,6 +371,9 @@ function performRender() { try {
   } catch (morphErr) {
     console.warn("DOM Morph notice, falling back to innerHTML:", morphErr);
     app.innerHTML = tempWrapper.innerHTML;
+  }
+  if ((S.lang || 'ar') !== 'ar') {
+    scheduleOnlineTranslationSweep(app);
   }
 } catch(e) {
   console.error("performRender recovery caught:", e);
@@ -381,11 +385,11 @@ function performRender() { try {
       appEl.innerHTML = `
         <div class="dashboard-root">
           <div class="card" style="padding:2rem; max-width:640px; margin:2rem auto; border-color:rgba(255,69,58,0.35); text-align:center; gap:12px">
-            <h2 style="color:var(--bad-t); margin-top:0">خطأ في معالجة واجهة التطبيق</h2>
-            <p style="color:var(--t2); font-size:14px">تم تحديث واجهة المستخدم. يمكنك العودة للقائمة الرئيسية أو إعادة المحاولة.</p>
+            <h2 style="color:var(--bad-t); margin-top:0">${t('خطأ في معالجة واجهة التطبيق')}</h2>
+            <p style="color:var(--t2); font-size:14px">${t('تم تحديث واجهة المستخدم. يمكنك العودة للقائمة الرئيسية أو إعادة المحاولة.')}</p>
             <div style="display:flex; justify-content:center; gap:10px; margin-top:0.5rem">
-              <button class="btn btn-primary" onclick="if(window.S) window.S.view='list'; if(window.R) window.R();">العودة للواجهة الرئيسية</button>
-              <button class="btn btn-outline" onclick="window.location.reload();">إعادة تحميل الصفحة</button>
+              <button class="btn btn-primary" onclick="if(window.S) window.S.view='list'; if(window.R) window.R();">${t('العودة للواجهة الرئيسية')}</button>
+              <button class="btn btn-outline" onclick="window.location.reload();">${t('إعادة تحميل الصفحة')}</button>
             </div>
           </div>
         </div>
@@ -404,7 +408,7 @@ export function R() {
   }
 }
 
-import { t, toggleLanguage, setLanguage, localizeRenderedDom } from '../utils/i18n.js';
+import { t, toggleLanguage, setLanguage, localizeRenderedDom, scheduleOnlineTranslationSweep } from '../utils/i18n.js';
 
 const HDR_SVG = {
   brandLayers: '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
@@ -689,8 +693,8 @@ function renderHdr(alertCount, isDark) {
         const hasAnalyticsAlerts = alertCount > 0 && hasPermission('analytics.view');
         const totalBadge = unreadNotifs > 0 ? unreadNotifs : (hasAnalyticsAlerts ? alertCount : 0);
         const badgeTitle = unreadNotifs > 0
-          ? `${unreadNotifs} إشعار غير مقروء — فتح مركز الإشعارات`
-          : (hasAnalyticsAlerts ? `${alertCount} ${t('تنبيه نشط')} — فتح مركز الإشعارات` : 'مركز الإشعارات وإعدادات التنبيه الفوري');
+          ? t(`${unreadNotifs} إشعار غير مقروء — فتح مركز الإشعارات`)
+          : (hasAnalyticsAlerts ? t(`${alertCount} تنبيه نشط — فتح مركز الإشعارات`) : t('مركز الإشعارات وإعدادات التنبيه الفوري'));
         return `
           <button class="bell-btn" title="${esc(badgeTitle)}" onclick="openNotificationCenter()" aria-label="${esc(badgeTitle)}">
             ${hIc('bell', 16, 1.9)}

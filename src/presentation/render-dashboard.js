@@ -167,15 +167,15 @@ function ringScore(s, c) {
 
 // Format relative date
 function formatRelativeTime(ts) {
-  if (!ts) return 'مؤخراً';
+  if (!ts) return t('مؤخراً');
   const diff = Date.now() - new Date(ts).getTime();
   const mins = Math.floor(diff / 60000);
-  if (mins < 1) return 'الآن';
-  if (mins < 60) return `قبل ${mins} د`;
+  if (mins < 1) return t('الآن');
+  if (mins < 60) return t(`قبل ${mins} د`);
   const hours = Math.floor(mins / 60);
-  if (hours < 24) return `قبل ${hours} ساعة`;
+  if (hours < 24) return t(`قبل ${hours} ساعة`);
   const days = Math.floor(hours / 24);
-  return `قبل ${days} يوم`;
+  return t(`قبل ${days} يوم`);
 }
 
 // Local date & inference helpers

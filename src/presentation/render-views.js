@@ -308,8 +308,8 @@ export function renderList() {
                 <div class="cc-top">
                   <div class="av ${avCls(c.status)}">${esc(init(c.fullName))}</div>
                   <div style="min-width:0;flex:1">
-                    <div class="cc-name">${esc(c.fullName)}</div>
-                    <div class="cc-company" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.company) || '—'}</div>
+                    <div class="cc-name client-name" data-user-content="true">${esc(c.fullName)}</div>
+                    <div class="cc-company" data-user-content="true" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.company) || '—'}</div>
                   </div>
                   <div class="score-tip num" style="font-size:15px;font-weight:800;color:${scColor};flex-shrink:0" data-tip="${sc.total >= 75 ? t('عميل متميز') : sc.total >= 50 ? t('عميل جيد') : sc.total >= 25 ? t('يحتاج متابعة') : t('متابعة عاجلة')}">
                     ${sc.total}
@@ -375,7 +375,7 @@ export function renderDetail() {
   const ps = getProgramStats(c);
   const cb = getClientCategoryBreakdown(c);
   const headerProgText = cb.groupedSummary.length > 0
-    ? cb.groupedSummary.map(g => `${g.labelAr} (${g.devices})`).join(' · ')
+    ? cb.groupedSummary.map(g => `${t(g.labelAr)} (${g.devices})`).join(' · ')
     : (c.programNames?.[0] || t('برنامج مرخص'));
   const urgentCount = cIssues.filter(i => i.priority === 'عاجل' && i.status !== 'محلول' && i.status !== 'مغلق').length;
 
@@ -387,8 +387,8 @@ export function renderDetail() {
         <div class="ch-top">
           <div class="ch-av">${esc(init(c.fullName))}</div>
           <div style="flex:1;min-width:0">
-            <div class="ch-name">${esc(c.fullName)}</div>
-            <div class="ch-company">${esc(c.company) || '—'}</div>
+            <div class="ch-name client-name" data-user-content="true">${esc(c.fullName)}</div>
+            <div class="ch-company" data-user-content="true">${esc(c.company) || '—'}</div>
           </div>
           <div class="ch-acts">
             ${sBdg(c.status)}
@@ -842,64 +842,64 @@ function renderReport(c) {
             <div class="rep-row"><div class="rep-dot red"></div><div><strong class="num">${openIss.length}</strong> مشكلة مفتوحة${urgIss.length > 0 ? ` (${urgIss.length} عاجلة)` : ''}</div></div>
             <div class="rep-row"><div class="rep-dot green"></div><div><strong class="num">${solvedIss.length}</strong> مشكلة محلولة</div></div>
             ${repeated.length > 0 ? `<div class="rep-row"><div class="rep-dot yellow"></div><div><strong class="num">${repeated.length}</strong> مشاكل متكررة (repeatCount ≥ 3) — تشير إلى خلل بنيوي</div></div>` : ''}
-            ${featureOp.length > 0 ? `<div class="rep-row"><div class="rep-dot"></div><div><strong class="num">${featureOp.length}</strong> فرصة لتحويل مشكلة إلى ميزة منتج</div></div>` : ''}
+            ${featureOp.length > 0 ? `<div class="rep-row"><div class="rep-dot"></div><div><strong class="num">${featureOp.length}</strong> ${t('فرصة لتحويل مشكلة إلى ميزة منتج')}</div></div>` : ''}
           </div>
-          ${openIss.length > 0 ? `<div class="rep-card"><strong>المشاكل المفتوحة:</strong><br>${openIss.map(i => `<div class="rep-row" style="margin-top:5px"><div class="rep-dot ${i.priority === 'عاجل' ? 'red' : i.priority === 'عالية' ? 'yellow' : ''}"></div><div>${esc(i.title)} — ${esc(i.priority)} — ${esc(i.type)}</div></div>`).join('')}</div>` : ''}`}
+          ${openIss.length > 0 ? `<div class="rep-card"><strong>${t('المشاكل المفتوحة:')}</strong><br>${openIss.map(i => `<div class="rep-row" style="margin-top:5px"><div class="rep-dot ${i.priority === 'عاجل' ? 'red' : i.priority === 'عالية' ? 'yellow' : ''}"></div><div>${esc(i.title)} — ${esc(t(i.priority))} — ${esc(t(i.type))}</div></div>`).join('')}</div>` : ''}`}
       </div>
 
       <div class="rep-sec">
-        <div class="rep-sec-title">${vIc('phone', 14)} <span>تحليل التواصل</span></div>
+        <div class="rep-sec-title">${vIc('phone', 14)} <span>${t('تحليل التواصل')}</span></div>
         <div class="rep-card">
-          <div class="rep-row"><div class="rep-dot"></div><div><strong>إجمالي التواصلات:</strong> <span class="num">${hist.length}</span> سجل</div></div>
-          <div class="rep-row"><div class="rep-dot ${last30ct >= 2 ? 'green' : last30ct === 0 ? 'red' : 'yellow'}"></div><div><strong>خلال 30 يوم الأخيرة:</strong> <span class="num">${last30ct}</span> تواصل</div></div>
-          <div class="rep-row"><div class="rep-dot ${daysSince !== null && daysSince > 60 ? 'red' : daysSince !== null && daysSince > 30 ? 'yellow' : 'green'}"></div><div><strong>آخر تواصل:</strong> <span class="num">${fmtD(c.lastContact) || '—'}</span>${daysSince !== null ? ` (منذ ${daysSince} يوم)` : ''}</div></div>
-          ${hist.length > 0 ? `<div class="rep-row"><div class="rep-dot"></div><div><strong>آخر ملاحظة:</strong> ${esc(hist[0].note)}</div></div>` : ''}
+          <div class="rep-row"><div class="rep-dot"></div><div><strong>${t('إجمالي التواصلات:')}</strong> <span class="num">${hist.length}</span> ${t('سجل')}</div></div>
+          <div class="rep-row"><div class="rep-dot ${last30ct >= 2 ? 'green' : last30ct === 0 ? 'red' : 'yellow'}"></div><div><strong>${t('خلال 30 يوم الأخيرة:')}</strong> <span class="num">${last30ct}</span> ${t('تواصل')}</div></div>
+          <div class="rep-row"><div class="rep-dot ${daysSince !== null && daysSince > 60 ? 'red' : daysSince !== null && daysSince > 30 ? 'yellow' : 'green'}"></div><div><strong>${t('آخر تواصل:')}</strong> <span class="num">${fmtD(c.lastContact) || '—'}</span>${daysSince !== null ? ` ${t(`(منذ ${daysSince} يوم)`)}` : ''}</div></div>
+          ${hist.length > 0 ? `<div class="rep-row"><div class="rep-dot"></div><div><strong>${t('آخر ملاحظة:')}</strong> <span data-user-content="true">${esc(hist[0].note)}</span></div></div>` : ''}
         </div>
       </div>
 
       <div class="rep-sec">
-        <div class="rep-sec-title">${vIc('chart', 14)} <span>تقييم العميل</span></div>
+        <div class="rep-sec-title">${vIc('chart', 14)} <span>${t('تقييم العميل')}</span></div>
         <div class="rep-card">
           <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
             <div class="num" style="font-size:28px;font-weight:800;color:${scColor}">${sc.total}</div>
-            <div style="font-size:12.5px;color:var(--t2)">${sc.total >= 75 ? 'عميل متميز' : sc.total >= 50 ? 'عميل جيد' : sc.total >= 25 ? 'يحتاج متابعة' : 'متابعة عاجلة'}</div>
+            <div style="font-size:12.5px;color:var(--t2)">${sc.total >= 75 ? t('عميل متميز') : sc.total >= 50 ? t('عميل جيد') : sc.total >= 25 ? t('يحتاج متابعة') : t('متابعة عاجلة')}</div>
           </div>
-          ${sbar('البرامج', sc.prog, 35, 'var(--sys-green)')}
-          ${sbar('التواصل', sc.act, 25, 'var(--sys-blue)')}
-          ${sbar('صحة المشاكل', sc.iss, 25, 'var(--sys-orange)')}
-          ${sbar('المتطلبات', sc.req, 15, 'var(--sys-purple)')}
+          ${sbar(t('البرامج'), sc.prog, 35, 'var(--sys-green)')}
+          ${sbar(t('التواصل'), sc.act, 25, 'var(--sys-blue)')}
+          ${sbar(t('صحة المشاكل'), sc.iss, 25, 'var(--sys-orange)')}
+          ${sbar(t('المتطلبات'), sc.req, 15, 'var(--sys-purple)')}
         </div>
       </div>
 
       <div class="rep-sec">
         <div class="rep-sec-title">${vIc('target', 14)} <span>${t('مؤشرات المتابعة والتشغيل')}</span></div>
         <div class="rep-card">
-          <div class="rep-risk-badge bdg ${riskBdgCls}">${riskLbl}</div>
+          <div class="rep-risk-badge bdg ${riskBdgCls}">${t(riskLbl)}</div>
           ${rp.risks.length === 0
             ? `<div style="color:var(--gt)">${t('كافة المؤشرات التشغيلية مستقرة')}</div>`
-            : rp.risks.map(r => `<div class="rep-row"><div class="rep-dot yellow"></div><div>${esc(r)}</div></div>`).join('')}
+            : rp.risks.map(r => `<div class="rep-row"><div class="rep-dot yellow"></div><div>${esc(t(r))}</div></div>`).join('')}
         </div>
       </div>
 
       <div class="rep-sec">
-        <div class="rep-sec-title">${vIc('bulb', 14)} <span>فرص النمو</span></div>
+        <div class="rep-sec-title">${vIc('bulb', 14)} <span>${t('فرص النمو')}</span></div>
         <div class="rep-card">
-          <div class="rep-row"><div class="rep-dot ${oppLevel === 'عالية' ? 'green' : oppLevel === 'متوسطة' ? 'yellow' : ''}"></div><div><strong>مستوى الفرصة:</strong> <span style="color:${oppColor};font-weight:700">${oppLevel}</span></div></div>
-          ${hiReqs.length > 0 ? `<div class="rep-row"><div class="rep-dot green"></div><div>${hiReqs.length} طلب ذو تأثير عالٍ — فرصة لتوسيع التراخيص</div></div>` : ''}
-          ${featureOp.length > 0 ? `<div class="rep-row"><div class="rep-dot green"></div><div>${featureOp.length} مشكلة قابلة للتحويل لميزة — قيمة منتج مضافة</div></div>` : ''}
-          ${isUnconfirmedClientStatus(c.status) ? `<div class="rep-row"><div class="rep-dot yellow"></div><div>عميل غير مؤكد — قيد المتابعة والتواصل للتأكيد</div></div>` : ''}
-          ${ps.total >= 2 ? `<div class="rep-row"><div class="rep-dot green"></div><div>يستخدم ${ps.total} برامج — ارتباط قوي بالمنصة</div></div>` : ''}
+          <div class="rep-row"><div class="rep-dot ${oppLevel === 'عالية' ? 'green' : oppLevel === 'متوسطة' ? 'yellow' : ''}"></div><div><strong>${t('مستوى الفرصة:')}</strong> <span style="color:${oppColor};font-weight:700">${t(oppLevel)}</span></div></div>
+          ${hiReqs.length > 0 ? `<div class="rep-row"><div class="rep-dot green"></div><div>${t(`${hiReqs.length} طلب ذو تأثير عالٍ — فرصة لتوسيع التراخيص`)}</div></div>` : ''}
+          ${featureOp.length > 0 ? `<div class="rep-row"><div class="rep-dot green"></div><div>${t(`${featureOp.length} مشكلة قابلة للتحويل لميزة — قيمة منتج مضافة`)}</div></div>` : ''}
+          ${isUnconfirmedClientStatus(c.status) ? `<div class="rep-row"><div class="rep-dot yellow"></div><div>${t('عميل غير مؤكد — قيد المتابعة والتواصل للتأكيد')}</div></div>` : ''}
+          ${ps.total >= 2 ? `<div class="rep-row"><div class="rep-dot green"></div><div>${t(`يستخدم ${ps.total} برامج — ارتباط قوي بالمنصة`)}</div></div>` : ''}
         </div>
       </div>
 
       <div class="rep-sec">
-        <div class="rep-sec-title">${vIc('sparkles', 14)} <span>الملاحظة الذكية التلقائية</span></div>
-        <div class="rep-card">${esc(an.text)}${an.action ? `<div style="margin-top:6px;font-weight:700;color:var(--t1)">${esc(an.action)}</div>` : ''}</div>
+        <div class="rep-sec-title">${vIc('sparkles', 14)} <span>${t('الملاحظة الذكية التلقائية')}</span></div>
+        <div class="rep-card">${esc(an.text)}${an.action ? `<div style="margin-top:6px;font-weight:700;color:var(--t1)">${esc(t(an.action))}</div>` : ''}</div>
       </div>
 
       <div class="rep-sec">
-        <div class="rep-sec-title">${vIc('target', 14)} <span>الإجراءات المقترحة</span></div>
-        ${actions.map(a => `<div class="rep-action ${a.cls}"><span class="rep-action-icon">${vIc(a.icon, 15)}</span><span>${esc(a.text)}</span></div>`).join('')}
+        <div class="rep-sec-title">${vIc('target', 14)} <span>${t('الإجراءات المقترحة')}</span></div>
+        ${actions.map(a => `<div class="rep-action ${a.cls}"><span class="rep-action-icon">${vIc(a.icon, 15)}</span><span>${esc(t(a.text))}</span></div>`).join('')}
       </div>
 
       ${hasPermission('reports.export') ? `<button class="btn btn-outline rep-print" onclick="window.print()">${vIc('printer', 14)} <span>${t('طباعة / تصدير PDF')}</span></button>` : ''}
@@ -928,20 +928,20 @@ function renderIntelligence(c) {
 
   return `
     <div class="intel-sec">
-      <div class="intel-sec-title">نتيجة العميل</div>
+      <div class="intel-sec-title">${t('نتيجة العميل')}</div>
       <div class="score-card">
         <div class="score-ring" style="border-color:${color}66">
           <div class="score-ring-num num" style="color:${color}">${sc.total}</div>
           <div class="score-ring-lbl">/ 100</div>
         </div>
         <div class="score-details">
-          <div class="score-name" style="color:${color}">${label}</div>
-          <div class="score-desc">تقييم مبني على 4 محاور: برامج نشطة، تواصل، صحة المشاكل، قيمة المتطلبات</div>
+          <div class="score-name" style="color:${color}">${t(label)}</div>
+          <div class="score-desc">${t('تقييم مبني على 4 محاور: برامج نشطة، تواصل، صحة المشاكل، قيمة المتطلبات')}</div>
           <div class="sbar-wrap">
-            ${sbar('البرامج', sc.prog, 35, 'var(--sys-green)')}
-            ${sbar('النشاط', sc.act, 25, 'var(--sys-blue)')}
-            ${sbar('صحة المشاكل', sc.iss, 25, 'var(--sys-orange)')}
-            ${sbar('المتطلبات', sc.req, 15, 'var(--sys-purple)')}
+            ${sbar(t('البرامج'), sc.prog, 35, 'var(--sys-green)')}
+            ${sbar(t('النشاط'), sc.act, 25, 'var(--sys-blue)')}
+            ${sbar(t('صحة المشاكل'), sc.iss, 25, 'var(--sys-orange)')}
+            ${sbar(t('المتطلبات'), sc.req, 15, 'var(--sys-purple)')}
           </div>
         </div>
       </div>
@@ -950,46 +950,46 @@ function renderIntelligence(c) {
     <div class="intel-sec">
       <div class="intel-sec-title">${t('مؤشرات المتابعة والتشغيل')}</div>
       <div class="intel-card" style="${rp.level === 'high' ? 'border-color:rgba(255,159,10,0.35);background:rgba(255,159,10,0.06)' : ''}">
-        <div class="intelc-title">${vIc('target', 15)} <span class="bdg ${riskBdg(rp.level)}">${riskLabel(rp.level)}</span></div>
+        <div class="intelc-title">${vIc('target', 15)} <span class="bdg ${riskBdg(rp.level)}">${t(riskLabel(rp.level))}</span></div>
         ${rp.risks.length === 0
           ? `<div class="risk-empty">${t('كافة المؤشرات التشغيلية مستقرة')}</div>`
-          : rp.risks.map(r => `<div class="risk-bar"><span class="risk-icon">${vIc('warn', 14)}</span><span class="risk-text">${esc(r)}</span></div>`).join('')}
+          : rp.risks.map(r => `<div class="risk-bar"><span class="risk-icon">${vIc('warn', 14)}</span><span class="risk-text">${esc(t(r))}</span></div>`).join('')}
       </div>
     </div>
 
     <div class="intel-sec">
-      <div class="intel-sec-title">تحليل المشاكل</div>
-      ${c.issues.length === 0 ? `<div class="intel-card"><div class="intelc-body" style="color:var(--t3);text-align:center;padding:8px 0">لا توجد مشاكل مسجلة لهذا العميل</div></div>` : ''}
+      <div class="intel-sec-title">${t('تحليل المشاكل')}</div>
+      ${c.issues.length === 0 ? `<div class="intel-card"><div class="intelc-body" style="color:var(--t3);text-align:center;padding:8px 0">${t('لا توجد مشاكل مسجلة لهذا العميل')}</div></div>` : ''}
       ${repeated.length > 0 ? `<div class="intel-card">
-        <div class="intelc-title">${vIc('repeat', 15)} <span>مشاكل متكررة — تحتاج حلاً جذرياً</span></div>
+        <div class="intelc-title">${vIc('repeat', 15)} <span>${t('مشاكل متكررة — تحتاج حلاً جذرياً')}</span></div>
         <div class="intelc-body">${repeated.map(i => `<div class="intelc-item">• ${esc(i.title)} <span class="ic-repeat num">× ${i.repeatCount}</span></div>`).join('')}</div>
       </div>` : ''}
       ${opps.length > 0 ? `<div class="intel-card">
-        <div class="intelc-title">${vIc('bulb', 15)} <span>فرص تحويلها لميزات جديدة</span></div>
+        <div class="intelc-title">${vIc('bulb', 15)} <span>${t('فرص تحويلها لميزات جديدة')}</span></div>
         <div class="intelc-body">${opps.map(i => `<div class="intelc-item">• ${esc(i.title)}</div>`).join('')}</div>
       </div>` : ''}
       ${c.issues.length > 0 ? `<div class="intel-card">
-        <div class="intelc-title">${vIc('chart', 15)} <span>توزيع مصادر المشاكل</span></div>
-        <div class="source-pills">${Object.entries(sourceDist).map(([s, n]) => `<span class="bdg bdg-gr">${esc(s)}: <strong class="num" style="color:var(--t1)">${n}</strong></span>`).join('<span style="opacity:.4">·</span>')}</div>
+        <div class="intelc-title">${vIc('chart', 15)} <span>${t('توزيع مصادر المشاكل')}</span></div>
+        <div class="source-pills">${Object.entries(sourceDist).map(([s, n]) => `<span class="bdg bdg-gr">${esc(t(s))}: <strong class="num" style="color:var(--t1)">${n}</strong></span>`).join('<span style="opacity:.4">·</span>')}</div>
       </div>` : ''}
       ${c.issues.length > 0 && repeated.length === 0 && opps.length === 0 ? `<div class="intel-card">
-        <div class="intelc-body" style="color:var(--gt)">لا توجد مشاكل متكررة — الوضع جيد</div>
+        <div class="intelc-body" style="color:var(--gt)">${t('لا توجد مشاكل متكررة — الوضع جيد')}</div>
       </div>` : ''}
     </div>
 
     ${c.issues.length > 0 ? `
       <div class="intel-sec">
-        <div class="intel-sec-title">تحليل الجذر لكل مشكلة</div>
+        <div class="intel-sec-title">${t('تحليل الجذر لكل مشكلة')}</div>
         ${c.issues.filter(i => i.status !== 'مغلق').map(iss => {
           const causes = analyzeRootCause(iss);
           return `<div class="intel-card">
             <div class="intelc-title">
               ${pBdg(iss.priority)}
               <span>${esc(iss.title)}</span>
-              ${iss.source ? `<span class="ic-src ${srcCls(iss.source)}" style="margin-inline-start:auto">${esc(iss.source)}</span>` : ''}
+              ${iss.source ? `<span class="ic-src ${srcCls(iss.source)}" style="margin-inline-start:auto">${esc(t(iss.source))}</span>` : ''}
             </div>
             <div class="intelc-body">
-              ${causes.map(cause => `<div class="cause-item">→ ${esc(cause)}</div>`).join('')}
+              ${causes.map(cause => `<div class="cause-item">→ ${esc(t(cause))}</div>`).join('')}
             </div>
           </div>`;
         }).join('')}
@@ -997,12 +997,12 @@ function renderIntelligence(c) {
     ` : ''}
 
     <div class="intel-sec">
-      <div class="intel-sec-title">تنبيهات خاصة بهذا العميل</div>
+      <div class="intel-sec-title">${t('تنبيهات خاصة بهذا العميل')}</div>
       ${clientAlerts.length === 0
-        ? `<div class="intel-card"><div class="intelc-body" style="color:var(--gt)">لا توجد تنبيهات نشطة لهذا العميل</div></div>`
+        ? `<div class="intel-card"><div class="intelc-body" style="color:var(--gt)">${t('لا توجد تنبيهات نشطة لهذا العميل')}</div></div>`
         : clientAlerts.map(a => `<div class="abanner ${a.level}" style="margin-bottom:6px">
             <span class="ab-icon">${vIc('warn', 15)}</span>
-            <div class="ab-body"><div class="ab-title">${a.msg}</div><div class="ab-sub">${a.sub}</div></div>
+            <div class="ab-body"><div class="ab-title">${esc(t(a.msg))}</div><div class="ab-sub">${esc(t(a.sub))}</div></div>
           </div>`).join('')}
     </div>
   `;
@@ -1024,12 +1024,12 @@ export function renderGlobalIntelligence() {
         </div>
 
         <div class="gi-kpis">
-          <div class="gi-kpi"><div class="gi-kpi-v num" style="color:var(--b)">${gs.totalProgsGlobal}</div><div class="gi-kpi-l">برامج · ${gs.totalInstGlobal} جهاز</div></div>
-          <div class="gi-kpi"><div class="gi-kpi-v num" style="color:${gs.openIssues.length > 0 ? 'var(--r)' : 'var(--g)'}">${gs.openIssues.length}</div><div class="gi-kpi-l">مشاكل مفتوحة</div></div>
-          <div class="gi-kpi"><div class="gi-kpi-v num" style="color:var(--purple)">${gs.featureOpps.length}</div><div class="gi-kpi-l">فرص ميزات</div></div>
+          <div class="gi-kpi"><div class="gi-kpi-v num" style="color:var(--b)">${gs.totalProgsGlobal}</div><div class="gi-kpi-l">${t('برامج')} · <span class="num">${gs.totalInstGlobal}</span> ${t('جهاز')}</div></div>
+          <div class="gi-kpi"><div class="gi-kpi-v num" style="color:${gs.openIssues.length > 0 ? 'var(--r)' : 'var(--g)'}">${gs.openIssues.length}</div><div class="gi-kpi-l">${t('مشاكل مفتوحة')}</div></div>
+          <div class="gi-kpi"><div class="gi-kpi-v num" style="color:var(--purple)">${gs.featureOpps.length}</div><div class="gi-kpi-l">${t('فرص ميزات')}</div></div>
           <div class="gi-kpi"><div class="gi-kpi-v num" style="color:${gs.resolutionRate >= 70 ? 'var(--g)' : 'var(--w)'}">${gs.resolutionRate}%</div><div class="gi-kpi-l">${t('نسبة حل المشاكل')}</div></div>
-          <div class="gi-kpi"><div class="gi-kpi-v num">${gs.avgScore}</div><div class="gi-kpi-l">متوسط نقاط العملاء</div></div>
-          <div class="gi-kpi"><div class="gi-kpi-v num" style="color:var(--brand)">${alerts.filter(a => a.level === 'urgent').length}</div><div class="gi-kpi-l">تنبيهات عاجلة</div></div>
+          <div class="gi-kpi"><div class="gi-kpi-v num">${gs.avgScore}</div><div class="gi-kpi-l">${t('متوسط نقاط العملاء')}</div></div>
+          <div class="gi-kpi"><div class="gi-kpi-v num" style="color:var(--brand)">${alerts.filter(a => a.level === 'urgent').length}</div><div class="gi-kpi-l">${t('تنبيهات عاجلة')}</div></div>
         </div>
 
         ${gs.slaBreachedIssues.length > 0 ? `
@@ -1039,9 +1039,9 @@ export function renderGlobalIntelligence() {
               <div class="gi-card" style="border-color:rgba(255,159,10,0.35);background:rgba(255,159,10,0.06);${canOpenClient ? 'cursor:pointer' : ''}" ${canOpenClient ? `onclick="S.gi=false;selClient(${iss.clientId})"` : ''}>
                 <div class="gi-card-title">
                   ${vIc('clock', 14)}
-                  <span class="bdg bdg-y">${esc(iss.priority || 'متوسطة')}</span>
+                  <span class="bdg bdg-y">${esc(t(iss.priority || 'متوسطة'))}</span>
                   <span>${esc(iss.title)}</span>
-                  <span class="bdg bdg-gr" style="margin-inline-start:auto">${esc(iss.clientName)}</span>
+                  <span class="bdg bdg-gr client-name" data-user-content="true" style="margin-inline-start:auto">${esc(iss.clientName)}</span>
                 </div>
               </div>
             `).join('')}
@@ -1056,7 +1056,7 @@ export function renderGlobalIntelligence() {
                 <div class="gi-card-title">
                   ${vIc('package', 14)}
                   <span class="bdg bdg-b num">${item.devicesCount} ${t('جهاز')}</span>
-                  <span>${esc(item.client.fullName)}</span>
+                  <span class="client-name" data-user-content="true">${esc(item.client.fullName)}</span>
                   <span class="bdg bdg-gr" style="margin-inline-start:auto">${esc(item.client.wilaya || '—')}</span>
                   <span class="num" style="font-size:11.5px;color:var(--t3)">${t('نقاط:')} ${item.score}</span>
                 </div>
@@ -1067,17 +1067,17 @@ export function renderGlobalIntelligence() {
 
         ${crossIssues.length > 0 ? `
           <div class="gi-sec">
-            <div class="gi-sec-title">مشاكل متكررة عبر عدة عملاء — مشاكل نظامية</div>
+            <div class="gi-sec-title">${t('مشاكل متكررة عبر عدة عملاء — مشاكل نظامية')}</div>
             ${crossIssues.map(ci => `
               <div class="gi-card">
                 <div class="gi-card-title">
                   ${vIc('repeat', 14)}
-                  <span class="bdg bdg-o">${esc(ci.type)}</span>
-                  <span class="num" style="margin-inline-start:auto;font-size:11.5px;color:var(--t3)">${ci.count} حالة / ${ci.clientNames.length} عملاء</span>
+                  <span class="bdg bdg-o">${esc(t(ci.type))}</span>
+                  <span class="num" style="margin-inline-start:auto;font-size:11.5px;color:var(--t3)">${ci.count} ${t('حالة')} / ${ci.clientNames.length} ${t('عملاء')}</span>
                 </div>
                 <div class="gi-card-body">
                   ${ci.items.slice(0, 3).map(i => `<div class="gi-item"><span>·</span><span style="color:var(--t1)">${esc(i.title)}</span></div>`).join('')}
-                  <div class="cross-clients">العملاء: ${ci.clientNames.map(esc).join(' ، ')}</div>
+                  <div class="cross-clients">${t('العملاء:')} <span data-user-content="true">${ci.clientNames.map(esc).join(' ، ')}</span></div>
                 </div>
               </div>
             `).join('')}
@@ -1086,11 +1086,11 @@ export function renderGlobalIntelligence() {
 
         ${gs.featureOpps.length > 0 ? `
           <div class="gi-sec">
-            <div class="gi-sec-title">فرص ميزات محتملة (من المشاكل)</div>
+            <div class="gi-sec-title">${t('فرص ميزات محتملة (من المشاكل)')}</div>
             ${gs.featureOpps.slice(0, 5).map(f => `
               <div class="gi-card" style="${canOpenClient ? 'cursor:pointer' : ''}" ${canOpenClient ? `onclick="S.gi=false;selClient(${f.clientId})"` : ''}>
                 <div class="gi-card-title">${vIc('bulb', 14)} <span>${esc(f.title)}</span></div>
-                <div class="gi-card-body">العميل: ${esc(f.clientName)} — تكرار: <span class="num">${f.repeatCount}</span> مرة — مصدر: ${esc(f.source)}</div>
+                <div class="gi-card-body">${t('العميل:')} <span data-user-content="true">${esc(f.clientName)}</span> — ${t('تكرار:')} <span class="num">${f.repeatCount}</span> ${t('مرة')} — ${t('المصدر:')} ${esc(t(f.source))}</div>
               </div>
             `).join('')}
           </div>
@@ -1098,11 +1098,11 @@ export function renderGlobalIntelligence() {
 
         ${gs.topReqs.length > 0 ? `
           <div class="gi-sec">
-            <div class="gi-sec-title">أهم المتطلبات (مرتبة بالتأثير والأولوية)</div>
+            <div class="gi-sec-title">${t('أهم المتطلبات (مرتبة بالتأثير والأولوية)')}</div>
             ${gs.topReqs.map(r => `
               <div class="gi-card" style="${canOpenClient ? 'cursor:pointer' : ''}" ${canOpenClient ? `onclick="S.gi=false;selClient(${r.clientId})"` : ''}>
                 <div class="gi-card-title">${esc(r.title)}</div>
-                <div class="gi-card-body">${esc(r.clientName)} — ${esc(r.type)} — تأثير ${esc(r.impact)} — ${esc(r.status)}</div>
+                <div class="gi-card-body"><span data-user-content="true">${esc(r.clientName)}</span> — ${esc(t(r.type))} — ${t(`تأثير ${r.impact}`)} — ${esc(t(r.status))}</div>
               </div>
             `).join('')}
           </div>

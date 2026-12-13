@@ -1,13 +1,19 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { S } from '../../src/state/store.js';
-import { localizeRenderedDom, setLanguage, t } from '../../src/utils/i18n.js';
+import { localizeRenderedDom, scheduleOnlineTranslationSweep, setLanguage, t } from '../../src/utils/i18n.js';
 import { renderStaffLogin, renderStaffManagerModal } from '../../src/presentation/render-staff.js';
 import { renderLogin } from '../../src/presentation/render-login.js';
+import { renderNotificationCenterModal, renderNotificationSettingsModal } from '../../src/presentation/render-notifications.js';
+import { morph } from '../../src/presentation/render-core.js';
 import { showPrompt } from '../../src/utils/confirm.js';
 
 describe('interface localization', () => {
   afterEach(() => {
     S.showStaffManager = false;
+    S.currentStaffUser = null;
+    S.notifications = [];
+    S.pushDevices = [];
+    vi.restoreAllMocks();
     setLanguage('ar');
   });
 
@@ -253,4 +259,113 @@ describe('interface localization', () => {
     expect(root.querySelectorAll('p')[1].textContent).toBe('١٢');
     expect(root.querySelector('.client-name').textContent).toBe('12 حمزة بلقايد');
   });
+
+  it('fully localizes Notification Center and Push Settings modals in French and English without leaking employee names', () => {
+    S.currentStaffUser = {
+      id: 'st_1',
+      name: 'حمزة بلقايد',
+      fullName: 'حمزة بلقايد',
+      role: 'GERANT',
+      permissions: {}
+    };
+    S.notifications = [
+      {
+        id: 'n1',
+        category: 'tasks',
+        priority: 'urgent',
+        title: 'مهمة جديدة',
+        body: 'تحويل إجراءات التواصل إلى مهام يومية مرتبطة بالعملاء والموظفين والأقسام',
+        actorName: 'سالم بن علي',
+        isRead: false,
+        createdAt: new Date(Date.now() - 5 * 60000).toISOString()
+      }
+    ];
+    S.pushDevices = [
+      {
+        id: 'dev_1',
+        staffId: 'st_1',
+        deviceLabel: 'Android PWA (Pixel 8)',
+        active: true,
+        registrationHealthy: true,
+        updatedAt: new Date(Date.now() - 12 * 60000).toISOString()
+      }
+    ];
+
+    for (const lang of ['fr', 'en']) {
+      setLanguage(lang);
+      const centerRoot = document.createElement('div');
+      centerRoot.innerHTML = renderNotificationCenterModal();
+      localizeRenderedDom(centerRoot, { queueOnline: false });
+
+      const settingsRoot = document.createElement('div');
+      settingsRoot.innerHTML = renderNotificationSettingsModal();
+      localizeRenderedDom(settingsRoot, { queueOnline: false });
+
+      for (const container of [centerRoot, settingsRoot]) {
+        const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+        const untranslated = [];
+        while (walker.nextNode()) {
+          const node = walker.currentNode;
+          if (/[\u0600-\u06FF]/.test(node.nodeValue) && !node.parentElement.closest('.staff-name, [data-user-content="true"], code, input, textarea')) {
+            untranslated.push(node.nodeValue.trim());
+          }
+        }
+        expect(untranslated).toEqual([]);
+      }
+
+      expect(centerRoot.querySelector('.staff-name').textContent).toBe('حمزة بلقايد');
+      expect(settingsRoot.querySelector('.staff-name').textContent).toBe('حمزة بلقايد');
+    }
+  });
+
+  it('batches unknown Arabic sentences to /api/translate on live morphed DOM without partial corruption and reverts cleanly to Arabic', async () => {
+    document.body.innerHTML = '';
+    const fetchMock = vi.fn(async (_url, init) => {
+      const body = init?.body ? JSON.parse(init.body) : { texts: [] };
+      return {
+        ok: true,
+        json: async () => ({
+          translations: body.texts.map(() => 'Requête client personnalisée pour le module de facturation')
+        })
+      };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const app = document.createElement('div');
+    app.id = 'app';
+    document.body.appendChild(app);
+
+    try {
+      setLanguage('fr');
+
+      // Render into off-screen wrapper with an unknown sentence containing a dictionary word ("عميل")
+      const tempWrapper = document.createElement('div');
+      tempWrapper.innerHTML = '<div class="custom-banner">طلب عميل مخصص لوحدة الفوترة المتقدمة</div>';
+      localizeRenderedDom(tempWrapper, { queueOnline: false });
+
+      // Must NOT produce broken half-Arabic/half-French ("طلب Client ...")
+      expect(tempWrapper.querySelector('.custom-banner').textContent).toBe('طلب عميل مخصص لوحدة الفوترة المتقدمة');
+
+      // Morph into live #app and schedule online sweep
+      morph(app, tempWrapper);
+      scheduleOnlineTranslationSweep(app);
+
+      // Wait for micro-batch timer (20ms) + async fetch resolution
+      await new Promise((r) => setTimeout(r, 60));
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [reqUrl, reqInit] = fetchMock.mock.calls[0];
+      expect(reqUrl).toBe('/api/translate');
+      expect(JSON.parse(reqInit.body).texts).toEqual(['طلب عميل مخصص لوحدة الفوترة المتقدمة']);
+      expect(app.querySelector('.custom-banner').textContent).toBe('Requête client personnalisée pour le module de facturation');
+
+      // Switching back to Arabic restores original text losslessly
+      setLanguage('ar');
+      expect(app.querySelector('.custom-banner').textContent).toBe('طلب عميل مخصص لوحدة الفوترة المتقدمة');
+    } finally {
+      app.remove();
+    }
+  });
 });
+
+
