@@ -137,6 +137,9 @@ window.loginStaff = function(staffId, password) {
               return;
             }
             lastSessionErr = srvErr;
+            if (st === 429 || srvErr?.isQuotaExceeded || srvErr?.code === 'FIRESTORE_QUOTA_EXCEEDED') {
+              break;
+            }
             if (attempt === 0) {
               await new Promise((resolve) => setTimeout(resolve, 900));
             }
@@ -208,6 +211,9 @@ window.switchStaffDirectly = async function(staffId) {
           return false;
         }
         lastSwitchErr = srvErr;
+        if (st === 429 || srvErr?.isQuotaExceeded || srvErr?.code === 'FIRESTORE_QUOTA_EXCEEDED') {
+          break;
+        }
         if (attempt === 0) {
           await new Promise((resolve) => setTimeout(resolve, 900));
         }

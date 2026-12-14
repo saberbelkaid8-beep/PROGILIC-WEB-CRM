@@ -1,10 +1,8 @@
-import { S, currentStaffUser, hasPermission } from '../state/store.js';
+import { S, currentStaffUser } from '../state/store.js';
 import { esc } from '../utils/index.js';
 import { t } from '../utils/i18n.js';
 import {
-  NOTIFICATION_CATEGORIES,
-  getAllowedNotificationCategoriesForStaff,
-  filterNotificationsForStaff
+  getAllowedNotificationCategoriesForStaff
 } from '../business/notificationPolicy.js';
 import {
   detectDeviceInfo,
@@ -32,14 +30,6 @@ function formatNotifTime(iso) {
   }
 }
 
-function getCategoryMeta(catId) {
-  return NOTIFICATION_CATEGORIES.find((c) => c.id === catId) || {
-    id: catId || 'system',
-    label: 'النظام',
-    icon: '🔔'
-  };
-}
-
 function renderPushOnboardingBanner() {
   const deviceInfo = detectDeviceInfo();
   const perm = S.pushPermissionState || 'default';
@@ -58,7 +48,6 @@ function renderPushOnboardingBanner() {
         </div>
         <div class="ntf-status-actions">
           <button type="button" class="btn btn-outline btn-xs" onclick="triggerTestPushNotification()">${t('إرسال إشعار تجريبي')}</button>
-          <button type="button" class="btn btn-ghost btn-xs" onclick="openNotificationSettings()">${t('إدارة الأجهزة والتفضيلات')}</button>
         </div>
       </div>
     `;
@@ -81,7 +70,6 @@ function renderPushOnboardingBanner() {
           <button type="button" class="btn btn-primary btn-xs" ${S.pushSyncBusy ? 'disabled' : ''} onclick="enablePushNotificationsHere()">
             ${S.pushSyncBusy ? t('جاري المزامنة...') : t('🔄 مزامنة وتفعيل الجهاز الآن')}
           </button>
-          <button type="button" class="btn btn-outline btn-xs" onclick="openNotificationSettings()">${t('إعدادات الإشعارات')}</button>
         </div>
       </div>
     `;
@@ -96,9 +84,6 @@ function renderPushOnboardingBanner() {
             <div class="ntf-status-title">${t('تفعيل إشعارات iPhone / iPad (iOS Safari)')}</div>
             <div class="ntf-status-sub">${t('يتطلب نظام Apple iOS تثبيت المنصة أولاً: اضغط زر المشاركة (Share) ثم اختر "إضافة إلى الشاشة الرئيسية" وافتح التطبيق من الأيقونة.')}</div>
           </div>
-        </div>
-        <div class="ntf-status-actions">
-          <button type="button" class="btn btn-outline btn-xs" onclick="openNotificationSettings()">${t('التفاصيل والإعدادات')}</button>
         </div>
       </div>
     `;
@@ -117,7 +102,6 @@ function renderPushOnboardingBanner() {
         </div>
         <div class="ntf-status-actions">
           <a href="${esc(standaloneUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-xs">${t('🚀 فتح المنصة في تبويب مستقل')}</a>
-          <button type="button" class="btn btn-outline btn-xs" onclick="openNotificationSettings()">${t('إعدادات الإشعارات')}</button>
         </div>
       </div>
     `;
@@ -133,9 +117,6 @@ function renderPushOnboardingBanner() {
             <div class="ntf-status-sub">${t('يرجى السماح بالإشعارات من أيقونة الإعدادات بجانب رابط الموقع في المتصفح ثم إعادة المحاولة.')}</div>
           </div>
         </div>
-        <div class="ntf-status-actions">
-          <button type="button" class="btn btn-outline btn-xs" onclick="openNotificationSettings()">${t('إعدادات الإشعارات')}</button>
-        </div>
       </div>
     `;
   }
@@ -146,7 +127,7 @@ function renderPushOnboardingBanner() {
         <div class="ntf-status-main">
           <span class="ntf-status-dot warn"></span>
           <div>
-            <div class="ntf-status-title">${t('تعمل الإشعارات داخل مركز الإشعارات بالمنصة فقط')}</div>
+            <div class="ntf-status-title">${t('المتصفح الحالي لا يدعم إشعارات الدفع الخارجية')}</div>
             <div class="ntf-status-sub">${t('المتصفح الحالي لا يدعم إشعارات الخلفية (Web Push API). استخدم Chrome أو Edge أو Safari PWA للاستقبال خارج المتصفح.')}</div>
           </div>
         </div>
@@ -174,120 +155,7 @@ function renderPushOnboardingBanner() {
 }
 
 export function renderNotificationCenterModal() {
-  const activeStaff = currentStaffUser;
-  if (!activeStaff) {
-    return `
-      <div class="mhd">
-        <div class="mt">${t('🔔 مركز الإشعارات')}</div>
-        <button class="mcl" onclick="closeModal()">✕</button>
-      </div>
-      <div style="padding:24px;text-align:center;color:var(--t2)">${t('يرجى اختيار حساب الموظف أولاً لعرض الإشعارات المطابقة لصلاحياته.')}</div>
-    `;
-  }
-
-  const allowedCategories = getAllowedNotificationCategoriesForStaff(activeStaff);
-  const allVisible = filterNotificationsForStaff(S.notifications || [], activeStaff);
-  const unreadCount = allVisible.filter((n) => !n.isRead).length;
-
-  const filterMode = S.notifFilter || 'all';
-  const catFilter = S.notifCategoryFilter || 'all';
-  const activeCatValid = catFilter === 'all' || allowedCategories.some((c) => c.id === catFilter);
-  const effectiveCat = activeCatValid ? catFilter : 'all';
-
-  const items = allVisible.filter((n) => {
-    if (filterMode === 'unread' && n.isRead) return false;
-    if (effectiveCat !== 'all' && n.category !== effectiveCat) return false;
-    return true;
-  });
-
-  const staffDisplay = esc(activeStaff.fullName || activeStaff.name || t('الموظف'));
-
-  return `
-    <div class="mhd">
-      <div class="ntf-modal-title-wrap">
-        <div class="mt">${t('🔔 مركز الإشعارات الفوري')}</div>
-        <span class="ntf-rbac-pill">${t('مربوط بصلاحيات:')} <strong class="staff-name">${staffDisplay}</strong> · <span class="num">${unreadCount}</span> ${t('غير مقروء')}</span>
-      </div>
-      <div class="ntf-header-actions">
-        ${hasPermission('analytics.view') ? `
-          <button type="button" class="btn btn-outline btn-xs" onclick="closeModal(); S.gi=true; R();">${t('تنبيهات العملاء الذكية')}</button>
-        ` : ''}
-        <button type="button" class="btn btn-outline btn-xs" onclick="openNotificationSettings()">${t('⚙️ إعدادات الدفع والأجهزة')}</button>
-        <button class="mcl" onclick="closeModal()">✕</button>
-      </div>
-    </div>
-
-    ${renderPushOnboardingBanner()}
-
-    <div class="ntf-toolbar">
-      <div class="ntf-filter-pills">
-        <button type="button" class="ntf-chip ${filterMode === 'all' ? 'on' : ''}" onclick="setNotifFilter('notifFilter','all')">
-          ${t(`الكل (${allVisible.length})`)}
-        </button>
-        <button type="button" class="ntf-chip ${filterMode === 'unread' ? 'on' : ''}" onclick="setNotifFilter('notifFilter','unread')">
-          ${t(`غير مقروء (${unreadCount})`)}
-        </button>
-        ${allowedCategories.map((cat) => `
-          <button type="button" class="ntf-chip ${effectiveCat === cat.id ? 'on' : ''}" onclick="setNotifFilter('notifCategoryFilter','${cat.id}')">
-            <span>${cat.icon}</span>
-            <span>${esc(t(cat.label))}</span>
-          </button>
-        `).join('')}
-        ${effectiveCat !== 'all' ? `
-          <button type="button" class="ntf-chip" onclick="setNotifFilter('notifCategoryFilter','all')">${t('عرض كل الأقسام ✕')}</button>
-        ` : ''}
-      </div>
-
-      ${unreadCount > 0 ? `
-        <button type="button" class="btn btn-ghost btn-xs" onclick="markAllNotificationsRead()">${t('✓ تحديد الكل كمقروء')}</button>
-      ` : ''}
-    </div>
-
-    <div class="ntf-list">
-      ${items.length === 0 ? `
-        <div class="ntf-empty">
-          <div class="ntf-empty-ico">🔕</div>
-          <div class="ntf-empty-title">${t('لا توجد إشعارات مطابقة حالياً')}</div>
-          <div class="ntf-empty-sub">
-            ${allowedCategories.length === 0
-              ? t('حسابك لا يمتلك حالياً صلاحيات عرض للأقسام المرتبطة بالإشعارات. ستظهر الإشعارات تلقائياً فور منح الصلاحيات من الإدارة.')
-              : t('أي نشاط جديد في الأقسام المصرح لك بها داخل PROGILIC CRM سيظهر هنا ويُرسل إلى أجهزتك المفعلة.')}
-          </div>
-        </div>
-      ` : items.map((n) => {
-        const meta = getCategoryMeta(n.category);
-        const prioBadge = n.priority === 'urgent'
-          ? `<span class="ntf-prio urgent">${t('عاجل')}</span>`
-          : (n.priority === 'high' ? `<span class="ntf-prio high">${t('مهم')}</span>` : '');
-        return `
-          <div class="ntf-item ${n.isRead ? 'read' : 'unread'}" onclick="openNotificationTarget('${esc(n.id)}')">
-            <div class="ntf-item-ico">${meta.icon}</div>
-            <div class="ntf-item-body">
-              <div class="ntf-item-head">
-                <span class="ntf-item-title">${esc(t(n.displayTitle || n.title))}</span>
-                ${prioBadge}
-                ${!n.isRead ? `<span class="ntf-unread-dot" title="${esc(t('غير مقروء'))}"></span>` : ''}
-              </div>
-              <div class="ntf-item-desc">${esc(t(n.displayBody || n.safeBody || n.body))}</div>
-              <div class="ntf-item-meta">
-                <span>${esc(t(meta.label))}</span>
-                <span>•</span>
-                <span data-user-content="true">${esc(n.actorName ? n.actorName : t('النظام'))}</span>
-                <span>•</span>
-                <span class="num">${esc(formatNotifTime(n.createdAt))}</span>
-              </div>
-            </div>
-            <div class="ntf-item-acts" onclick="event.stopPropagation()">
-              ${!n.isRead ? `
-                <button type="button" class="btn btn-ghost btn-xs" title="${esc(t('تحديد كمقروء'))}" onclick="markNotificationRead('${esc(n.id)}')">✓</button>
-              ` : ''}
-              <button type="button" class="btn btn-ghost btn-xs" title="${esc(t('إخفاء الإشعار'))}" onclick="dismissNotification('${esc(n.id)}')">✕</button>
-            </div>
-          </div>
-        `;
-      }).join('')}
-    </div>
-  `;
+  return renderNotificationSettingsModal();
 }
 
 export function renderNotificationSettingsModal() {
@@ -325,27 +193,14 @@ export function renderNotificationSettingsModal() {
   return `
     <div class="mhd">
       <div class="ntf-modal-title-wrap">
-        <button type="button" class="btn btn-ghost btn-xs" onclick="openNotificationCenter()">${t('← مركز الإشعارات')}</button>
         <div class="mt">${t('⚙️ إعدادات الإشعارات الفورية والأجهزة')}</div>
       </div>
       <button class="mcl" onclick="closeModal()">✕</button>
     </div>
 
+    ${renderPushOnboardingBanner()}
+
     <div class="ntf-settings-grid">
-      ${inIframe && S.pushPermissionState !== 'granted' ? `
-        <div class="ntf-status-banner ntf-status-warn" style="margin-bottom:0">
-          <div class="ntf-status-main">
-            <span class="ntf-status-dot warn"></span>
-            <div>
-              <div class="ntf-status-title">${t('ملاحظة مهمة: التطبيق مفتوح داخل إطار معاينة مضمن (iframe)')}</div>
-              <div class="ntf-status-sub">${t('حتى مع السماح بالإشعارات في Chrome، يفرض المتصفح حظراً على طلب إذن الإشعارات داخل الإطارات المضمنة. اضغط على الزر لفتح المنصة في تبويب مستقل على رابطها المباشر، ثم فعّل الإشعارات هناك.')}</div>
-            </div>
-          </div>
-          <div class="ntf-status-actions">
-            <a href="${esc(standaloneUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-xs">${t('🚀 فتح في تبويب مستقل')}</a>
-          </div>
-        </div>
-      ` : ''}
       <div class="ntf-card">
         <div class="ntf-card-hd">
           <div>

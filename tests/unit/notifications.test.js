@@ -286,14 +286,18 @@ describe('Permission-Synchronized Push Notification Policy, Sanitization & UI', 
     updateState({ notifications: [creditNotif, issueNotif] });
 
     // Tech staff has issues.view & tasks.view, NOT credits.view
+    // In-CRM notification feed is removed: both center alias and settings modal show external push preferences only
     const centerHtml = renderNotificationCenterModal();
-    expect(centerHtml).toContain('بلاغ عطل طارئ في النظام');
+    expect(centerHtml).not.toContain('بلاغ عطل طارئ في النظام');
     expect(centerHtml).not.toContain('إشعار كريدي سري');
+    expect(centerHtml).toContain('الدعم الفني والأعطال');
+    expect(centerHtml).not.toContain('الكريدي والمستحقات المالية');
 
     const settingsHtml = renderNotificationSettingsModal();
     expect(settingsHtml).toContain('الدعم الفني والأعطال');
     expect(settingsHtml).toContain('المهام والمتابعات');
     expect(settingsHtml).not.toContain('الكريدي والمستحقات المالية');
+    expect(settingsHtml).not.toContain('← مركز الإشعارات');
   });
 
   it('excludes actor across ALL of their devices while delivering to multiple devices of authorized colleagues', () => {
@@ -372,6 +376,29 @@ describe('Permission-Synchronized Push Notification Policy, Sanitization & UI', 
       userId: 'staff-tech'
     }, 'tenant-ntf-1');
     expect(evaluateStaffNotificationEligibility(contactOnlyStaff, contactNotif).eligible).toBe(true);
+  });
+
+  it('removes in-CRM bell unread badges and opens external push settings directly', async () => {
+    const { subscribe } = await import('../../src/state/store.js');
+    const { R } = await import('../../src/presentation/render-core.js');
+    subscribe(R);
+    document.body.innerHTML = '<div id="app"></div>';
+    setCurrentUser({ uid: 'tenant-ntf-1', email: 'admin@progilic.dz', emailVerified: true, role: 'gerant', isEmployee: false });
+    setCurrentStaffUser(gerant, 'tenant-ntf-1');
+    updateState({
+      view: 'dashboard',
+      showStaffPortal: false,
+      notifications: [
+        { id: 'n-unread', category: 'clients', requiredPerm: 'clients.view', readByStaffIds: [], dismissedByStaffIds: [] }
+      ]
+    });
+    R();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const bellBtn = document.querySelector('.bell-btn');
+    expect(bellBtn).toBeTruthy();
+    expect(bellBtn.getAttribute('onclick')).toBe('openNotificationSettings()');
+    expect(bellBtn.querySelector('.bell-count')).toBeNull();
+    expect(bellBtn.querySelector('.bell-dot')).toBeNull();
   });
 });
 

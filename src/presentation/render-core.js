@@ -13,7 +13,6 @@ import { renderCreditsView } from './render-credits.js';
 import { renderTasksView } from './render-tasks.js';
 import { computeCreditAnalytics } from '../business/creditService.js';
 import { isConfirmedClientStatus, isUnconfirmedClientStatus } from '../business/clientStatus.js';
-import { filterNotificationsForStaff } from '../business/notificationPolicy.js';
 
 
 // DOM Morphing/Reconciliation Engine (Reuses DOM, prevents recreation, maintains inputs, selection and focus)
@@ -687,23 +686,9 @@ function renderHdr(alertCount, isDark) {
       <button class="dm-btn" title="${canEditSettings ? t('الوضع الليلي') : t('⚠️ لا تملك صلاحية تعديل الإعدادات.')}" ${canEditSettings ? 'onclick="toggleDark()"' : 'disabled style="opacity:0.45;cursor:not-allowed"'} id="dmBtn">
         ${isDark ? hIc('sun', 16, 1.9) : hIc('moon', 16, 1.9)}
       </button>
-      ${(() => {
-        const visibleNotifs = filterNotificationsForStaff(S.notifications || [], currentStaffUser || null);
-        const unreadNotifs = visibleNotifs.filter((n) => !n.isRead).length;
-        const hasAnalyticsAlerts = alertCount > 0 && hasPermission('analytics.view');
-        const totalBadge = unreadNotifs > 0 ? unreadNotifs : (hasAnalyticsAlerts ? alertCount : 0);
-        const badgeTitle = unreadNotifs > 0
-          ? t(`${unreadNotifs} إشعار غير مقروء — فتح مركز الإشعارات`)
-          : (hasAnalyticsAlerts ? t(`${alertCount} تنبيه نشط — فتح مركز الإشعارات`) : t('مركز الإشعارات وإعدادات التنبيه الفوري'));
-        return `
-          <button class="bell-btn" title="${esc(badgeTitle)}" onclick="openNotificationCenter()" aria-label="${esc(badgeTitle)}">
-            ${hIc('bell', 16, 1.9)}
-            ${unreadNotifs > 0
-              ? `<span class="bell-count num">${unreadNotifs > 99 ? '99+' : unreadNotifs}</span>`
-              : (totalBadge > 0 ? '<span class="bell-dot"></span>' : '')}
-          </button>
-        `;
-      })()}
+      <button class="bell-btn" title="${esc(t('إعدادات الإشعارات الفورية والأجهزة'))}" onclick="openNotificationSettings()" aria-label="${esc(t('إعدادات الإشعارات الفورية والأجهزة'))}">
+        ${hIc('bell', 16, 1.9)}
+      </button>
       ${hasPermission('clients.create') ? `
         <button class="btn btn-primary btn-sm hdr-add-btn" onclick="openModal('addClient')">
           ${hIc('userPlus', 15, 2)} <span>${t('إضافة عميل')}</span>

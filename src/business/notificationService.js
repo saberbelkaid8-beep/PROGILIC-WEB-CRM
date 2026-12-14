@@ -45,6 +45,44 @@ const recentSwPushIds = new Set();
 const recentRealtimeHandledIds = new Set();
 const dispatchedLocallyNotifIds = new Set();
 
+const NOTIF_FETCH_COOLDOWN_MS = 45_000;
+const DEVICES_FETCH_COOLDOWN_MS = 120_000;
+const OUTBOX_RECOVER_COOLDOWN_MS = 180_000;
+const SYNC_POLICIES_COOLDOWN_MS = 60_000;
+
+let _lastNotifsFetchAt = 0;
+let _lastDevicesFetchAt = 0;
+let _lastOutboxRecoverAt = 0;
+let _lastSyncPoliciesAt = 0;
+let _inFlightNotifsPromise = null;
+let _inFlightDevicesPromise = null;
+let _inFlightOutboxRecoverPromise = null;
+let _inFlightSyncPoliciesPromise = null;
+
+function isClientQuotaBlocked() {
+  return Boolean(S.quotaExceeded || (typeof globalThis !== 'undefined' && globalThis.__progilicFirestoreQuotaExceeded));
+}
+
+function isQuotaExceededApiResponse(status, json) {
+  if (Number(status) !== 429) return false;
+  const code = String(json?.code || '').toUpperCase();
+  const msg = String(json?.error || json?.detail || '').toLowerCase();
+  return code === 'FIRESTORE_QUOTA_EXCEEDED' || msg.includes('quota') || msg.includes('resource_exhausted');
+}
+
+function tripQuotaCircuitBreakerFromServer(sourceLabel, message = 'Quota exceeded') {
+  if (typeof globalThis !== 'undefined') {
+    globalThis.__progilicFirestoreQuotaExceeded = true;
+  }
+  import('./storage.js')
+    .then((mod) => {
+      if (typeof mod.handleFirestoreQuotaExceeded === 'function') {
+        mod.handleFirestoreQuotaExceeded(sourceLabel, new Error(message));
+      }
+    })
+    .catch(() => {});
+}
+
 function getStaffSessionStorageKey(tenantId) {
   const clean = String(tenantId || '').trim();
   return clean ? `${STAFF_SESSION_STORAGE_PREFIX}${clean}` : '';
@@ -152,6 +190,14 @@ export function clearStaffNotificationRuntimeState(tenantId = '') {
   hasFetchedPushDevices = false;
   autoHealInFlightPromise = null;
   lastAutoHealAttemptAt = 0;
+  _lastNotifsFetchAt = 0;
+  _lastDevicesFetchAt = 0;
+  _lastOutboxRecoverAt = 0;
+  _lastSyncPoliciesAt = 0;
+  _inFlightNotifsPromise = null;
+  _inFlightDevicesPromise = null;
+  _inFlightOutboxRecoverPromise = null;
+  _inFlightSyncPoliciesPromise = null;
   seenServerNotifIds.clear();
   recentSwPushIds.clear();
   recentRealtimeHandledIds.clear();
@@ -303,6 +349,17 @@ async function authedPushFetch(path, options = {}) {
     }
   }
   if (!resp.ok) {
+    const isQuotaResp = isQuotaExceededApiResponse(resp.status, json);
+    if (isQuotaResp) {
+      tripQuotaCircuitBreakerFromServer(`PushAPI(${path})`, json?.detail || json?.error || 'Quota exceeded');
+      const qErr = new Error(json?.error || 'تم تجاوز الحصة اليومية لـ Firestore مؤقتاً.');
+      qErr.status = 429;
+      qErr.code = json?.code || 'FIRESTORE_QUOTA_EXCEEDED';
+      qErr.isQuotaExceeded = true;
+      qErr.payload = json;
+      throw qErr;
+    }
+
     const isStaffTokenRejected =
       resp.status === 401 &&
       !String(path).includes('/api/push/staff-session') &&
@@ -395,6 +452,7 @@ let _resumeSessionPromise = null;
 export async function resumePersistedStaffSession(tenantId = resolveTenantUidSafe()) {
   const tid = String(tenantId || '').trim();
   if (!tid || tid === 'offline-tenant') return { ok: false, reason: 'none' };
+  if (isClientQuotaBlocked()) return { ok: false, reason: 'quota-exceeded', status: 429 };
   const stored = readPersistedStaffSession(tid);
   if (!stored) return { ok: false, reason: 'none' };
 
@@ -421,6 +479,10 @@ export async function resumePersistedStaffSession(tenantId = resolveTenantUidSaf
         body: JSON.stringify({ action: 'resume' })
       });
       const json = await resp.json().catch(() => ({}));
+      if (isQuotaExceededApiResponse(resp.status, json)) {
+        tripQuotaCircuitBreakerFromServer('StaffSession(resume)', json?.detail || json?.error || 'Quota exceeded');
+        return { ok: false, reason: 'quota-exceeded', status: 429, error: json?.error || '' };
+      }
       if (resp.ok && json?.staff && json?.staffSessionToken) {
         setStaffSessionToken(json.staffSessionToken);
         persistStaffSession(tid, json.staff.id, json.staffSessionToken);
@@ -473,119 +535,162 @@ function writeSeenNotifWatermark(tid, staffId, tsMs) {
   } catch (_) {}
 }
 
-export async function fetchNotificationsViaApi({ triggerIncoming = true } = {}) {
+export async function fetchNotificationsViaApi({ triggerIncoming = true, force = false } = {}) {
   const tid = resolveTenantUidSafe();
   if (!tid || tid === 'offline-tenant') return S.notifications || [];
   if (!auth?.currentUser || !staffSessionToken) return S.notifications || [];
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return S.notifications || [];
+  if (isClientQuotaBlocked()) return S.notifications || [];
 
-  const res = await authedPushFetch('/api/push/notifications', { method: 'GET' });
-  const list = Array.isArray(res?.notifications) ? res.notifications : [];
-  const staffId = String(currentStaffUser?.id || '').trim();
-  const nowMs = Date.now();
-  const storedLastSeenTs = readSeenNotifWatermark(tid, staffId);
-  const prefs = getCurrentDevicePrefs();
-  const isFirstFetch = !hasInitialServerNotifFetch;
-  hasInitialServerNotifFetch = true;
+  if (_inFlightNotifsPromise) return _inFlightNotifsPromise;
+  const now = Date.now();
+  if (!force && hasInitialServerNotifFetch && (now - _lastNotifsFetchAt) < NOTIF_FETCH_COOLDOWN_MS) {
+    return S.notifications || [];
+  }
 
-  let maxNotifTs = storedLastSeenTs;
-  const unseenCandidates = [];
+  _inFlightNotifsPromise = (async () => {
+    const res = await authedPushFetch('/api/push/notifications', { method: 'GET' });
+    _lastNotifsFetchAt = Date.now();
+    const list = Array.isArray(res?.notifications) ? res.notifications : [];
+    const staffId = String(currentStaffUser?.id || '').trim();
+    const nowMs = Date.now();
+    const storedLastSeenTs = readSeenNotifWatermark(tid, staffId);
+    const prefs = getCurrentDevicePrefs();
+    const isFirstFetch = !hasInitialServerNotifFetch;
+    hasInitialServerNotifFetch = true;
 
-  for (const n of list) {
-    if (!n || !n.id) continue;
-    const nid = String(n.id);
-    const createdMs = Date.parse(String(n.createdAt || ''));
-    if (Number.isFinite(createdMs) && createdMs > maxNotifTs) {
-      maxNotifTs = createdMs;
-    }
+    let maxNotifTs = storedLastSeenTs;
+    const unseenCandidates = [];
 
-    if (seenServerNotifIds.has(nid)) continue;
-    seenServerNotifIds.add(nid);
+    for (const n of list) {
+      if (!n || !n.id) continue;
+      const nid = String(n.id);
+      const createdMs = Date.parse(String(n.createdAt || ''));
+      if (Number.isFinite(createdMs) && createdMs > maxNotifTs) {
+        maxNotifTs = createdMs;
+      }
 
-    if (!triggerIncoming || !currentStaffUser) continue;
+      if (seenServerNotifIds.has(nid)) continue;
+      seenServerNotifIds.add(nid);
 
-    const readBy = Array.isArray(n.readByStaffIds) ? n.readByStaffIds.map(String) : [];
-    const dismissedBy = Array.isArray(n.dismissedByStaffIds) ? n.dismissedByStaffIds.map(String) : [];
-    if (staffId && (readBy.includes(staffId) || dismissedBy.includes(staffId))) continue;
-    if (dispatchedLocallyNotifIds.has(nid)) continue;
+      if (!triggerIncoming || !currentStaffUser) continue;
 
-    const evalRes = evaluateStaffNotificationEligibility(currentStaffUser, n, prefs, {
-      allowSelf: false,
-      forLockScreen: false
-    });
-    if (!evalRes.eligible) continue;
+      const readBy = Array.isArray(n.readByStaffIds) ? n.readByStaffIds.map(String) : [];
+      const dismissedBy = Array.isArray(n.dismissedByStaffIds) ? n.dismissedByStaffIds.map(String) : [];
+      if (staffId && (readBy.includes(staffId) || dismissedBy.includes(staffId))) continue;
+      if (dispatchedLocallyNotifIds.has(nid)) continue;
 
-    const isWithin24h = !Number.isFinite(createdMs) || (nowMs - createdMs) <= 86_400_000;
-    if (!isWithin24h) continue;
+      const evalRes = evaluateStaffNotificationEligibility(currentStaffUser, n, prefs, {
+        allowSelf: false,
+        forLockScreen: false
+      });
+      if (!evalRes.eligible) continue;
 
-    if (isFirstFetch) {
-      const catchupThreshold = storedLastSeenTs > 0 ? storedLastSeenTs : (nowMs - 600_000);
-      if (Number.isFinite(createdMs) && createdMs > catchupThreshold) {
+      const isWithin24h = !Number.isFinite(createdMs) || (nowMs - createdMs) <= 86_400_000;
+      if (!isWithin24h) continue;
+
+      if (isFirstFetch) {
+        const catchupThreshold = storedLastSeenTs > 0 ? storedLastSeenTs : (nowMs - 600_000);
+        if (Number.isFinite(createdMs) && createdMs > catchupThreshold) {
+          unseenCandidates.push(n);
+        }
+      } else {
         unseenCandidates.push(n);
       }
-    } else {
-      unseenCandidates.push(n);
     }
-  }
 
-  if (triggerIncoming && unseenCandidates.length > 0) {
-    const sortedCandidates = [...unseenCandidates].sort(
-      (a, b) => Date.parse(String(b?.createdAt || 0)) - Date.parse(String(a?.createdAt || 0))
-    );
-    const directItems = sortedCandidates.slice(0, 5);
-    for (const item of directItems) {
-      handleIncomingRealtimeNotification(item).catch(() => {});
+    if (triggerIncoming && unseenCandidates.length > 0) {
+      const sortedCandidates = [...unseenCandidates].sort(
+        (a, b) => Date.parse(String(b?.createdAt || 0)) - Date.parse(String(a?.createdAt || 0))
+      );
+      const directItems = sortedCandidates.slice(0, 5);
+      for (const item of directItems) {
+        handleIncomingRealtimeNotification(item).catch(() => {});
+      }
+      if (sortedCandidates.length > 5 && typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        showToast(`لديك ${sortedCandidates.length} إشعارات جديدة وصلت أثناء عدم الاتصال أو إغلاق التطبيق.`, 'info', 6000);
+      }
     }
-    if (sortedCandidates.length > 5 && typeof document !== 'undefined' && document.visibilityState === 'visible') {
-      showToast(`لديك ${sortedCandidates.length} إشعارات جديدة وصلت أثناء عدم الاتصال أو إغلاق التطبيق.`, 'info', 6000);
+
+    if (staffId) {
+      writeSeenNotifWatermark(tid, staffId, Math.max(nowMs, maxNotifTs));
     }
-  }
 
-  if (staffId) {
-    writeSeenNotifWatermark(tid, staffId, Math.max(nowMs, maxNotifTs));
-  }
+    const prev = Array.isArray(S.notifications) ? S.notifications : [];
+    if (prev.length !== list.length || JSON.stringify(prev) !== JSON.stringify(list)) {
+      updateState({ notifications: list });
+    }
+    return list;
+  })().finally(() => {
+    _inFlightNotifsPromise = null;
+  });
 
-  const prev = Array.isArray(S.notifications) ? S.notifications : [];
-  if (prev.length !== list.length || JSON.stringify(prev) !== JSON.stringify(list)) {
-    updateState({ notifications: list });
-  }
-  return list;
+  return _inFlightNotifsPromise;
 }
 
-export async function fetchPushDevicesViaApi() {
+export async function fetchPushDevicesViaApi({ force = false } = {}) {
   const tid = resolveTenantUidSafe();
   if (!tid || tid === 'offline-tenant') return S.pushDevices || [];
   if (!auth?.currentUser || !staffSessionToken) return S.pushDevices || [];
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return S.pushDevices || [];
+  if (isClientQuotaBlocked()) return S.pushDevices || [];
 
-  const res = await authedPushFetch('/api/push/devices', { method: 'GET' });
-  const list = Array.isArray(res?.devices) ? res.devices : [];
-  hasFetchedPushDevices = true;
-  const prev = Array.isArray(S.pushDevices) ? S.pushDevices : [];
-  if (prev.length !== list.length || JSON.stringify(prev) !== JSON.stringify(list)) {
-    updateState({ pushDevices: list });
+  if (_inFlightDevicesPromise) return _inFlightDevicesPromise;
+  const now = Date.now();
+  if (!force && hasFetchedPushDevices && (now - _lastDevicesFetchAt) < DEVICES_FETCH_COOLDOWN_MS) {
+    return S.pushDevices || [];
   }
-  if (currentStaffUser && !autoHealInFlightPromise) {
-    refreshLocalPushSubscriptionState({ autoHeal: true }).catch(() => {});
-  }
-  return list;
+
+  _inFlightDevicesPromise = (async () => {
+    const res = await authedPushFetch('/api/push/devices', { method: 'GET' });
+    _lastDevicesFetchAt = Date.now();
+    const list = Array.isArray(res?.devices) ? res.devices : [];
+    hasFetchedPushDevices = true;
+    const prev = Array.isArray(S.pushDevices) ? S.pushDevices : [];
+    if (prev.length !== list.length || JSON.stringify(prev) !== JSON.stringify(list)) {
+      updateState({ pushDevices: list });
+    }
+    if (currentStaffUser && !autoHealInFlightPromise) {
+      refreshLocalPushSubscriptionState({ autoHeal: true }).catch(() => {});
+    }
+    return list;
+  })().finally(() => {
+    _inFlightDevicesPromise = null;
+  });
+
+  return _inFlightDevicesPromise;
 }
 
-export async function recoverPendingPushOutbox() {
+export async function recoverPendingPushOutbox({ force = false } = {}) {
   const tid = resolveTenantUidSafe();
   if (!tid || tid === 'offline-tenant') return null;
   if (!auth?.currentUser || !staffSessionToken) return null;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+  if (isClientQuotaBlocked()) return null;
 
-  try {
-    return await authedPushFetch('/api/push/recover-outbox', {
-      method: 'POST',
-      body: JSON.stringify({})
-    });
-  } catch (err) {
-    console.warn('[Push] Outbox recovery notice:', err?.message || err);
-    return null;
+  if (_inFlightOutboxRecoverPromise) return _inFlightOutboxRecoverPromise;
+  const now = Date.now();
+  if (!force && _lastOutboxRecoverAt > 0 && (now - _lastOutboxRecoverAt) < OUTBOX_RECOVER_COOLDOWN_MS) {
+    return { ok: true, skippedCooldown: true };
   }
+
+  _inFlightOutboxRecoverPromise = (async () => {
+    try {
+      const res = await authedPushFetch('/api/push/recover-outbox', {
+        method: 'POST',
+        body: JSON.stringify({})
+      });
+      _lastOutboxRecoverAt = Date.now();
+      return res;
+    } catch (err) {
+      console.warn('[Push] Outbox recovery notice:', err?.message || err);
+      return null;
+    }
+  })().finally(() => {
+    _inFlightOutboxRecoverPromise = null;
+  });
+
+  return _inFlightOutboxRecoverPromise;
 }
 
 function resolveTenantUidSafe() {
@@ -652,27 +757,6 @@ async function ensureValidBrowserSubscription(reg, { subscribeIfMissing = false 
   return { subscription: sub, rotated };
 }
 
-function playSubtleNotificationChime() {
-  if (typeof window === 'undefined') return;
-  try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(880, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(1174.66, ctx.currentTime + 0.08);
-    gain.gain.setValueAtTime(0.06, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.22);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.24);
-    setTimeout(() => { try { ctx.close(); } catch (_) {} }, 350);
-  } catch (_) {}
-}
-
 export async function handleIncomingRealtimeNotification(notif) {
   if (!notif || !notif.id || !currentStaffUser) return false;
   const nid = String(notif.id);
@@ -686,69 +770,7 @@ export async function handleIncomingRealtimeNotification(notif) {
     allowSelf: false,
     forLockScreen: false
   });
-  if (!evalRes.eligible) return false;
-
-  const displayTitle = evalRes.redactSensitive
-    ? redactSensitiveNotificationText(notif.title || 'PROGILIC CRM')
-    : String(notif.title || 'PROGILIC CRM');
-  const displayBody = evalRes.redactSensitive
-    ? (notif.safeBody || redactSensitiveNotificationText(notif.body))
-    : notif.body;
-
-  if (!recentSwPushIds.has(nid)) {
-    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-      showToast(displayTitle ? `${displayTitle} — ${displayBody}` : displayBody, 'info', 5500);
-    }
-    if (prefs.soundEnabled !== false) {
-      playSubtleNotificationChime();
-    }
-  }
-
-  // Fallback OS notification if Web Push has not arrived at SW within 1.2s (e.g. cross-origin or delayed push)
-  if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-    setTimeout(async () => {
-      if (recentSwPushIds.has(nid)) return;
-      try {
-        const reg = await getReadyServiceWorkerRegistration();
-        const lockPrefs = evaluateStaffNotificationEligibility(currentStaffUser, notif, prefs, {
-          allowSelf: false,
-          forLockScreen: true
-        });
-        if (!lockPrefs.eligible) return;
-        const osTitle = lockPrefs.redactSensitive
-          ? redactSensitiveNotificationText(notif.title || 'PROGILIC CRM', 'تحديث جديد في PROGILIC CRM')
-          : String(notif.title || 'PROGILIC CRM');
-        const osBody = lockPrefs.redactSensitive
-          ? String(notif.safeBody || redactSensitiveNotificationText(notif.body)).slice(0, 320)
-          : String(notif.body || '').slice(0, 320);
-        const osOpts = {
-          body: osBody,
-          icon: '/icons/icon-192.png',
-          badge: '/icons/badge-96.png',
-          tag: String(notif.idempotencyKey || nid).slice(0, 128),
-          renotify: true,
-          dir: 'rtl',
-          lang: 'ar',
-          silent: prefs.soundEnabled === false,
-          data: {
-            notificationId: nid,
-            category: notif.category || 'system',
-            view: notif.deepLinkView || '',
-            tab: notif.deepLinkTab || '',
-            clientId: notif.clientId ?? null,
-            entityId: notif.entityId || ''
-          }
-        };
-        if (reg && typeof reg.showNotification === 'function') {
-          await reg.showNotification(String(osTitle).slice(0, 140), osOpts);
-        } else {
-          new Notification(String(osTitle).slice(0, 140), osOpts);
-        }
-      } catch (_) {}
-    }, 1200);
-  }
-
-  return true;
+  return Boolean(evalRes.eligible);
 }
 
 async function computeEndpointHashHex(endpoint) {
@@ -945,10 +967,6 @@ export async function handleNotificationDeepLink(payload = {}) {
   const allowedViewsActions = await import('./actions/uiActions.js');
   const clientActions = await import('./actions/clientActions.js');
 
-  if (notifId) {
-    markNotificationAsReadInCloud(notifId).catch(console.warn);
-  }
-
   const fallbackToSafeView = async (toastMsg = '', toastType = 'error') => {
     if (toastMsg) showToast(toastMsg, toastType, 5500);
     if (hasPermission('dashboard.view')) {
@@ -1089,20 +1107,6 @@ export async function initPwaAndServiceWorker() {
         const p = msg.payload;
         const pid = String(p.id || p.data?.notificationId || '');
         if (pid) trackBoundedSet(recentSwPushIds, pid);
-        const isOwnActor = Boolean(
-          p.actorStaffId &&
-          currentStaffUser &&
-          String(p.actorStaffId) === String(currentStaffUser.id)
-        );
-        const isOwnJustSent = pid && dispatchedLocallyNotifIds.has(pid);
-        if (!isOwnActor && !isOwnJustSent && typeof document !== 'undefined' && document.visibilityState === 'visible') {
-          showToast(p.title ? `${p.title}: ${p.body}` : (p.body || 'إشعار جديد'), 'info', 5000);
-        }
-        const tid = resolveTenantUidSafe();
-        if (tid && tid !== 'offline-tenant' && staffSessionToken) {
-          fetchNotificationsViaApi({ triggerIncoming: false }).catch(() => {});
-          fetchPushDevicesViaApi().catch(() => {});
-        }
       }
     });
   } catch (err) {
@@ -1135,23 +1139,38 @@ export async function promptInstallPwaApp() {
 
 /**
  * Mirrors current tenant staff permissions to the server push policy cache.
- * Called on staff login, permission changes, and realtime staff snapshot updates.
+ * Called when employee permissions actually change (rate/cooldown-guarded).
  */
-export async function syncStaffPoliciesToPushServer(tenantId = resolveTenantUidSafe()) {
+export async function syncStaffPoliciesToPushServer(tenantId = resolveTenantUidSafe(), _unusedOrOptions = {}) {
   if (!tenantId) return false;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
   if (!auth?.currentUser || !staffSessionToken) return false;
+  if (isClientQuotaBlocked()) return false;
 
-  try {
-    await authedPushFetch('/api/push/sync-policies', {
-      method: 'POST',
-      body: JSON.stringify({})
-    });
+  const force = Boolean(_unusedOrOptions && typeof _unusedOrOptions === 'object' && !Array.isArray(_unusedOrOptions) && _unusedOrOptions.force);
+  if (_inFlightSyncPoliciesPromise) return _inFlightSyncPoliciesPromise;
+  const now = Date.now();
+  if (!force && _lastSyncPoliciesAt > 0 && (now - _lastSyncPoliciesAt) < SYNC_POLICIES_COOLDOWN_MS) {
     return true;
-  } catch (err) {
-    console.warn('[Push] Policy sync notice:', err?.message || err);
-    return false;
   }
+
+  _inFlightSyncPoliciesPromise = (async () => {
+    try {
+      await authedPushFetch('/api/push/sync-policies', {
+        method: 'POST',
+        body: JSON.stringify({})
+      });
+      _lastSyncPoliciesAt = Date.now();
+      return true;
+    } catch (err) {
+      console.warn('[Push] Policy sync notice:', err?.message || err);
+      return false;
+    }
+  })().finally(() => {
+    _inFlightSyncPoliciesPromise = null;
+  });
+
+  return _inFlightSyncPoliciesPromise;
 }
 
 /**
@@ -1289,7 +1308,7 @@ export async function enablePushOnCurrentDevice(prefsPatch = {}, options = {}) {
       pushSyncError: '',
       pushPermissionState: 'granted'
     });
-    fetchPushDevicesViaApi().catch(() => {});
+    _lastDevicesFetchAt = Date.now();
 
     if (!options.silent) {
       showToast('تم تفعيل الإشعارات الفورية على هذا الجهاز بنجاح ✓', 'success');
@@ -1426,6 +1445,7 @@ export async function bindCurrentStaffToDevice(staffMember) {
 
           await checkAndConsumeSwRotationMarker(true);
           hasFetchedPushDevices = true;
+          _lastDevicesFetchAt = Date.now();
           updateState({
             pushSubscribedOnDevice: true,
             pushCloudRegistered: true,
@@ -1441,7 +1461,16 @@ export async function bindCurrentStaffToDevice(staffMember) {
         } catch (err) {
           lastBindErr = err;
           const st = Number(err?.status || 0);
-          if (st === 401 || st === 403 || st === 404 || bindAttempt === 1) {
+          if (
+            st === 401 ||
+            st === 403 ||
+            st === 404 ||
+            st === 429 ||
+            err?.isQuotaExceeded ||
+            err?.code === 'FIRESTORE_QUOTA_EXCEEDED' ||
+            isClientQuotaBlocked() ||
+            bindAttempt === 1
+          ) {
             break;
           }
           await new Promise((resolve) => setTimeout(resolve, 900));
@@ -1458,7 +1487,9 @@ export async function bindCurrentStaffToDevice(staffMember) {
     }
   }
 
-  await syncStaffPoliciesToPushServer(tenantId);
+  if (isClientQuotaBlocked()) {
+    return boundOk;
+  }
 
   // After login, X-Staff-Session becomes available: drain queued backup mirrors, activities, push intents, and outbox in strict order
   try {
@@ -1475,11 +1506,13 @@ export async function bindCurrentStaffToDevice(staffMember) {
   } catch (err) {
     console.warn('[Push] Ordered offline queue drain notice:', err);
   }
-  await recoverPendingPushOutbox().catch(() => {});
-
-  fetchNotificationsViaApi({ triggerIncoming: true }).catch(() => {});
-  fetchPushDevicesViaApi().catch(() => {});
-  await refreshLocalPushSubscriptionState({ autoHeal: false }).catch(() => {});
+  if (!isClientQuotaBlocked()) {
+    await recoverPendingPushOutbox().catch(() => {});
+    if (!boundOk) {
+      fetchPushDevicesViaApi().catch(() => {});
+    }
+    await refreshLocalPushSubscriptionState({ autoHeal: false }).catch(() => {});
+  }
 
   return boundOk;
 }
@@ -1584,14 +1617,14 @@ export async function saveNotificationPreferencesForDevice(prefsPatch = {}) {
         })
     ];
     updateState({ pushDevices: nextList });
-    fetchPushDevicesViaApi().catch(() => {});
+    _lastDevicesFetchAt = Date.now();
     if (registerRes?.partialPeerSync) {
       showToast('تم حفظ التفضيلات على هذا الجهاز، لكن تعذرت مزامنة بعض الأجهزة الأخرى.', 'info', 6000);
     }
     return true;
   } catch (err) {
     if (err?.status === 409 || err?.code === 'STALE_PREFERENCES') {
-      fetchPushDevicesViaApi().catch(() => {});
+      fetchPushDevicesViaApi({ force: true }).catch(() => {});
       showToast('تم تحديث تفضيلات الإشعارات مؤخراً من جهاز آخر. تم تحميل الإعدادات الأحدث.', 'info', 6000);
       return false;
     }

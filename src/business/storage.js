@@ -51,10 +51,7 @@ import {
   OperationType
 } from '../firebase/service.js';
 import {
-  syncStaffPoliciesToPushServer,
-  fetchNotificationsViaApi,
-  fetchPushDevicesViaApi,
-  recoverPendingPushOutbox
+  syncStaffPoliciesToPushServer
 } from './notificationService.js';
 import { migrateLegacyDataIfNeeded } from '../firebase/migration.js';
 import { onSnapshot, doc, collection, writeBatch } from 'firebase/firestore';
@@ -272,6 +269,7 @@ let _quotaBlocked = false;
 let _quotaToastShown = false;
 let _hydrationInFlightPromise = null;
 let _hydrationInFlightUid = null;
+const _lastSyncedStaffPolicyFpByTenant = new Map();
 let activeUnsubscribers = [];
 let detailUnsubscribe = null;
 let activeDetailClientId = null;
@@ -884,7 +882,10 @@ export function hydrateAllClientSubcollections(userId = null, options = {}) {
 
   const runHydration = async () => {
     const currentList = Array.isArray(clients) ? clients : [];
-    const targetClients = currentList.filter(c => c && c.id && (options.force || !c._subcollectionsLoaded));
+    const filterFn = typeof options?.filterClient === 'function' ? options.filterClient : null;
+    const targetClients = currentList.filter(c =>
+      c && c.id && (options.force || !c._subcollectionsLoaded) && (!filterFn || filterFn(c))
+    );
     if (targetClients.length === 0) return 0;
 
     const activities = Array.isArray(S.globalActivities) ? S.globalActivities : [];
@@ -1427,7 +1428,7 @@ export function startRealtimeSync(userId, options = {}) {
       schedulePendingQueueFlush(userId, 150);
     }
 
-    // Keep dashboard subcollections hydrated for active accounts (quota-guarded).
+    // Only trigger legacy inline->subcollection backfill when legacy unbackfilled inline programs exist (no eager Nx4 hydration).
     if (!fromCache && !_quotaBlocked && !globalThis?.__progilicFirestoreQuotaExceeded) {
       const hasLegacyInlineUnbackfilled = nextClients.some(c => {
         const inlineProgs = Array.isArray(c?.programs) ? c.programs.filter(Boolean) : [];
@@ -1435,13 +1436,6 @@ export function startRealtimeSync(userId, options = {}) {
       });
       if (hasLegacyInlineUnbackfilled) {
         recoverMissingClientPrograms(userId, hasActivitiesSnapshot ? S.globalActivities : null).catch(console.warn);
-      } else if (
-        S.view === 'dashboard' &&
-        nextClients.length > 0 &&
-        nextClients.length <= 250 &&
-        nextClients.some(c => c && !c._subcollectionsLoaded)
-      ) {
-        hydrateAllClientSubcollections(userId).catch(console.warn);
       }
     }
   }, (error) => {
@@ -1456,8 +1450,15 @@ export function startRealtimeSync(userId, options = {}) {
       const fromCache = Boolean(meta.fromCache);
       if (remoteStaff.length > 0) {
         setStaffUsers(remoteStaff, userId);
-        if (!fromCache && navigator?.onLine !== false) {
-          syncStaffPoliciesToPushServer(userId, remoteStaff).catch(console.warn);
+        if (!fromCache && navigator?.onLine !== false && !_quotaBlocked && !globalThis?.__progilicFirestoreQuotaExceeded) {
+          const staffPolicyFp = remoteStaff
+            .map((e) => `${e?.id || ''}:${e?.status || ''}:${e?.role || ''}:${e?.sessionVersion || 0}:${JSON.stringify(e?.permissions || {})}`)
+            .sort()
+            .join('|');
+          if (_lastSyncedStaffPolicyFpByTenant.get(userId) !== staffPolicyFp) {
+            _lastSyncedStaffPolicyFpByTenant.set(userId, staffPolicyFp);
+            syncStaffPoliciesToPushServer(userId, remoteStaff).catch(console.warn);
+          }
         }
       } else if (!fromCache && !defaultGerantProvisioned && !_quotaBlocked && navigator?.onLine !== false) {
         // Server confirmed 0 employee docs for this tenant -> create default Gerant once
@@ -1595,19 +1596,6 @@ export function startRealtimeSync(userId, options = {}) {
     }
   );
 
-  // 8. Server-mediated notifications & devices sync (strictly scoped by X-Staff-Session)
-  const syncNotifsAndDevices = () => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-    fetchNotificationsViaApi({ triggerIncoming: true }).catch(() => {});
-    fetchPushDevicesViaApi().catch(() => {});
-  };
-  syncNotifsAndDevices();
-  const notifPollTimer = setInterval(syncNotifsAndDevices, 20_000);
-  if (typeof notifPollTimer?.unref === 'function') notifPollTimer.unref();
-  const unsubServerNotifSync = () => {
-    clearInterval(notifPollTimer);
-  };
-
   activeUnsubscribers.push(
     unsubUser,
     unsubClients,
@@ -1615,8 +1603,7 @@ export function startRealtimeSync(userId, options = {}) {
     unsubActivities,
     unsubTasks,
     unsubWeeklyReports,
-    unsubCredits,
-    unsubServerNotifSync
+    unsubCredits
   );
 }
 
@@ -1628,6 +1615,7 @@ export function stopRealtimeSync() {
   _quotaToastShown = false;
   _hydrationInFlightPromise = null;
   _hydrationInFlightUid = null;
+  _lastSyncedStaffPolicyFpByTenant.clear();
   _isFlushingQueue = false;
   _activeStreamUserId = null;
   _streamHealthy = false;
@@ -1718,12 +1706,6 @@ export async function syncOnlineRecovery(userIdOverride = null, options = {}) {
         }
         if (typeof notifMod.recoverPendingPushOutbox === 'function') {
           await notifMod.recoverPendingPushOutbox();
-        }
-        if (typeof notifMod.fetchNotificationsViaApi === 'function') {
-          await notifMod.fetchNotificationsViaApi({ triggerIncoming: true }).catch(() => {});
-        }
-        if (typeof notifMod.fetchPushDevicesViaApi === 'function') {
-          await notifMod.fetchPushDevicesViaApi().catch(() => {});
         }
         if (
           S.pushPermissionState === 'granted' &&
@@ -1830,9 +1812,6 @@ export async function reconnectRealtimeSync() {
   }
 
   await loadDataFromFirestore(activeAuthUser);
-  fetchNotificationsViaApi({ triggerIncoming: true }).catch(() => {});
-  fetchPushDevicesViaApi().catch(() => {});
-  recoverPendingPushOutbox().catch(() => {});
   return !_quotaBlocked;
 }
 

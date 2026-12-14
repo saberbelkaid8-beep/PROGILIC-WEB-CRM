@@ -83,6 +83,103 @@ function isPreconditionConflictError(err) {
   );
 }
 
+const inFlightReadsByClient = new WeakMap();
+
+function withInFlightReadDedup(firestoreClient, key, fn) {
+  if (!firestoreClient || typeof firestoreClient !== 'object') return fn();
+  let map = inFlightReadsByClient.get(firestoreClient);
+  if (!map) {
+    map = new Map();
+    inFlightReadsByClient.set(firestoreClient, map);
+  }
+  if (map.has(key)) return map.get(key);
+  const promise = Promise.resolve().then(fn).finally(() => {
+    map.delete(key);
+  });
+  map.set(key, promise);
+  return promise;
+}
+
+export function isUpstreamFirestoreQuotaError(err) {
+  if (!err) return false;
+  if (err.isQuotaExceeded === true) return true;
+  const status = Number(err.status || err.statusCode || 0);
+  if (status === 429) return true;
+  const code = String(err.code || '').toLowerCase();
+  if (code === 'resource-exhausted' || code === 'resource_exhausted' || code === 'firestore_quota_exceeded') {
+    return true;
+  }
+  const msg = String(err.message || err || '').toLowerCase();
+  return msg.includes('quota exceeded') || msg.includes('quota limit exceeded') || msg.includes('resource_exhausted');
+}
+
+function quotaExceededApiResponse(err, fallbackMsg = 'تم تجاوز الحصة اليومية لـ Firestore مؤقتاً.') {
+  return {
+    status: 429,
+    headers: { 'Retry-After': '300' },
+    body: {
+      error: fallbackMsg,
+      code: 'FIRESTORE_QUOTA_EXCEEDED',
+      detail: String(err?.message || '').slice(0, 200)
+    }
+  };
+}
+
+function handleEmployeesLookupError(err, logTag, defaultMsg) {
+  if (isUpstreamFirestoreQuotaError(err)) {
+    console.warn(`[PushCore] Firestore employees quota exceeded (${err?.status || 429}) for ${logTag}:`, err?.message || err);
+    return quotaExceededApiResponse(err);
+  }
+  const upstreamStatus = Number(err?.status || 0);
+  const isPermErr = upstreamStatus === 401 || upstreamStatus === 403;
+  console.warn(
+    `[PushCore] Firestore employees lookup failed (${upstreamStatus || 'ERR'}) for ${logTag}:`,
+    err?.message || err
+  );
+  return {
+    status: 500,
+    body: {
+      error: defaultMsg,
+      code: isPermErr ? 'FIRESTORE_PERMISSION_ERROR' : 'FIRESTORE_UNAVAILABLE',
+      detail: String(err?.message || '').slice(0, 200)
+    }
+  };
+}
+
+async function loadEmployeesCollection(firestoreClient, uid, idToken) {
+  return withInFlightReadDedup(firestoreClient, `empList:${uid}`, () =>
+    firestoreClient.listCollection(`users/${uid}/employees`, idToken)
+  );
+}
+
+async function loadSingleEmployeeOrFallback({
+  firestoreClient,
+  uid,
+  staffIdOrUsername,
+  idToken,
+  allowCollectionFallback = false
+}) {
+  const key = String(staffIdOrUsername || '').trim();
+  if (!key) return null;
+
+  if (SAFE_ID_REGEX.test(key) && typeof firestoreClient.getDocument === 'function') {
+    const doc = await withInFlightReadDedup(firestoreClient, `emp:${uid}:${key}`, () =>
+      firestoreClient.getDocument(`users/${uid}/employees/${key}`, idToken)
+    );
+    if (doc) {
+      return doc.id ? doc : { ...doc, id: key };
+    }
+    if (!allowCollectionFallback) return null;
+  }
+
+  const employees = await loadEmployeesCollection(firestoreClient, uid, idToken);
+  return (
+    employees.find(
+      (e) => e && (String(e.id) === key || (allowCollectionFallback && String(e.username || '') === key))
+    ) || null
+  );
+}
+
 /**
  * Exact write/mutate/governance permissions required to emit each CRM event.
  * View-only permissions (`*.view`, `contacts.view_history`, etc.) are NEVER sufficient.
@@ -279,6 +376,9 @@ export async function verifyActivityForDispatch({ uid, rawNotif, callerStaff, id
   try {
     activityDoc = await firestoreClient.getDocument(`users/${uid}/activities/${activityId}`, idToken);
   } catch (err) {
+    if (isUpstreamFirestoreQuotaError(err)) {
+      return { ok: false, status: 429, code: 'FIRESTORE_QUOTA_EXCEEDED', error: 'تم تجاوز الحصة اليومية لـ Firestore مؤقتاً.' };
+    }
     return { ok: false, status: 502, error: err?.message || 'تعذر التحقق من سجل النشاط في Firestore.' };
   }
 
@@ -465,6 +565,9 @@ export async function verifyBusinessEntityForActivity({ uid, activityDoc, rawNot
 
     return { ok: false, status: 403, error: 'نوع الحدث غير مدعوم لإصدار الإشعارات.' };
   } catch (err) {
+    if (isUpstreamFirestoreQuotaError(err)) {
+      return { ok: false, status: 429, code: 'FIRESTORE_QUOTA_EXCEEDED', error: 'تم تجاوز الحصة اليومية لـ Firestore مؤقتاً.' };
+    }
     return { ok: false, status: 502, error: err?.message || 'تعذر التحقق من الكيان المرتبط بالإشعار في Firestore.' };
   }
 }
@@ -776,15 +879,25 @@ export async function runOutboxRecoveryForTenant({
     VAPID_PRIVATE_KEY: envSecrets.VAPID_PRIVATE_KEY || ''
   };
 
-  const [outboxList, employees, devices] = await Promise.all([
-    firestoreClient.listCollection(`users/${uid}/pushOutbox`, idToken),
-    firestoreClient.listCollection(`users/${uid}/employees`, idToken),
-    firestoreClient.listCollection(`users/${uid}/pushDevices`, idToken)
-  ]);
-
-  const staffMap = new Map();
-  for (const emp of employees) {
-    if (emp && emp.id) staffMap.set(String(emp.id), emp);
+  let outboxList = [];
+  try {
+    outboxList = await firestoreClient.listCollection(`users/${uid}/pushOutbox`, idToken, {
+      where: { field: 'status', op: 'IN', values: ['partial', 'failed', 'processing'] },
+      maxDocs: 50,
+      pageSize: 50
+    });
+  } catch (err) {
+    if (isUpstreamFirestoreQuotaError(err)) {
+      return {
+        ok: false,
+        status: 429,
+        code: 'FIRESTORE_QUOTA_EXCEEDED',
+        error: 'تم تجاوز الحصة اليومية لـ Firestore مؤقتاً.',
+        recovered: 0,
+        sentCount: 0
+      };
+    }
+    throw err;
   }
 
   const pendingItems = outboxList
@@ -813,6 +926,43 @@ export async function runOutboxRecoveryForTenant({
       return false;
     })
     .slice(0, Math.max(1, Math.min(50, maxItems)));
+
+  if (pendingItems.length === 0) {
+    return {
+      ok: true,
+      status: 200,
+      pendingChecked: 0,
+      processedCount: 0,
+      sentCount: 0,
+      recoveredIds: []
+    };
+  }
+
+  let employees = [];
+  let devices = [];
+  try {
+    [employees, devices] = await Promise.all([
+      loadEmployeesCollection(firestoreClient, uid, idToken),
+      firestoreClient.listCollection(`users/${uid}/pushDevices`, idToken)
+    ]);
+  } catch (err) {
+    if (isUpstreamFirestoreQuotaError(err)) {
+      return {
+        ok: false,
+        status: 429,
+        code: 'FIRESTORE_QUOTA_EXCEEDED',
+        error: 'تم تجاوز الحصة اليومية لـ Firestore مؤقتاً.',
+        recovered: 0,
+        sentCount: 0
+      };
+    }
+    throw err;
+  }
+
+  const staffMap = new Map();
+  for (const emp of employees) {
+    if (emp && emp.id) staffMap.set(String(emp.id), emp);
+  }
 
   let processedCount = 0;
   let totalSentCount = 0;
@@ -1190,25 +1340,6 @@ export async function handlePushApiRequest({
   // 4. Staff Session Issuance & Privileged Switch Endpoint
   if (cleanRoute === 'staff-session') {
     const action = String(body?.action || 'login').trim();
-    let employees;
-    try {
-      employees = await firestoreClient.listCollection(`users/${uid}/employees`, idToken);
-    } catch (err) {
-      const upstreamStatus = Number(err?.status || 0);
-      const isPermErr = upstreamStatus === 401 || upstreamStatus === 403;
-      console.warn(
-        `[PushCore] Firestore employees lookup failed (${upstreamStatus || 'ERR'}) for staff-session:`,
-        err?.message || err
-      );
-      return {
-        status: 500,
-        body: {
-          error: 'تعذر التحقق من سجل الموظفين في Firestore.',
-          code: isPermErr ? 'FIRESTORE_PERMISSION_ERROR' : 'FIRESTORE_UNAVAILABLE',
-          detail: String(err?.message || '').slice(0, 200)
-        }
-      };
-    }
 
     if (action === 'switch') {
       const callerToken = getHeader('x-staff-session');
@@ -1219,7 +1350,19 @@ export async function handlePushApiRequest({
         return { status: 401, body: { error: err?.message || 'جلسة المسؤول العام مطلوبة لتبديل الحساب.' } };
       }
 
-      const callerDoc = employees.find((e) => e && String(e.id) === String(callerClaims.staffId));
+      let callerDoc = null;
+      try {
+        callerDoc = await loadSingleEmployeeOrFallback({
+          firestoreClient,
+          uid,
+          staffIdOrUsername: callerClaims.staffId,
+          idToken,
+          allowCollectionFallback: false
+        });
+      } catch (err) {
+        return handleEmployeesLookupError(err, 'staff-session', 'تعذر التحقق من سجل الموظفين في Firestore.');
+      }
+
       if (!callerDoc || callerDoc.status === 'معطل' || callerDoc.status === 'inactive') {
         return { status: 403, body: { error: 'حساب المسؤول غير صالح أو معطل.' } };
       }
@@ -1239,7 +1382,22 @@ export async function handlePushApiRequest({
       }
 
       const targetId = String(body?.targetStaffId || body?.staffId || '').trim().slice(0, 128);
-      const targetDoc = employees.find((e) => e && (String(e.id) === targetId || String(e.username || '') === targetId));
+      let targetDoc = null;
+      if (targetId === String(callerDoc.id)) {
+        targetDoc = callerDoc;
+      } else {
+        try {
+          targetDoc = await loadSingleEmployeeOrFallback({
+            firestoreClient,
+            uid,
+            staffIdOrUsername: targetId,
+            idToken,
+            allowCollectionFallback: true
+          });
+        } catch (err) {
+          return handleEmployeesLookupError(err, 'staff-session', 'تعذر التحقق من سجل الموظفين في Firestore.');
+        }
+      }
       if (!targetDoc) {
         return { status: 404, body: { error: 'الموظف المطلوب غير موجود في السحابة.' } };
       }
@@ -1276,7 +1434,19 @@ export async function handlePushApiRequest({
         return { status: 401, body: { error: err?.message || 'جلسة الموظف مطلوبة لإلغاء الصلاحية.' } };
       }
 
-      const callerDoc = employees.find((e) => e && String(e.id) === String(callerClaims.staffId));
+      let callerDoc = null;
+      try {
+        callerDoc = await loadSingleEmployeeOrFallback({
+          firestoreClient,
+          uid,
+          staffIdOrUsername: callerClaims.staffId,
+          idToken,
+          allowCollectionFallback: false
+        });
+      } catch (err) {
+        return handleEmployeesLookupError(err, 'staff-session', 'تعذر التحقق من سجل الموظفين في Firestore.');
+      }
+
       if (!callerDoc || callerDoc.status === 'معطل' || callerDoc.status === 'inactive') {
         return { status: 403, body: { error: 'حساب الموظف غير صالح أو معطل.' } };
       }
@@ -1293,7 +1463,22 @@ export async function handlePushApiRequest({
       }
 
       const requestedTargetId = String(body?.targetStaffId || body?.staffId || callerDoc.id).trim().slice(0, 128);
-      const targetDoc = employees.find((e) => e && (String(e.id) === requestedTargetId || String(e.username || '') === requestedTargetId));
+      let targetDoc = null;
+      if (requestedTargetId === String(callerDoc.id)) {
+        targetDoc = callerDoc;
+      } else {
+        try {
+          targetDoc = await loadSingleEmployeeOrFallback({
+            firestoreClient,
+            uid,
+            staffIdOrUsername: requestedTargetId,
+            idToken,
+            allowCollectionFallback: true
+          });
+        } catch (err) {
+          return handleEmployeesLookupError(err, 'staff-session', 'تعذر التحقق من سجل الموظفين في Firestore.');
+        }
+      }
       if (!targetDoc) {
         return { status: 404, body: { error: 'الموظف المطلوب غير موجود في السحابة.' } };
       }
@@ -1328,6 +1513,7 @@ export async function handlePushApiRequest({
           }
         };
       } catch (err) {
+        if (isUpstreamFirestoreQuotaError(err)) return quotaExceededApiResponse(err);
         return { status: 502, body: { error: err?.message || 'تعذر تحديث إصدار الجلسة في Firestore.' } };
       }
     }
@@ -1339,9 +1525,19 @@ export async function handlePushApiRequest({
         return { status: 400, body: { error: 'معرف الموظف وكلمة المرور مطلوبان.' } };
       }
 
-      const targetDoc = employees.find(
-        (e) => e && (String(e.id) === requestedStaffId || String(e.username || '') === requestedStaffId)
-      );
+      let targetDoc = null;
+      try {
+        targetDoc = await loadSingleEmployeeOrFallback({
+          firestoreClient,
+          uid,
+          staffIdOrUsername: requestedStaffId,
+          idToken,
+          allowCollectionFallback: true
+        });
+      } catch (err) {
+        return handleEmployeesLookupError(err, 'staff-session', 'تعذر التحقق من سجل الموظفين في Firestore.');
+      }
+
       if (!targetDoc) {
         return { status: 404, body: { error: 'الموظف غير موجود في هذا الحساب.' } };
       }
@@ -1399,7 +1595,19 @@ export async function handlePushApiRequest({
         };
       }
 
-      const targetDoc = employees.find((e) => e && String(e.id) === String(staffClaims.staffId));
+      let targetDoc = null;
+      try {
+        targetDoc = await loadSingleEmployeeOrFallback({
+          firestoreClient,
+          uid,
+          staffIdOrUsername: staffClaims.staffId,
+          idToken,
+          allowCollectionFallback: false
+        });
+      } catch (err) {
+        return handleEmployeesLookupError(err, 'staff-session', 'تعذر التحقق من سجل الموظفين في Firestore.');
+      }
+
       if (!targetDoc) {
         return {
           status: 404,
@@ -1464,32 +1672,32 @@ export async function handlePushApiRequest({
     return { status: 401, body: { error: err?.message || 'جلسة الموظف مفقودة أو غير صالحة (X-Staff-Session).' } };
   }
 
-  let employees;
-  try {
-    employees = await firestoreClient.listCollection(`users/${uid}/employees`, idToken);
-  } catch (err) {
-    const upstreamStatus = Number(err?.status || 0);
-    const isPermErr = upstreamStatus === 401 || upstreamStatus === 403;
-    console.warn(
-      `[PushCore] Firestore employees lookup failed (${upstreamStatus || 'ERR'}) for route=${cleanRoute}:`,
-      err?.message || err
-    );
-    return {
-      status: 500,
-      body: {
-        error: 'تعذر قراءة صلاحيات الموظفين الموثوقة من Firestore.',
-        code: isPermErr ? 'FIRESTORE_PERMISSION_ERROR' : 'FIRESTORE_UNAVAILABLE',
-        detail: String(err?.message || '').slice(0, 200)
-      }
-    };
-  }
-
+  const needsFullStaffMap = cleanRoute === 'dispatch';
   const staffMap = new Map();
-  for (const emp of employees) {
-    if (emp && emp.id) staffMap.set(String(emp.id), emp);
+  let callerStaff = null;
+  try {
+    if (needsFullStaffMap) {
+      const employees = await loadEmployeesCollection(firestoreClient, uid, idToken);
+      for (const emp of employees) {
+        if (emp && emp.id) staffMap.set(String(emp.id), emp);
+      }
+      callerStaff = staffMap.get(String(staffClaims.staffId)) || null;
+    } else {
+      callerStaff = await loadSingleEmployeeOrFallback({
+        firestoreClient,
+        uid,
+        staffIdOrUsername: staffClaims.staffId,
+        idToken,
+        allowCollectionFallback: false
+      });
+      if (callerStaff && callerStaff.id) {
+        staffMap.set(String(callerStaff.id), callerStaff);
+      }
+    }
+  } catch (err) {
+    return handleEmployeesLookupError(err, `route=${cleanRoute}`, 'تعذر قراءة صلاحيات الموظفين الموثوقة من Firestore.');
   }
 
-  const callerStaff = staffMap.get(String(staffClaims.staffId));
   if (!callerStaff) {
     return { status: 403, body: { error: 'تم حذف حساب الموظف من المنصة (غير مصرح به).' } };
   }
@@ -1527,8 +1735,14 @@ export async function handlePushApiRequest({
   if (cleanRoute === 'notifications') {
     let rawNotifs = [];
     try {
-      rawNotifs = await firestoreClient.listCollection(`users/${uid}/notifications`, idToken);
+      rawNotifs = await firestoreClient.listCollection(`users/${uid}/notifications`, idToken, {
+        orderByField: 'createdAt',
+        direction: 'DESCENDING',
+        maxDocs: 100,
+        pageSize: 100
+      });
     } catch (err) {
+      if (isUpstreamFirestoreQuotaError(err)) return quotaExceededApiResponse(err, 'تعذر قراءة الإشعارات: تم تجاوز حصة Firestore مؤقتاً.');
       return { status: 502, body: { error: err?.message || 'تعذر قراءة الإشعارات من Firestore.' } };
     }
 
@@ -1578,8 +1792,14 @@ export async function handlePushApiRequest({
     if (action === 'read-all') {
       let rawNotifs = [];
       try {
-        rawNotifs = await firestoreClient.listCollection(`users/${uid}/notifications`, idToken);
+        rawNotifs = await firestoreClient.listCollection(`users/${uid}/notifications`, idToken, {
+          orderByField: 'createdAt',
+          direction: 'DESCENDING',
+          maxDocs: 100,
+          pageSize: 100
+        });
       } catch (err) {
+        if (isUpstreamFirestoreQuotaError(err)) return quotaExceededApiResponse(err, 'تعذر قراءة الإشعارات: تم تجاوز حصة Firestore مؤقتاً.');
         return { status: 502, body: { error: err?.message || 'تعذر قراءة الإشعارات.' } };
       }
       const visible = filterNotificationsForStaff(rawNotifs, callerStaff, { includeOwnActions: false });
@@ -1600,7 +1820,13 @@ export async function handlePushApiRequest({
       return { status: 400, body: { error: 'Valid notificationId is required' } };
     }
 
-    const targetNotif = await firestoreClient.getDocument(`users/${uid}/notifications/${notificationId}`, idToken);
+    let targetNotif = null;
+    try {
+      targetNotif = await firestoreClient.getDocument(`users/${uid}/notifications/${notificationId}`, idToken);
+    } catch (err) {
+      if (isUpstreamFirestoreQuotaError(err)) return quotaExceededApiResponse(err, 'تعذر قراءة الإشعار: تم تجاوز حصة Firestore مؤقتاً.');
+      return { status: 502, body: { error: err?.message || 'تعذر قراءة الإشعار من Firestore.' } };
+    }
     if (!targetNotif) {
       return { status: 404, body: { error: 'الإشعار المطلوب غير موجود.' } };
     }
@@ -1620,10 +1846,15 @@ export async function handlePushApiRequest({
       ? existingArr
       : [...existingArr, callerId].slice(0, 50);
 
-    await firestoreClient.setDocument(`users/${uid}/notifications/${notificationId}`, {
-      ...targetNotif,
-      [field]: nextArr
-    }, idToken);
+    try {
+      await firestoreClient.setDocument(`users/${uid}/notifications/${notificationId}`, {
+        ...targetNotif,
+        [field]: nextArr
+      }, idToken);
+    } catch (err) {
+      if (isUpstreamFirestoreQuotaError(err)) return quotaExceededApiResponse(err, 'تعذر تحديث الإشعار: تم تجاوز حصة Firestore مؤقتاً.');
+      return { status: 502, body: { error: err?.message || 'تعذر تحديث حالة الإشعار في Firestore.' } };
+    }
 
     return { status: 200, body: { ok: true, notificationId, [field]: nextArr } };
   }
@@ -1634,6 +1865,7 @@ export async function handlePushApiRequest({
     try {
       rawDevices = await firestoreClient.listCollection(`users/${uid}/pushDevices`, idToken);
     } catch (err) {
+      if (isUpstreamFirestoreQuotaError(err)) return quotaExceededApiResponse(err, 'تعذر قراءة الأجهزة: تم تجاوز حصة Firestore مؤقتاً.');
       return { status: 502, body: { error: err?.message || 'تعذر قراءة الأجهزة المسجلة.' } };
     }
 
@@ -1693,7 +1925,20 @@ export async function handlePushApiRequest({
       return { status: 403, body: { error: 'لا يمكنك ربط جهاز بحساب موظف آخر.' } };
     }
 
-    const targetStaff = staffMap.get(requestedStaffId) || callerStaff;
+    let targetStaff = callerStaff;
+    if (requestedStaffId !== String(callerStaff.id)) {
+      try {
+        targetStaff = (await loadSingleEmployeeOrFallback({
+          firestoreClient,
+          uid,
+          staffIdOrUsername: requestedStaffId,
+          idToken,
+          allowCollectionFallback: true
+        })) || callerStaff;
+      } catch (err) {
+        if (isUpstreamFirestoreQuotaError(err)) return quotaExceededApiResponse(err);
+      }
+    }
     if (targetStaff.status === 'معطل' || targetStaff.status === 'inactive') {
       return { status: 403, body: { error: 'لا يمكن ربط جهاز بموظف معطل.' } };
     }
@@ -1706,6 +1951,7 @@ export async function handlePushApiRequest({
       existing = existingMeta?.data || null;
       existingUpdateTime = existingMeta?.updateTime || '';
     } catch (readErr) {
+      if (isUpstreamFirestoreQuotaError(readErr)) return quotaExceededApiResponse(readErr);
       return { status: 502, body: { error: readErr?.message || 'Failed reading device record' } };
     }
 
@@ -1807,6 +2053,7 @@ export async function handlePushApiRequest({
         const latest = await firestoreClient.getDocument(devicePath, idToken).catch(() => existing);
         return buildStalePrefsResponse(latest || existing);
       }
+      if (isUpstreamFirestoreQuotaError(err)) return quotaExceededApiResponse(err);
       return { status: 502, body: { error: err?.message || 'Failed saving device to Firestore' } };
     }
 
@@ -1898,6 +2145,7 @@ export async function handlePushApiRequest({
     try {
       existing = await firestoreClient.getDocument(`users/${uid}/pushDevices/${deviceId}`, idToken);
     } catch (err) {
+      if (isUpstreamFirestoreQuotaError(err)) return quotaExceededApiResponse(err);
       return { status: 502, body: { error: err?.message || 'Failed reading device record' } };
     }
 
@@ -1954,6 +2202,7 @@ export async function handlePushApiRequest({
         );
       }
     } catch (err) {
+      if (isUpstreamFirestoreQuotaError(err)) return quotaExceededApiResponse(err);
       return { status: 502, body: { error: err?.message || 'Failed updating device record' } };
     }
 
@@ -2010,7 +2259,10 @@ export async function handlePushApiRequest({
       firestoreClient
     });
     if (!actCheck.ok) {
-      return { status: actCheck.status || 403, body: { error: actCheck.error } };
+      return {
+        status: actCheck.status || 403,
+        body: { error: actCheck.error, ...(actCheck.code ? { code: actCheck.code } : {}) }
+      };
     }
 
     // Verify real underlying business entity exists in Firestore
@@ -2022,7 +2274,10 @@ export async function handlePushApiRequest({
       firestoreClient
     });
     if (!entityCheck.ok) {
-      return { status: entityCheck.status || 403, body: { error: entityCheck.error } };
+      return {
+        status: entityCheck.status || 403,
+        body: { error: entityCheck.error, ...(entityCheck.code ? { code: entityCheck.code } : {}) }
+      };
     }
 
     const notif = buildAuthoritativeNotification(
@@ -2140,6 +2395,7 @@ export async function handlePushApiRequest({
         }
       }
     } catch (err) {
+      if (isUpstreamFirestoreQuotaError(err)) return quotaExceededApiResponse(err);
       return { status: 502, body: { error: err?.message || 'Failed recording durable idempotency lock' } };
     }
 
@@ -2148,6 +2404,7 @@ export async function handlePushApiRequest({
       try {
         await firestoreClient.setDocument(`users/${uid}/notifications/${effectiveNotif.id}`, effectiveNotif, idToken);
       } catch (err) {
+        if (isUpstreamFirestoreQuotaError(err)) return quotaExceededApiResponse(err);
         return { status: 502, body: { error: err?.message || 'Failed saving authoritative notification to Firestore' } };
       }
     }
@@ -2157,6 +2414,7 @@ export async function handlePushApiRequest({
     try {
       devices = await firestoreClient.listCollection(`users/${uid}/pushDevices`, idToken);
     } catch (err) {
+      if (isUpstreamFirestoreQuotaError(err)) return quotaExceededApiResponse(err);
       return { status: 502, body: { error: err?.message || 'Failed reading registered devices from Firestore' } };
     }
 
@@ -2278,6 +2536,7 @@ export async function handlePushApiRequest({
       if (isPreconditionConflictError(err)) {
         return buildInProgressResponse();
       }
+      if (isUpstreamFirestoreQuotaError(err)) return quotaExceededApiResponse(err);
       return { status: 502, body: { error: err?.message || 'Failed recording durable push outbox record' } };
     }
 
@@ -2319,6 +2578,7 @@ export async function handlePushApiRequest({
       if (isPreconditionConflictError(err)) {
         return buildInProgressResponse();
       }
+      if (isUpstreamFirestoreQuotaError(err)) return quotaExceededApiResponse(err);
       return { status: 502, body: { error: err?.message || 'Failed persisting push delivery checkpoint' } };
     }
 
@@ -2369,6 +2629,7 @@ export async function handlePushApiRequest({
         currentOutboxUpdateTime ? { updateTime: currentOutboxUpdateTime } : {}
       );
     } catch (err) {
+      if (isUpstreamFirestoreQuotaError(err)) return quotaExceededApiResponse(err);
       return { status: 502, body: { error: err?.message || 'Failed finalizing durable push outbox record' } };
     }
 
@@ -2410,6 +2671,7 @@ export async function handlePushApiRequest({
     try {
       devices = await firestoreClient.listCollection(`users/${uid}/pushDevices`, idToken);
     } catch (err) {
+      if (isUpstreamFirestoreQuotaError(err)) return quotaExceededApiResponse(err);
       return { status: 502, body: { error: err?.message || 'Failed loading devices from Firestore' } };
     }
 

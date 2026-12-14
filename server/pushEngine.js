@@ -19,6 +19,11 @@ let cachedCertsExpiresAt = 0;
 let runtimeDevVapidKeys = null;
 let loggedDevVapidNotice = false;
 const activeTenantContexts = new Map();
+const outboxDirtyTenants = new Set();
+const lastCleanOutboxCheckByTenant = new Map();
+const IDLE_OUTBOX_RESCAN_MS = 30 * 60_000;
+const QUOTA_COOLDOWN_MS = 5 * 60_000;
+let schedulerQuotaCooldownUntilMs = 0;
 
 function trackActiveTenantToken(uid, idToken, expSec = 0) {
   if (!uid || !idToken) return;
@@ -305,6 +310,13 @@ export function attachPushApiMiddlewares(middlewares, options = {}) {
         }
       }
 
+      const baseVerifyForReq = async (token) => {
+        const authUser = await wrappedVerifyIdToken(token);
+        if (authUser?.uid) reqUid = String(authUser.uid);
+        return authUser;
+      };
+      let reqUid = '';
+
       const secretOpts = { ignoreDotEnv: Boolean(options.ignoreDotEnv) };
       const { isProd, priv, sessionSecret, cronSecret } = getEffectiveSecrets(secretOpts);
       const result = await handlePushApiRequest({
@@ -314,7 +326,7 @@ export function attachPushApiMiddlewares(middlewares, options = {}) {
         body,
         clientIp: resolveClientIp(req),
         getVapidConfig: options.getVapidConfig || (() => getVapidConfig(secretOpts)),
-        verifyIdToken: wrappedVerifyIdToken,
+        verifyIdToken: baseVerifyForReq,
         firestoreClient,
         sendPushNotification: sendPushFn,
         envSecrets: {
@@ -325,6 +337,21 @@ export function attachPushApiMiddlewares(middlewares, options = {}) {
         requireSecretInProd: options.requireSecretInProd ?? isProd,
         retryDelayMs: options.retryDelayMs ?? 150
       });
+
+      if (result.status === 429 && result.body?.code === 'FIRESTORE_QUOTA_EXCEEDED') {
+        schedulerQuotaCooldownUntilMs = Date.now() + QUOTA_COOLDOWN_MS;
+      } else if (reqUid && routeName === 'dispatch') {
+        const outboxSt = String(result.body?.outboxStatus || '');
+        if (outboxSt === 'partial' || outboxSt === 'failed' || result.status >= 500) {
+          outboxDirtyTenants.add(reqUid);
+          lastCleanOutboxCheckByTenant.delete(reqUid);
+        }
+      } else if (reqUid && routeName === 'recover-outbox' && result.status === 200) {
+        if (Number(result.body?.pendingChecked || 0) === 0) {
+          outboxDirtyTenants.delete(reqUid);
+          lastCleanOutboxCheckByTenant.set(reqUid, Date.now());
+        }
+      }
 
       if (result.status >= 400) {
         console.warn(`[PushEngine] ${req.method} /api/push/${routeName} -> ${result.status}`, result.body);
@@ -356,6 +383,11 @@ export function startAutonomousOutboxScheduler(options = {}) {
 
   const runCycle = async () => {
     if (running) return { skipped: true, recovered: 0 };
+    const hasExplicitContexts = Array.isArray(options.tenantContexts);
+    const nowStart = Date.now();
+    if (!hasExplicitContexts && nowStart < schedulerQuotaCooldownUntilMs) {
+      return { skipped: true, reason: 'quota_cooldown', recovered: 0 };
+    }
     running = true;
     let totalSent = 0;
     let tenantsChecked = 0;
@@ -366,16 +398,23 @@ export function startAutonomousOutboxScheduler(options = {}) {
         VAPID_PRIVATE_KEY: options.vapidPrivateKey ?? priv,
         CRON_SECRET: options.cronSecret ?? cronSecret
       };
-      const sourceContexts = Array.isArray(options.tenantContexts)
+      const sourceContexts = hasExplicitContexts
         ? options.tenantContexts
         : Array.from(activeTenantContexts.values());
 
       const now = Date.now();
       for (const ctx of sourceContexts) {
         if (!ctx || !ctx.uid) continue;
-        if (ctx.expiresAtMs && ctx.expiresAtMs <= now + 10_000) {
+        if (!hasExplicitContexts && ctx.expiresAtMs && ctx.expiresAtMs <= now + 10_000) {
           activeTenantContexts.delete(String(ctx.uid));
           continue;
+        }
+        const tenantId = String(ctx.uid);
+        if (!hasExplicitContexts && !outboxDirtyTenants.has(tenantId)) {
+          const lastCleanMs = Number(lastCleanOutboxCheckByTenant.get(tenantId) || 0);
+          if (lastCleanMs > 0 && (now - lastCleanMs) < IDLE_OUTBOX_RESCAN_MS) {
+            continue;
+          }
         }
         tenantsChecked++;
         const res = await runOutboxRecoveryForTenant({
@@ -387,7 +426,18 @@ export function startAutonomousOutboxScheduler(options = {}) {
           envSecrets,
           requireSecretInProd: options.requireSecretInProd ?? isProd,
           retryDelayMs: options.retryDelayMs ?? 150
-        }).catch(() => ({ sentCount: 0 }));
+        }).catch((err) => ({ status: Number(err?.status || 500), sentCount: 0 }));
+
+        if (res?.status === 429 || res?.code === 'FIRESTORE_QUOTA_EXCEEDED') {
+          schedulerQuotaCooldownUntilMs = Date.now() + QUOTA_COOLDOWN_MS;
+          break;
+        }
+        if (!hasExplicitContexts && res?.ok) {
+          if (Number(res.pendingChecked || 0) === 0) {
+            outboxDirtyTenants.delete(tenantId);
+            lastCleanOutboxCheckByTenant.set(tenantId, Date.now());
+          }
+        }
         totalSent += Number(res?.sentCount || 0);
       }
       return { skipped: false, tenantsChecked, totalSent };

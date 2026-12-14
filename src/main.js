@@ -396,8 +396,9 @@ window.addEventListener('offline', () => {
 function handleWakeRecovery() {
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  if (S.quotaExceeded || (typeof globalThis !== 'undefined' && globalThis.__progilicFirestoreQuotaExceeded)) return;
   const now = Date.now();
-  if (now - _lastWakeRecoveryAt < 15_000) return;
+  if (now - _lastWakeRecoveryAt < 120_000) return;
   const hasPending = Number(S.pendingSyncCount || (Array.isArray(S.syncQueue) ? S.syncQueue.length : 0) || 0) > 0;
   const needsRecovery =
     !S.isOnline ||
@@ -429,12 +430,6 @@ function handleWakeRecovery() {
         .then((mod) => {
           if (S.pushPermissionState === 'granted' && (S.pushCloudRegistered === false || !S.pushSubscribedOnDevice)) {
             mod.refreshLocalPushSubscriptionState?.({ autoHeal: true }).catch(() => {});
-          }
-          if (typeof mod.recoverPendingPushOutbox === 'function') {
-            mod.recoverPendingPushOutbox().catch(() => {});
-          }
-          if (typeof mod.fetchNotificationsViaApi === 'function') {
-            mod.fetchNotificationsViaApi({ triggerIncoming: true }).catch(() => {});
           }
         })
         .catch(() => {});

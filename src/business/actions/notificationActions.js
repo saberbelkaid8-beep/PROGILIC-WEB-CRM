@@ -1,4 +1,4 @@
-import { S, currentStaffUser, updateState, getActiveTenantId } from '../../state/store.js';
+import { currentStaffUser, getActiveTenantId } from '../../state/store.js';
 import { R } from '../../presentation/render-core.js';
 import {
   enablePushOnCurrentDevice,
@@ -7,25 +7,14 @@ import {
   sendTestPushForCurrentDevice,
   promptInstallPwaApp,
   removeRegisteredDeviceForStaff,
-  markNotificationAsReadInCloud,
-  markAllVisibleNotificationsAsRead,
-  dismissNotificationForCurrentStaff,
-  handleNotificationDeepLink,
   getCurrentDevicePrefs,
   refreshLocalPushSubscriptionState,
-  fetchNotificationsViaApi,
   fetchPushDevicesViaApi
 } from '../notificationService.js';
 import { openModal } from './uiActions.js';
-import { showToast } from '../../utils/toast.js';
 
 export function openNotificationCenter() {
-  refreshLocalPushSubscriptionState().catch(() => {});
-  const tenantId = getActiveTenantId();
-  if (tenantId && tenantId !== 'offline-tenant') {
-    fetchNotificationsViaApi({ triggerIncoming: false }).then(() => R()).catch(() => {});
-  }
-  openModal('notificationCenter');
+  openNotificationSettings();
 }
 
 export function openNotificationSettings() {
@@ -35,43 +24,6 @@ export function openNotificationSettings() {
     fetchPushDevicesViaApi().then(() => R()).catch(() => {});
   }
   openModal('notificationSettings');
-}
-
-export function setNotifFilter(key, val) {
-  if (!['notifFilter', 'notifCategoryFilter'].includes(key)) return;
-  updateState({ [key]: val });
-  R();
-}
-
-export async function markNotificationRead(notificationId) {
-  await markNotificationAsReadInCloud(notificationId);
-  R();
-}
-
-export async function markAllNotificationsRead() {
-  const count = await markAllVisibleNotificationsAsRead();
-  if (count > 0) {
-    showToast(`تم تحديد ${count} إشعار كمقروء ✓`, 'success');
-  }
-  R();
-}
-
-export async function dismissNotification(notificationId) {
-  await dismissNotificationForCurrentStaff(notificationId);
-  R();
-}
-
-export async function openNotificationTarget(notificationId) {
-  const item = (S.notifications || []).find((n) => n && n.id === notificationId);
-  if (!item) return;
-  await markNotificationAsReadInCloud(notificationId);
-  await handleNotificationDeepLink({
-    view: item.deepLinkView,
-    clientId: item.clientId,
-    tab: item.deepLinkTab,
-    entityId: item.entityId,
-    notifId: item.id
-  });
 }
 
 export async function enablePushNotificationsHere() {

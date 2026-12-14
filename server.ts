@@ -80,7 +80,7 @@ async function startServer() {
 
   // Attach authenticated Web Push API routes (/api/push/*) & autonomous outbox scheduler
   attachPushApiMiddlewares(app);
-  startAutonomousOutboxScheduler({ intervalMs: 60_000 });
+  startAutonomousOutboxScheduler({ intervalMs: 300_000 });
 
   // Gemini AI Gateway route (/api/ai)
   app.post('/api/ai', async (req: Request, res: Response) => {

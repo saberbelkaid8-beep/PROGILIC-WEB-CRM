@@ -423,7 +423,8 @@ describe('PWA Session Resume, Permission Stability, SW Readiness & Catch-Up', ()
       expect(registerSpy).toHaveBeenCalledWith('/sw.js', { scope: '/' });
       expect(registerAttempts).toBe(2);
       expect(S.pushCloudRegistered).toBe(true);
-      expect(notificationsCalls.length).toBeGreaterThanOrEqual(1);
+      // In-CRM notifications are disabled: login/device bind must NOT fetch /api/push/notifications
+      expect(notificationsCalls).toHaveLength(0);
 
       // Verify executeOutboxDelivery assigns unique tag = notif.id rather than shared idempotencyKey
       const peerSub = await makeFakeSub('peer-android');

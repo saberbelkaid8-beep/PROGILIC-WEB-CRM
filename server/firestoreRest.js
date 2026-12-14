@@ -169,6 +169,25 @@ export function createFirestoreRestClient(options = {}) {
     };
   }
 
+  function buildFirestoreApiError(res, fallbackPrefix) {
+    const apiErr = Array.isArray(res.json) ? res.json[0]?.error : res.json?.error;
+    const msg = apiErr?.message || `${fallbackPrefix} (${res.status})`;
+    const err = new Error(msg);
+    err.status = res.status;
+    const lowerMsg = String(msg).toLowerCase();
+    const apiStatus = String(apiErr?.status || '').toUpperCase();
+    if (
+      res.status === 429 ||
+      apiStatus === 'RESOURCE_EXHAUSTED' ||
+      lowerMsg.includes('quota exceeded') ||
+      lowerMsg.includes('quota limit exceeded')
+    ) {
+      err.isQuotaExceeded = true;
+      err.code = 'resource-exhausted';
+    }
+    return err;
+  }
+
   return {
     projectId,
     databaseId,
@@ -179,10 +198,7 @@ export function createFirestoreRestClient(options = {}) {
       const res = await requestFirestore(url, idToken, { method: 'GET' });
       if (res.status === 404) return null;
       if (!res.ok) {
-        const msg = res.json?.error?.message || `Firestore GET failed (${res.status})`;
-        const err = new Error(msg);
-        err.status = res.status;
-        throw err;
+        throw buildFirestoreApiError(res, 'Firestore GET failed');
       }
       return decodeFirestoreDocument(res.json);
     },
@@ -192,10 +208,7 @@ export function createFirestoreRestClient(options = {}) {
       const res = await requestFirestore(url, idToken, { method: 'GET' });
       if (res.status === 404) return null;
       if (!res.ok) {
-        const msg = res.json?.error?.message || `Firestore GET failed (${res.status})`;
-        const err = new Error(msg);
-        err.status = res.status;
-        throw err;
+        throw buildFirestoreApiError(res, 'Firestore GET failed');
       }
       return {
         data: decodeFirestoreDocument(res.json),
@@ -203,7 +216,13 @@ export function createFirestoreRestClient(options = {}) {
       };
     },
 
-    async listCollection(collectionPath, idToken, { pageSize = 200 } = {}) {
+    async listCollection(collectionPath, idToken, {
+      pageSize = 200,
+      maxDocs = 0,
+      orderByField = '',
+      direction = 'ASCENDING',
+      where = null
+    } = {}) {
       const segments = String(collectionPath || '').split('/').filter(Boolean);
       if (segments.length === 0) return [];
 
@@ -213,6 +232,7 @@ export function createFirestoreRestClient(options = {}) {
       const safeParent = encodeDocPath(parentPath);
       const runQueryUrl = safeParent ? `${baseUrl}/${safeParent}:runQuery` : `${baseUrl}:runQuery`;
       const pageLimit = Math.max(1, Math.min(300, Number(pageSize) || 200));
+      const hardMaxDocs = Number(maxDocs) > 0 ? Math.max(1, Number(maxDocs)) : 0;
 
       async function listViaGetFallback() {
         const docs = [];
@@ -220,8 +240,10 @@ export function createFirestoreRestClient(options = {}) {
         let pages = 0;
 
         do {
+          const remaining = hardMaxDocs > 0 ? Math.max(1, hardMaxDocs - docs.length) : pageLimit;
+          const reqSize = Math.min(pageLimit, remaining);
           const qs = new URLSearchParams({
-            pageSize: String(pageLimit),
+            pageSize: String(reqSize),
             showMissing: 'false'
           });
           if (pageToken) qs.set('pageToken', pageToken);
@@ -229,35 +251,52 @@ export function createFirestoreRestClient(options = {}) {
           const res = await requestFirestore(url, idToken, { method: 'GET' });
           if (res.status === 404) break;
           if (!res.ok) {
-            const apiErr = Array.isArray(res.json) ? res.json[0]?.error : res.json?.error;
-            const msg = apiErr?.message || `Firestore LIST failed (${res.status})`;
-            const err = new Error(msg);
-            err.status = res.status;
-            throw err;
+            throw buildFirestoreApiError(res, 'Firestore LIST failed');
           }
           const rawDocs = Array.isArray(res.json?.documents) ? res.json.documents : [];
           for (const d of rawDocs) {
             const decoded = decodeFirestoreDocument(d);
-            if (decoded) docs.push(decoded);
+            if (decoded) {
+              docs.push(decoded);
+              if (hardMaxDocs > 0 && docs.length >= hardMaxDocs) break;
+            }
           }
+          if (hardMaxDocs > 0 && docs.length >= hardMaxDocs) break;
           pageToken = res.json?.nextPageToken || '';
           pages++;
         } while (pageToken && pages < 10);
 
-        return docs;
+        return hardMaxDocs > 0 ? docs.slice(0, hardMaxDocs) : docs;
       }
 
       const docs = [];
       let lastDocName = '';
       let pages = 0;
 
+      const safeOrderField = String(orderByField || '').trim() || '__name__';
+      const safeDirection = String(direction || 'ASCENDING').toUpperCase() === 'DESCENDING' ? 'DESCENDING' : 'ASCENDING';
+
       do {
+        const remaining = hardMaxDocs > 0 ? Math.max(1, hardMaxDocs - docs.length) : pageLimit;
+        const reqLimit = Math.min(pageLimit, remaining);
         const structuredQuery = {
           from: [{ collectionId }],
-          orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
-          limit: pageLimit
+          orderBy: [{ field: { fieldPath: safeOrderField }, direction: safeDirection }],
+          limit: reqLimit
         };
-        if (lastDocName) {
+        if (where && typeof where === 'object' && where.field && where.op) {
+          const filterVal = where.op === 'IN' && Array.isArray(where.values)
+            ? { arrayValue: { values: where.values.map((v) => encodeFirestoreValue(v)) } }
+            : encodeFirestoreValue(where.value);
+          structuredQuery.where = {
+            fieldFilter: {
+              field: { fieldPath: String(where.field) },
+              op: String(where.op),
+              value: filterVal
+            }
+          };
+        }
+        if (lastDocName && safeOrderField === '__name__') {
           structuredQuery.startAt = {
             values: [{ referenceValue: lastDocName }],
             before: false
@@ -273,11 +312,7 @@ export function createFirestoreRestClient(options = {}) {
           return await listViaGetFallback();
         }
         if (!res.ok) {
-          const apiErr = Array.isArray(res.json) ? res.json[0]?.error : res.json?.error;
-          const msg = apiErr?.message || `Firestore LIST failed (${res.status})`;
-          const err = new Error(msg);
-          err.status = res.status;
-          throw err;
+          throw buildFirestoreApiError(res, 'Firestore LIST failed');
         }
         if (pages === 0 && !Array.isArray(res.json)) {
           return await listViaGetFallback();
@@ -293,18 +328,27 @@ export function createFirestoreRestClient(options = {}) {
               pageLastDocName = String(row.document.name);
             }
             const decoded = decodeFirestoreDocument(row.document);
-            if (decoded) docs.push(decoded);
+            if (decoded) {
+              docs.push(decoded);
+              if (hardMaxDocs > 0 && docs.length >= hardMaxDocs) break;
+            }
           }
         }
 
-        if (pageDocCount < pageLimit || !pageLastDocName || pageLastDocName === lastDocName) {
+        if (
+          (hardMaxDocs > 0 && docs.length >= hardMaxDocs) ||
+          safeOrderField !== '__name__' ||
+          pageDocCount < reqLimit ||
+          !pageLastDocName ||
+          pageLastDocName === lastDocName
+        ) {
           break;
         }
         lastDocName = pageLastDocName;
         pages++;
       } while (pages < 10);
 
-      return docs;
+      return hardMaxDocs > 0 ? docs.slice(0, hardMaxDocs) : docs;
     },
 
     async createDocument(collectionPath, docId, data, idToken) {

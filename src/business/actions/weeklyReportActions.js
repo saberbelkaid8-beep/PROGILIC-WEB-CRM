@@ -18,7 +18,7 @@ import {
   getWeeklyReportFingerprint
 } from '../weeklyReportService.js';
 
-const AUTO_SYNC_DEBOUNCE_MS = 2500;
+const AUTO_SYNC_DEBOUNCE_MS = 15_000;
 let _autoSyncTimer = null;
 let _autoSyncInFlight = false;
 let _autoSyncQueuedAgain = false;

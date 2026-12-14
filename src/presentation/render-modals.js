@@ -38,7 +38,6 @@ import {
   renderCreditDetailModal
 } from './render-credits.js';
 import {
-  renderNotificationCenterModal,
   renderNotificationSettingsModal
 } from './render-notifications.js';
 
@@ -110,8 +109,7 @@ export function renderModal(){
   if(m==='addCredit'||m==='editCredit')html=renderCreditFormModal();
   if(m==='recordCreditPayment')html=renderRecordCreditPaymentModal();
   if(m==='viewCreditPayments')html=renderCreditDetailModal();
-  if(m==='notificationCenter')html=renderNotificationCenterModal();
-  if(m==='notificationSettings')html=renderNotificationSettingsModal();
+  if(m==='notificationCenter'||m==='notificationSettings')html=renderNotificationSettingsModal();
   if(m==='addTask'||m==='editTask')html=renderTaskModal();
   const isSuperWide = m === 'licensesExplorer';
   const isWide = m === 'geoReport' || m === 'ticketsAndReqs' || m === 'healthScoreExplainer' || m === 'dbPurge' || m === 'clientCleanup' || m === 'viewCreditPayments' || m === 'addCredit' || m === 'editCredit' || m === 'notificationCenter' || m === 'notificationSettings' || isSuperWide;

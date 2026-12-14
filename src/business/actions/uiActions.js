@@ -100,20 +100,23 @@ export async function setView(v) {
     S.view = 'dashboard';
     S.selId = null;
     R();
-    if (clients.some(c => c && !c._subcollectionsLoaded)) {
-      hydrateAllClientSubcollections().catch(console.warn);
-    }
-    const shouldRefreshActs = (!Array.isArray(S.globalActivities) || S.globalActivities.length === 0) &&
+    const realtimeAlreadySynced = Boolean(
+      S.hasConfirmedServerSync ||
+      S.timelineCloudStatus === 'synced' ||
+      S.timelineCloudStatus === 'cached'
+    );
+    const quotaActive = Boolean(S.quotaExceeded || (typeof globalThis !== 'undefined' && globalThis.__progilicFirestoreQuotaExceeded));
+    const shouldRefreshActs = !realtimeAlreadySynced &&
+      (!Array.isArray(S.globalActivities) || S.globalActivities.length === 0) &&
       lastDashboardActivitiesLoadMs === 0 &&
-      !(typeof globalThis !== 'undefined' && globalThis.__progilicFirestoreQuotaExceeded);
+      !quotaActive;
     if (shouldRefreshActs) {
       lastDashboardActivitiesLoadMs = Date.now();
       loadGlobalActivities().then(() => {
         if (S.view === 'dashboard') R();
       }).catch(console.warn);
       loadSavedWeeklyReports().catch(console.warn);
-    } else if ((!Array.isArray(S.weeklyReportHistory) || S.weeklyReportHistory.length === 0) &&
-      !(typeof globalThis !== 'undefined' && globalThis.__progilicFirestoreQuotaExceeded)) {
+    } else if (!realtimeAlreadySynced && (!Array.isArray(S.weeklyReportHistory) || S.weeklyReportHistory.length === 0) && !quotaActive) {
       loadSavedWeeklyReports().catch(console.warn);
     }
     return;
@@ -121,7 +124,9 @@ export async function setView(v) {
   if (v === 'timeline' || v === 'global-timeline') {
     S.view = 'global-timeline';
     S.selId = null;
-    await loadGlobalActivities();
+    if (S.timelineCloudStatus !== 'synced' || !Array.isArray(S.globalActivities) || S.globalActivities.length === 0) {
+      await loadGlobalActivities();
+    }
   } else {
     S.view = v; 
     S.selId = null; 
@@ -459,9 +464,6 @@ export function openGeoReportModal() {
     showToast(t('⚠️ لا تملك صلاحية عرض التقرير الجغرافي للولايات.'), 'error');
     return;
   }
-  if (clients.some(c => c && !c._subcollectionsLoaded)) {
-    hydrateAllClientSubcollections().catch(console.warn);
-  }
   openModal('geoReport');
 }
 
@@ -475,8 +477,17 @@ export function openTicketsAndReqsModal(tab = 'issues', filter = 'all') {
   const safeTab = tab === 'requirements'
     ? (canReqs ? 'requirements' : 'issues')
     : (canIssues ? 'issues' : 'requirements');
-  if (clients.some(c => c && !c._subcollectionsLoaded)) {
-    hydrateAllClientSubcollections().catch(console.warn);
+  const needsTicketsOrReqsHydration = (c) => Boolean(
+    c && !c._subcollectionsLoaded && (
+      Number(c.openIssuesCount || 0) > 0 ||
+      Number(c.solvedIssuesCount || 0) > 0 ||
+      Number(c.requirementsCount || 0) > 0 ||
+      c.openIssuesCount === undefined ||
+      c.requirementsCount === undefined
+    )
+  );
+  if (clients.some(needsTicketsOrReqsHydration)) {
+    hydrateAllClientSubcollections(null, { filterClient: needsTicketsOrReqsHydration }).catch(console.warn);
   }
   openModal('ticketsAndReqs', { tab: safeTab, filter, search: '' });
 }
@@ -494,8 +505,13 @@ export function openLicensesExplorerModal(platform = 'all', version = 'all', typ
     showToast(t('⚠️ لا تملك صلاحية استكشاف التراخيص والمنصات.'), 'error');
     return;
   }
-  if (clients.some(c => c && !c._subcollectionsLoaded)) {
-    hydrateAllClientSubcollections().catch(console.warn);
+  const needsProgramsHydration = (c) => Boolean(
+    c && !c._subcollectionsLoaded &&
+    (c.programsCount === undefined || Number(c.programsCount) > 0) &&
+    (!Array.isArray(c.programs) || c.programs.length === 0)
+  );
+  if (clients.some(needsProgramsHydration)) {
+    hydrateAllClientSubcollections(null, { filterClient: needsProgramsHydration }).catch(console.warn);
   }
   openModal('licensesExplorer', { platform, version, type, search: '' });
 }

@@ -1,14 +1,14 @@
 {
   "appName": "crm",
-  "timestamp": "2026-12-11T11:05:09.539Z",
+  "timestamp": "2026-12-14T20:15:24.721Z",
   "nodeVersion": "v22.23.5",
   "platform": "linux",
   "build": {
-    "durationMs": 1292,
-    "durationSeconds": 1.29,
-    "totalFiles": 19,
-    "totalSizeBytes": 2663351,
-    "totalSizeFormatted": "2.54 MB"
+    "durationMs": 1471,
+    "durationSeconds": 1.47,
+    "totalFiles": 29,
+    "totalSizeBytes": 4838680,
+    "totalSizeFormatted": "4.61 MB"
   },
   "dependencies": {
     "productionCount": 7,
@@ -17,49 +17,74 @@
   },
   "artifacts": [
     {
+      "file": "assets/aistudio/IMG_20261212_182722_110_c93fef3d.png",
+      "sizeBytes": 44772,
+      "sizeFormatted": "43.72 KB"
+    },
+    {
+      "file": "assets/aistudio/PROGILIC_CRM_Repair_Prompts_AR_2203177f.md",
+      "sizeBytes": 40316,
+      "sizeFormatted": "39.37 KB"
+    },
+    {
+      "file": "assets/aistudio/PROGILIC_CRM_Technical_Audit_AR_a169d5be.md",
+      "sizeBytes": 36706,
+      "sizeFormatted": "35.85 KB"
+    },
+    {
+      "file": "assets/aistudio/Screenshot_20261212-182644_a1ab0d85.png",
+      "sizeBytes": 129665,
+      "sizeFormatted": "126.63 KB"
+    },
+    {
+      "file": "assets/aistudio/Screenshot_20261212-183108_2e1c0ad6.png",
+      "sizeBytes": 164691,
+      "sizeFormatted": "160.83 KB"
+    },
+    {
       "file": "assets/aistudio/progilic-logo-p.png",
       "sizeBytes": 103372,
       "sizeFormatted": "100.95 KB"
     },
     {
-      "file": "assets/clientStatus-Gptamo13.js",
-      "sizeBytes": 162017,
-      "sizeFormatted": "158.22 KB"
+      "file": "assets/clientStatus-Bj0a8FU_.js",
+      "sizeBytes": 197501,
+      "sizeFormatted": "192.87 KB"
     },
     {
-      "file": "assets/firebase-auth-CXveYfaB.js",
-      "sizeBytes": 112491,
-      "sizeFormatted": "109.85 KB"
+      "file": "assets/firebase-auth-DD6GugpO.js",
+      "sizeBytes": 364690,
+      "sizeFormatted": "356.14 KB"
     },
     {
-      "file": "assets/firebase-core-vtucQ9Gq.js",
-      "sizeBytes": 77,
-      "sizeFormatted": "77 B"
+      "file": "assets/firebase-core-Dkd43QPY.js",
+      "sizeBytes": 755,
+      "sizeFormatted": "755 B"
     },
     {
-      "file": "assets/firebase-firestore-BkEgsEUE.js",
-      "sizeBytes": 583741,
-      "sizeFormatted": "570.06 KB"
+      "file": "assets/firebase-firestore-CHm4Xwdc.js",
+      "sizeBytes": 1280943,
+      "sizeFormatted": "1.22 MB"
     },
     {
-      "file": "assets/index-BEnH57Ss.css",
-      "sizeBytes": 123302,
-      "sizeFormatted": "120.41 KB"
+      "file": "assets/index-BPl5KA3w.js",
+      "sizeBytes": 1522835,
+      "sizeFormatted": "1.45 MB"
     },
     {
-      "file": "assets/index-Dz7vScNt.js",
-      "sizeBytes": 1086524,
-      "sizeFormatted": "1.04 MB"
+      "file": "assets/index-BYIvFYHU.css",
+      "sizeBytes": 166531,
+      "sizeFormatted": "162.63 KB"
     },
     {
-      "file": "assets/search-engine-Cypk3f61.js",
-      "sizeBytes": 17488,
-      "sizeFormatted": "17.08 KB"
+      "file": "assets/search-engine-kIVgGAHY.js",
+      "sizeBytes": 61492,
+      "sizeFormatted": "60.05 KB"
     },
     {
-      "file": "assets/store-Dd8S31dx.js",
-      "sizeBytes": 249378,
-      "sizeFormatted": "243.53 KB"
+      "file": "assets/store-Cw3GPSHP.js",
+      "sizeBytes": 475589,
+      "sizeFormatted": "464.44 KB"
     },
     {
       "file": "css/components.css",
@@ -82,24 +107,49 @@
       "sizeFormatted": "1018 B"
     },
     {
+      "file": "icons/apple-touch-icon.png",
+      "sizeBytes": 10837,
+      "sizeFormatted": "10.58 KB"
+    },
+    {
+      "file": "icons/badge-72.png",
+      "sizeBytes": 1072,
+      "sizeFormatted": "1.05 KB"
+    },
+    {
+      "file": "icons/badge-96.png",
+      "sizeBytes": 1424,
+      "sizeFormatted": "1.39 KB"
+    },
+    {
+      "file": "icons/badge-color-96.png",
+      "sizeBytes": 4785,
+      "sizeFormatted": "4.67 KB"
+    },
+    {
+      "file": "icons/badge.png",
+      "sizeBytes": 1424,
+      "sizeFormatted": "1.39 KB"
+    },
+    {
       "file": "icons/icon-192.png",
-      "sizeBytes": 12984,
-      "sizeFormatted": "12.68 KB"
+      "sizeBytes": 15124,
+      "sizeFormatted": "14.77 KB"
     },
     {
       "file": "icons/icon-512.png",
-      "sizeBytes": 57995,
-      "sizeFormatted": "56.64 KB"
+      "sizeBytes": 65847,
+      "sizeFormatted": "64.3 KB"
     },
     {
       "file": "icons/icon-maskable-512.png",
-      "sizeBytes": 50030,
-      "sizeFormatted": "48.86 KB"
+      "sizeBytes": 41171,
+      "sizeFormatted": "40.21 KB"
     },
     {
       "file": "index.html",
-      "sizeBytes": 4692,
-      "sizeFormatted": "4.58 KB"
+      "sizeBytes": 4797,
+      "sizeFormatted": "4.68 KB"
     },
     {
       "file": "manifest.webmanifest",
@@ -108,8 +158,8 @@
     },
     {
       "file": "sw.js",
-      "sizeBytes": 5970,
-      "sizeFormatted": "5.83 KB"
+      "sizeBytes": 9051,
+      "sizeFormatted": "8.84 KB"
     }
   ]
 }
